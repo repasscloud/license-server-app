@@ -1,0 +1,11 @@
+{
+  "format": "repass-seats-v1",
+  "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfc2FtcGxlX3RyaWFsIiwiY3VzdG9tZXJJZCI6ImN1c19zYW1wbGUiLCJwcm9kdWN0SWQiOiJjdXN0b2RpYSIsIm1ham9yVmVyc2lvbiI6MSwiZWRpdGlvbiI6InRyaWFsIiwib3JnYW5pc2F0aW9uIjoiU2FtcGxlIE9yZ2FuaXNhdGlvbiAodGVzdCBvbmx5KSIsImlzc3VlZEF0IjoiMjAyNi0xMi0wMVQwMDowMDowMFoiLCJwZXJwZXR1YWwiOmZhbHNlLCJleHBpcmVzQXQiOiIyMDMwLTAxLTAxVDAwOjAwOjAwWiIsIm1heENvbmN1cnJlbnRVc2VycyI6NX0",
+  "signatures": [
+    {
+      "signatureAlgorithm": "ECDSA-P256-SHA256",
+      "keyId": "vector-p256",
+      "signature": "ujOZ9qV4WgL2C9Wp-piM4vDD-e-CZ6WxFyZv9ZqeN2vvniJOJOGFfGskoY9AH4h9v9-D4IffISnjIhy-Sr3D-Q"
+    }
+  ]
+}

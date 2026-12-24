@@ -11,6 +11,7 @@ import { newId } from '../lib/ids.ts';
 import { compareSemver } from '../lib/semver.ts';
 import { requirePermission, type Actor } from './actor.ts';
 import { audit } from './audit.ts';
+import { usableSigningKeyIds } from './signing-keys.ts';
 
 const slug = z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/, 'lower-case letters, digits, _ . - (max 64)');
 export const ImageUrl = z.string().trim().max(2048).refine((v) => {
@@ -122,18 +123,27 @@ export async function getProduct(db: Db, idOrSlug: string) {
 // Majors and releases
 // ---------------------------------------------------------------------------------------------
 
+/** Plain text shown with the licence file in the portal and purchase email. */
+const InstallInstructions = z.string().trim().max(2000);
+/** Download name; {product}, {major}, {edition} and {licenseId} are filled in. */
+const LicenceFileName = z.string().regex(/^(?:[A-Za-z0-9_.-]|\{(?:product|major|edition|licenseId)\}){1,200}$/, 'Use letters, digits, _ . - and the placeholders {product}, {major}, {edition}, {licenseId}');
+
 export const CreateMajorInput = z.object({
   productId: z.string().min(1),
   majorVersion: z.number().int().min(0).max(1_000_000),
   protocolId: z.string().min(1),
   defaultTransferAllowance: z.number().int().min(0).max(1000).default(3),
   activationKeyEmail: z.boolean().default(true),
+  installInstructions: InstallInstructions.default(''),
+  licenceFileNameTemplate: LicenceFileName.optional(),
 }).strict();
 
 export const UpdateMajorInput = z.object({
   status: z.enum(['draft', 'active', 'sales_closed', 'retired']).optional(),
   defaultTransferAllowance: z.number().int().min(0).max(1000).optional(),
   activationKeyEmail: z.boolean().optional(),
+  installInstructions: InstallInstructions.optional(),
+  licenceFileNameTemplate: LicenceFileName.optional(),
   protocolId: z.string().optional(),
 }).strict();
 
@@ -147,8 +157,9 @@ export async function createMajor(sql: Sql, actor: Actor, raw: unknown) {
     const dup = await tx`SELECT 1 FROM product_majors WHERE product_id = ${p.id} AND major_version = ${input.majorVersion}`;
     if (dup.length) throw conflict(`Major ${input.majorVersion} already exists`);
     const id = newId('pmj');
-    await tx`INSERT INTO product_majors (id, product_id, major_version, protocol_id, default_transfer_allowance, activation_key_email)
-             VALUES (${id}, ${p.id}, ${input.majorVersion}, ${input.protocolId}, ${input.defaultTransferAllowance}, ${input.activationKeyEmail})`;
+    await tx`INSERT INTO product_majors (id, product_id, major_version, protocol_id, default_transfer_allowance, activation_key_email, install_instructions, licence_file_name_template)
+             VALUES (${id}, ${p.id}, ${input.majorVersion}, ${input.protocolId}, ${input.defaultTransferAllowance}, ${input.activationKeyEmail}, ${input.installInstructions},
+                     ${input.licenceFileNameTemplate ?? '{product}-v{major}-{edition}-{licenseId}.license'})`;
     await audit(tx, actor, { action: 'product_major.created', resourceType: 'product_major', resourceId: id, detail: { productId: p.id, majorVersion: input.majorVersion, protocolId: input.protocolId } });
     return getMajor(tx, id);
   });
@@ -173,6 +184,8 @@ export async function updateMajor(sql: Sql, actor: Actor, id: string, raw: unkno
       status = coalesce(${input.status ?? null}, status),
       default_transfer_allowance = coalesce(${input.defaultTransferAllowance ?? null}, default_transfer_allowance),
       activation_key_email = coalesce(${input.activationKeyEmail ?? null}, activation_key_email),
+      install_instructions = coalesce(${input.installInstructions ?? null}, install_instructions),
+      licence_file_name_template = coalesce(${input.licenceFileNameTemplate ?? null}, licence_file_name_template),
       protocol_id = coalesce(${input.protocolId ?? null}, protocol_id)
       WHERE id = ${id}`;
     await audit(tx, actor, { action: 'product_major.updated', resourceType: 'product_major', resourceId: id, detail: { changes: input } });
@@ -181,7 +194,7 @@ export async function updateMajor(sql: Sql, actor: Actor, id: string, raw: unkno
 }
 
 export async function getMajor(db: Db, id: string) {
-  const [m] = await db<{ id: string; product_id: string; slug: string; product_name: string; major_version: number; protocol_id: string; status: string; default_transfer_allowance: number; activation_key_email: boolean }[]>`
+  const [m] = await db<{ id: string; product_id: string; slug: string; product_name: string; major_version: number; protocol_id: string; status: string; default_transfer_allowance: number; activation_key_email: boolean; install_instructions: string; licence_file_name_template: string }[]>`
     SELECT m.*, p.slug, p.name AS product_name FROM product_majors m JOIN products p ON p.id = m.product_id WHERE m.id = ${id}`;
   if (!m) throw notFound('Product major');
   const releases = await db<{ id: string; version: string; status: string; is_minimum_supported: boolean; shipped_at: Date | null; notes: string }[]>`
@@ -464,6 +477,13 @@ export async function setOfferStatus(sql: Sql, actor: Actor, id: string, status:
         JOIN product_edition_policies ep ON ep.id = c.edition_policy_id JOIN product_majors m ON m.id = ep.product_major_id JOIN products p ON p.id = m.product_id
         WHERE c.offer_id = ${id} AND (p.status <> 'active' OR m.status <> 'active')`;
       for (const i of inactive) problems.push({ rule: 'offer.product_inactive', message: `${i.slug} v${i.major_version} is not active (product ${i.ps}, major ${i.ms})` });
+      const majors = await tx<{ id: string; slug: string; major_version: number; protocol_id: string }[]>`
+        SELECT DISTINCT m.id, p.slug, m.major_version, m.protocol_id FROM offer_entitlement_components c JOIN product_edition_policies ep ON ep.id = c.edition_policy_id
+        JOIN product_majors m ON m.id = ep.product_major_id JOIN products p ON p.id = m.product_id WHERE c.offer_id = ${id}`;
+      for (const m of majors) {
+        const protocol = getProtocol(m.protocol_id);
+        if (protocol && !(await usableSigningKeyIds(tx, m.id, protocol)).length) problems.push({ rule: 'offer.signing_key', message: `${m.slug} v${m.major_version} has no signing key its shipped app trusts, so a sold licence could not be delivered. Publish a key and make it eligible first` });
+      }
       const missing = await missingCurrencies(tx, id);
       if (missing.length) problems.push({ rule: 'offer.price', message: `Offer needs an active price in every store currency; missing ${missing.join(', ').toUpperCase()}` });
       const [pm] = await tx<{ stripe_product_id: string | null; sync_state: string; last_error: string | null }[]>`
@@ -704,6 +724,8 @@ async function validateOrganisationDetails(db: Db, offerId: string, setting: str
 
 export interface StoreComponent {
   slug: string; name: string; description: string; imageUrl: string | null; major: number; edition: string; editionId: string; termType: string; termInterval: string | null; termIntervalCount: number | null;
+  /** People at once, per unit; null when the edition is not limited by users. */
+  concurrentUsers: number | 'unlimited' | null; quantityScales: boolean;
 }
 export interface StoreOffer {
   sku: string; name: string; description: string; billing: string; kind: string; products: string;
@@ -729,8 +751,8 @@ export async function listPublicCatalogue(db: Db, now: Date): Promise<StoreOffer
     ORDER BY o.name, pv.currency, pv.created_at DESC`;
   const bySku = new Map<string, StoreOffer>();
   // Fetch all public components in one query instead of per-offer database round trips.
-  const components = rows.length ? await db<{ offer_id: string; slug: string; name: string; description: string; image_url: string | null; major_version: number; display_name: string; edition_name: string; edition_id: string; term_type: string; term_interval: string | null; term_interval_count: number | null; ownership: string }[]>`
-    SELECT c.offer_id, p.slug, p.name, p.description, p.image_url, m.major_version, ep.display_name, e.name AS edition_name, ep.edition_id, c.term_type, c.term_interval, c.term_interval_count, ep.ownership
+  const components = rows.length ? await db<{ offer_id: string; slug: string; name: string; description: string; image_url: string | null; major_version: number; display_name: string; edition_name: string; edition_id: string; term_type: string; term_interval: string | null; term_interval_count: number | null; ownership: string; concurrent_users_per_unit: number | null; unlimited_users: boolean; quantity_scales_seats: boolean }[]>`
+    SELECT c.offer_id, p.slug, p.name, p.description, p.image_url, m.major_version, ep.display_name, e.name AS edition_name, ep.edition_id, c.term_type, c.term_interval, c.term_interval_count, ep.ownership, c.concurrent_users_per_unit, c.unlimited_users, c.quantity_scales_seats
     FROM offer_entitlement_components c JOIN product_edition_policies ep ON ep.id = c.edition_policy_id
     JOIN product_majors m ON m.id = ep.product_major_id JOIN products p ON p.id = m.product_id
     JOIN edition_definitions e ON e.id = ep.edition_id
@@ -741,7 +763,8 @@ export async function listPublicCatalogue(db: Db, now: Date): Promise<StoreOffer
       const cs = components.filter(c => c.offer_id === r.id);
       o = { sku: r.sku, name: r.name, description: r.description, billing: r.billing, kind: r.kind,
         products: cs.map(c => `${c.name} ${c.major_version} ${c.display_name}`).join(' + '),
-        components: cs.map(c => ({ slug: c.slug, name: c.name, description: c.description, imageUrl: c.image_url, major: c.major_version, edition: c.edition_name, editionId: c.edition_id, termType: c.term_type, termInterval: c.term_interval, termIntervalCount: c.term_interval_count })),
+        components: cs.map(c => ({ slug: c.slug, name: c.name, description: c.description, imageUrl: c.image_url, major: c.major_version, edition: c.edition_name, editionId: c.edition_id, termType: c.term_type, termInterval: c.term_interval, termIntervalCount: c.term_interval_count,
+          concurrentUsers: c.unlimited_users ? 'unlimited' : c.concurrent_users_per_unit, quantityScales: c.quantity_scales_seats })),
         minQuantity: r.min_quantity, maxQuantity: r.max_quantity, needsOrganisation: needsOrganisation(r, cs.map(c => c.ownership)), prices: [] };
       bySku.set(r.sku, o);
     }

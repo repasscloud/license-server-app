@@ -9,7 +9,7 @@ import type { Sql } from '../../src/db/client.ts';
 import * as catalogue from '../../src/services/catalogue.ts';
 import { freshDatabase } from '../helpers/db.ts';
 import { FakeStripe } from '../helpers/fake-providers.ts';
-import { seedProduct, superActor, testEnv } from '../helpers/fixtures.ts';
+import { seedProduct, superActor, testEnv, trustVectorKey } from '../helpers/fixtures.ts';
 import { bootstrapAdminToken, Client, httpEnv } from '../helpers/http.ts';
 
 let sql: Sql;
@@ -203,6 +203,10 @@ describe('Stripe-first: products created in Stripe, then imported', () => {
     await catalogue.updateProduct(sql, superActor(), p!.id, { status: 'active' });
     const [m] = await sql<{ id: string }[]>`SELECT id FROM product_majors WHERE product_id = ${p!.id}`;
     await catalogue.updateMajor(sql, superActor(), m!.id, { status: 'active' });
+    // A sold licence must be signable, so an offer cannot go on sale without a trusted key.
+    expect(row(await previewOk(csv([acmeEnt])), 2).errors[0]).toMatch(/_ls:activate = yes needs a signing key that acme v1 trusts/);
+    await expect(catalogue.setOfferStatus(sql, superActor(), (await sql<{ id: string }[]>`SELECT id FROM offers WHERE sku = 'acme1-ent'`)[0]!.id, 'active')).rejects.toThrow(/no signing key/);
+    await trustVectorKey(sql, config, superActor(), m!.id, '1.0.0');
     const imp = await previewOk(csv([acmeEnt]));
     expect(row(imp, 2)).toMatchObject({ action: 'update', changes: ['activate offer'] });
     await apply(imp.id);

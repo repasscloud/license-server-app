@@ -58,6 +58,13 @@ export function licenceLabel(offer: StoreOffer): string {
   }
   return 'Perpetual';
 }
+/** How many people can use a server licence at once, from the offer's own policy. */
+export function usersLabel(offer: StoreOffer): string | null {
+  const c = offer.components[0];
+  if (offer.components.length !== 1 || !c || c.concurrentUsers === null) return null;
+  if (c.concurrentUsers === 'unlimited') return 'Unlimited users';
+  return `${c.concurrentUsers} ${c.concurrentUsers === 1 ? 'user' : 'users'} at once${c.quantityScales && offer.maxQuantity > 1 ? ' per unit' : ''}`;
+}
 export function licenceKey(offer: StoreOffer): string {
   const component = offer.components[0]!;
   const recurring = offer.billing === 'recurring';
@@ -93,7 +100,7 @@ export const ProductDetail = ({ entry, selected, currency, csrf, email, country 
         <div class="field edition-field"><label for="edition">Edition</label><select id="edition" name="edition" data-edition-picker>{editions.map(c => <option value={c.editionId} selected={c.editionId === selected.components[0]!.editionId} disabled={!entry.offers.some(o => o.components[0]!.major === major && o.components[0]!.editionId === c.editionId)} data-versions={entry.offers.filter(o => o.components[0]!.editionId === c.editionId).map(o => o.components[0]!.major).join(',')}>{c.edition}</option>)}</select></div>
         <button class="secondary" type="submit">Update selection</button>
       </form>
-      <div aria-live="polite" aria-atomic="true" class="offer-summary">{entry.offers.map(o => <section data-offer-summary={o.sku} hidden={o.sku !== selected.sku}><h3>{o.kind === 'bundle' ? 'Bundle licence' : o.components[0]!.edition}</h3><p class="licence-summary">{licenceLabel(o)}</p><p class="description">{o.description || 'Select this licence for your product.'}</p>{o.components.length > 1 ? <ul>{o.components.map((c: StoreComponent) => <li>{c.name} v{c.major}: {c.edition}</li>)}</ul> : null}{o.prices.map(p => <p class="price" data-price={p.currency} hidden={p.currency !== currency}><PriceLine {...p} /></p>)}</section>)}</div>
+      <div aria-live="polite" aria-atomic="true" class="offer-summary">{entry.offers.map(o => <section data-offer-summary={o.sku} hidden={o.sku !== selected.sku}><h3>{o.kind === 'bundle' ? 'Bundle licence' : o.components[0]!.edition}</h3><p class="licence-summary">{[licenceLabel(o), usersLabel(o)].filter(Boolean).join(' · ')}</p><p class="description">{o.description || 'Select this licence for your product.'}</p>{o.components.length > 1 ? <ul>{o.components.map((c: StoreComponent) => <li>{c.name} v{c.major}: {c.edition}</li>)}</ul> : null}{o.prices.map(p => <p class="price" data-price={p.currency} hidden={p.currency !== currency}><PriceLine {...p} /></p>)}</section>)}</div>
       <details class="edition-comparison"><summary>Compare all licence options</summary>{entry.offers.map(o => <article><h3><a data-store-link href={`${entry.href}?sku=${encodeURIComponent(o.sku)}&version=${o.components[0]!.major}&edition=${encodeURIComponent(o.components[0]!.editionId)}&currency=${currency}`}>{o.components[0]!.edition} · {licenceLabel(o)}</a></h3><p>{o.description}</p>{o.prices.map(p => <p data-price={p.currency} hidden={p.currency !== currency}><PriceLine {...p} /></p>)}</article>)}</details>
       <p class="muted">Already a customer? Use the same email address to add this licence to your account.</p>
     </section>

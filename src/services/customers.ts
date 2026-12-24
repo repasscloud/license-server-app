@@ -180,13 +180,16 @@ export async function listCustomerEntitlements(db: Db, customerId: string) {
     entitlement_id: string; license_id: string; product_slug: string; product_name: string; major_version: number; edition: string; edition_name: string;
     activation_model: string; term_type: string; expires_at: Date | null; seats: number | null; status: string; review_required: boolean;
     active_activations: number; subscription_id: string | null; current_issued_at: Date | null; key_hint: string | null; key_revealable: boolean; created_at: Date;
+    concurrent_users: number | 'unlimited' | null; organisation_name: string | null; install_instructions: string; replaced_by_license_id: string | null;
   }[]>`
     SELECT e.id AS entitlement_id, l.id AS license_id, p.slug AS product_slug, p.name AS product_name, m.major_version, ed.wire_id AS edition, ep.display_name AS edition_name,
       ep.activation_model, e.term_type, e.expires_at, e.seats, e.status, e.review_required, e.subscription_id, l.current_issued_at, e.created_at,
+      ps.snapshot->'concurrentUsers' AS concurrent_users, e.organisation_name, m.install_instructions,
+      (SELECT nl.id FROM entitlements ne JOIN licenses nl ON nl.entitlement_id = ne.id WHERE ne.replaces_license_id = l.id) AS replaced_by_license_id,
       (SELECT count(*)::int FROM activations a WHERE a.license_id = l.id AND a.status = 'active') AS active_activations,
       (SELECT k.key_hint FROM activation_keys k WHERE k.license_id = l.id AND k.status = 'active') AS key_hint,
       coalesce((SELECT k.reveal_ciphertext IS NOT NULL AND (k.reveal_expires_at IS NULL OR k.reveal_expires_at > now()) FROM activation_keys k WHERE k.license_id = l.id AND k.status = 'active'), false) AS key_revealable
-    FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id
+    FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id JOIN entitlement_policy_snapshots ps ON ps.id = e.policy_snapshot_id
     JOIN product_majors m ON m.id = e.product_major_id JOIN products p ON p.id = m.product_id
     JOIN product_edition_policies ep ON ep.id = e.edition_policy_id JOIN edition_definitions ed ON ed.id = ep.edition_id
     WHERE e.customer_id = ${customerId} ORDER BY e.created_at DESC`;

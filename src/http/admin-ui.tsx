@@ -18,7 +18,7 @@ import { getInvoice, invoiceNumber, listInvoices, renderInvoicePdf } from '../se
 import { listCheckouts } from '../services/checkout.ts';
 import * as customers from '../services/customers.ts';
 import * as email from '../services/email.ts';
-import { getLicenseDetail, grantEntitlements, searchLicenses } from '../services/entitlements.ts';
+import { getLicenseDetail, grantEntitlements, previewOfferLicences, replaceLicense, searchLicenses } from '../services/entitlements.ts';
 import { assertCodeShape, beginTotpEnrolment, consumeLoginLink, logout, requestLogin, adminTotpEnrolled, verifyAdminTotp } from '../services/human-auth.ts';
 import { listJobs, retryDeadJob } from '../services/jobs.ts';
 import * as licensing from '../services/licensing.ts';
@@ -309,7 +309,7 @@ adminUi.get('/products/:id', async (c) => {
         {can(c, 'products:write') ? (
           <div class="card"><h2>New major version</h2><form method="post" action="/admin/majors"><Csrf token={c.get('csrf')} /><input type="hidden" name="productId" value={p.id} />
             <div class="row"><div><label for="majorVersion">Major</label><input id="majorVersion" name="majorVersion" type="number" min="0" required /></div>
-              <div><label for="protocolId">Wire protocol</label><select id="protocolId" name="protocolId"><option>repass-v1</option></select></div>
+              <div><label for="protocolId">Wire protocol</label><select id="protocolId" name="protocolId"><option value="repass-v1">repass-v1 (desktop apps, devices)</option><option value="repass-seats-v1">repass-seats-v1 (self-hosted servers, concurrent users)</option></select></div>
               <div><label for="defaultTransferAllowance">Default transfers / 365 days</label><input id="defaultTransferAllowance" name="defaultTransferAllowance" type="number" min="0" value="3" /></div></div>
             <label><input type="checkbox" name="activationKeyEmail" checked /> Include activation keys in purchase email</label>
             <button type="submit">Create major (draft)</button></form></div>
@@ -340,11 +340,13 @@ adminUi.get('/majors/:id', async (c) => {
     body: (
       <>
         <h1><a href={`/admin/products/${m.product_id}`}>{m.product_name}</a> v{m.major_version} <Badge v={m.status} /></h1>
-        <p class="muted">Protocol <code>{m.protocol_id}</code> · licence file name template <code>{(m as unknown as { licence_file_name_template: string }).licence_file_name_template}</code></p>
+        <p class="muted">Protocol <code>{m.protocol_id}</code></p>
         {w ? (<div class="card"><form method="post" action={`/admin/majors/${m.id}`}><Csrf token={c.get('csrf')} />
           <div class="row"><div><label for="status">Status</label><select id="status" name="status">{['draft', 'active', 'sales_closed', 'retired'].map((s) => <option selected={s === m.status}>{s}</option>)}</select></div>
             <div><label for="dta">Default transfers</label><input id="dta" name="defaultTransferAllowance" type="number" min="0" value={String(m.default_transfer_allowance)} /></div></div>
           <label><input type="checkbox" name="activationKeyEmail" checked={m.activation_key_email} /> Include activation keys in purchase email</label>
+          <label for="ins">Install instructions (portal and purchase email)</label><textarea id="ins" name="installInstructions" maxlength={2000}>{m.install_instructions}</textarea>
+          <label for="lfn">Licence file name</label><input id="lfn" name="licenceFileNameTemplate" required maxlength={200} value={m.licence_file_name_template} /><p class="muted">Placeholders: {'{product}'}, {'{major}'}, {'{edition}'}, {'{licenseId}'}.</p>
           <button type="submit">Save major</button></form></div>) : null}
         <h2>Releases</h2>
         <div class="table-wrap"><table><thead><tr><th>Version</th><th>Status</th><th>Minimum supported</th><th>Shipped</th></tr></thead><tbody>
@@ -362,7 +364,7 @@ adminUi.get('/majors/:id', async (c) => {
         {w ? (<details class="card"><summary>Add or update an edition policy</summary><form method="post" action={`/admin/majors/${m.id}/editions`}><Csrf token={c.get('csrf')} />
           <div class="row"><div><label for="editionId">Edition label</label><select id="editionId" name="editionId">{editions.map((e) => <option value={e.id}>{e.name}</option>)}</select></div>
             <div><label for="displayName">Display name</label><input id="displayName" name="displayName" required /></div>
-            <div><label for="activationModel">Activation model</label><select id="activationModel" name="activationModel"><option value="none">none (provision only)</option><option value="device_seats">device seats</option></select></div>
+            <div><label for="activationModel">Activation model</label><select id="activationModel" name="activationModel"><option value="none">none (provision only)</option><option value="device_seats">device seats</option><option value="concurrent_users">concurrent users (server)</option></select></div>
             <div><label for="ownership">Ownership</label><select id="ownership" name="ownership"><option>individual</option><option>organisation</option><option>institution</option></select></div></div>
           <div class="row"><div><label for="transferAllowance">Transfers / 365 days (blank = major default)</label><input id="transferAllowance" name="transferAllowance" type="number" min="0" /></div>
             <div><label for="cert">Certificate lifetime seconds (blank = none)</label><input id="cert" name="certificateLifetimeSeconds" type="number" min="3600" /></div>
@@ -378,7 +380,8 @@ adminUi.get('/majors/:id', async (c) => {
 });
 
 adminUi.post('/majors/:id', action(async (c, f) => {
-  await catalogue.updateMajor(c.get('deps').sql, c.get('actor'), c.req.param('id')!, { status: f.status, defaultTransferAllowance: Number(f.defaultTransferAllowance), activationKeyEmail: bool(f.activationKeyEmail) });
+  await catalogue.updateMajor(c.get('deps').sql, c.get('actor'), c.req.param('id')!, { status: f.status, defaultTransferAllowance: Number(f.defaultTransferAllowance), activationKeyEmail: bool(f.activationKeyEmail),
+    installInstructions: (f.installInstructions ?? '').replace(/\r\n/g, '\n'), licenceFileNameTemplate: f.licenceFileNameTemplate });
   return back(c, `/admin/majors/${c.req.param('id')}`, 'Saved');
 }));
 adminUi.post('/majors/:id/releases', action(async (c, f) => {
@@ -416,7 +419,8 @@ adminUi.get('/offers', async (c) => {
         <div><label for={`tt${i}`}>Term</label><select id={`tt${i}`} name={`c${i}_termType`}><option>perpetual</option><option>subscription</option><option>fixed_term</option></select></div>
         <div><label for={`ti${i}`}>Fixed-term length</label><div class="row"><input id={`ti${i}`} name={`c${i}_termIntervalCount`} type="number" min="1" placeholder="count" /><select name={`c${i}_termInterval`}><option value="">—</option><option>day</option><option>week</option><option>month</option><option>year</option></select></div></div></div>
       <div class="row"><div><label for={`s${i}`}>Seats per unit (device editions)</label><input id={`s${i}`} name={`c${i}_seatsPerUnit`} type="number" min="1" /></div>
-        <div><label><input type="checkbox" name={`c${i}_quantityScalesSeats`} /> Quantity multiplies seats</label></div>
+        <div><label for={`cu${i}`}>Users at once per unit (server editions)</label><input id={`cu${i}`} name={`c${i}_concurrentUsersPerUnit`} type="number" min="1" /></div>
+        <div><label><input type="checkbox" name={`c${i}_unlimitedUsers`} /> Unlimited users</label><label><input type="checkbox" name={`c${i}_quantityScalesSeats`} /> Quantity multiplies seats or users</label></div>
         <div><label for={`tr${i}`}>Trial days (subscriptions)</label><input id={`tr${i}`} name={`c${i}_trialDays`} type="number" min="1" /></div>
         <div><label for={`g${i}`}>Grace days</label><input id={`g${i}`} name={`c${i}_graceDays`} type="number" min="0" max="90" value="0" /></div></div>
       <div class="row"><div><label for={`ra${i}`}>On full refund</label><select id={`ra${i}`} name={`c${i}_refundAction`}><option>revoke</option><option>review</option><option>none</option></select></div>
@@ -455,7 +459,7 @@ adminUi.get('/offers', async (c) => {
 adminUi.post('/offers', action(async (c, f) => {
   const components = [0, 1, 2].filter((i) => f[`c${i}_editionPolicyId`]).map((i) => ({
     editionPolicyId: f[`c${i}_editionPolicyId`], termType: f[`c${i}_termType`], termInterval: strOrNull(f[`c${i}_termInterval`]), termIntervalCount: numOrNull(f[`c${i}_termIntervalCount`]),
-    seatsPerUnit: numOrNull(f[`c${i}_seatsPerUnit`]), quantityScalesSeats: bool(f[`c${i}_quantityScalesSeats`]), trialDays: numOrNull(f[`c${i}_trialDays`]),
+    seatsPerUnit: numOrNull(f[`c${i}_seatsPerUnit`]), concurrentUsersPerUnit: numOrNull(f[`c${i}_concurrentUsersPerUnit`]), unlimitedUsers: bool(f[`c${i}_unlimitedUsers`]), quantityScalesSeats: bool(f[`c${i}_quantityScalesSeats`]), trialDays: numOrNull(f[`c${i}_trialDays`]),
     graceDays: Number(f[`c${i}_graceDays`] || 0), refundAction: f[`c${i}_refundAction`], disputeAction: f[`c${i}_disputeAction`],
   }));
   const o = await catalogue.createOffer(c.get('deps').sql, c.get('actor'), {
@@ -468,6 +472,7 @@ adminUi.post('/offers', action(async (c, f) => {
 adminUi.get('/offers/:id', async (c) => {
   const o = (await catalogue.getOffer(c.get('deps').sql, c.req.param('id'))) as unknown as Record<string, unknown> & { id: string; sku: string; name: string; status: string; billing: string; kind: string; components: Record<string, unknown>[]; prices: Record<string, unknown>[]; stripeProduct: Record<string, unknown> | null };
   const w = can(c, 'prices:write');
+  const preview = await previewOfferLicences(c.get('deps').sql, o.id);
   return render(c, {
     title: o.name,
     body: (
@@ -500,9 +505,12 @@ adminUi.get('/offers/:id', async (c) => {
           <p class="muted">Organisation and institution editions always require business name and country. Personal editions normally ask for name and email only.</p><button type="submit">Save storefront details</button>
         </form></section> : null}
         <h2>Entitlement components</h2>
-        <div class="table-wrap"><table><thead><tr><th>Product</th><th>Edition</th><th>Term</th><th>Seats/unit</th><th>Qty scales seats</th><th>Trial</th><th>Grace</th><th>Refund</th><th>Dispute</th></tr></thead><tbody>
-          {o.components.map((x) => <tr><td>{String(x.product_slug)} v{String(x.major_version)} <span class="muted">({String(x.protocol_id)})</span></td><td>{String(x.edition_name)}</td><td>{String(x.term_type)}{x.term_interval ? ` ${x.term_interval_count} ${x.term_interval}` : ''}</td><td>{String(x.seats_per_unit ?? '—')}</td><td>{x.quantity_scales_seats ? 'yes' : 'no'}</td><td>{String(x.trial_days ?? '—')}</td><td>{String(x.grace_days)}</td><td>{String(x.refund_action)}</td><td>{String(x.dispute_action)}</td></tr>)}
+        <div class="table-wrap"><table><thead><tr><th>Product</th><th>Edition</th><th>Term</th><th>Limit per unit</th><th>Qty multiplies</th><th>Trial</th><th>Grace</th><th>Refund</th><th>Dispute</th></tr></thead><tbody>
+          {o.components.map((x) => <tr><td>{String(x.product_slug)} v{String(x.major_version)} <span class="muted">({String(x.protocol_id)})</span></td><td>{String(x.edition_name)}</td><td>{String(x.term_type)}{x.term_interval ? ` ${x.term_interval_count} ${x.term_interval}` : ''}</td><td>{x.unlimited_users ? 'Unlimited users' : x.concurrent_users_per_unit ? `${x.concurrent_users_per_unit} users` : x.seats_per_unit ? `${x.seats_per_unit} devices` : '—'}</td><td>{x.quantity_scales_seats ? 'yes' : 'no'}</td><td>{String(x.trial_days ?? '—')}</td><td>{String(x.grace_days)}</td><td>{String(x.refund_action)}</td><td>{String(x.dispute_action)}</td></tr>)}
         </tbody></table></div>
+        <h2>What the licence will say</h2>
+        {preview.map((p) => p.claims ? <details class="card"><summary>{String(p.claims.productId)} {String(p.claims.edition)} <span class="muted">({p.protocolId}, for a quantity of 1)</span></summary><p class="muted">Example names, IDs and dates. Everything else is what a buyer receives.</p><pre>{JSON.stringify(p.claims, null, 2)}</pre></details>
+          : <div class="flash err" role="alert">This component cannot be sold: {p.problems.join('; ')}</div>)}
         <h2>Prices (immutable versions)</h2>
         {o.status !== 'archived' ? (() => { const have = new Set(o.prices.filter((p) => p.status === 'active').map((p) => String(p.currency))); const missing = catalogue.STORE_CURRENCIES.filter((cur) => !have.has(cur));
           return missing.length ? <div class="flash err" role="alert">Not sellable: no active price in {missing.join(', ').toUpperCase()}. Every store currency needs a price before the offer is shown in the store.</div> : null; })() : null}
@@ -804,8 +812,8 @@ adminUi.get('/licenses', async (c) => {
         <h1>Licences</h1>
         <form method="get" action="/admin/licenses" class="row"><div><label for="q">Licence, entitlement, customer id, email or name</label><input id="q" name="q" value={c.req.query('q') ?? ''} /></div>
           <div><label for="st">Status</label><select id="st" name="status"><option value="">any</option><option>active</option><option>revoked</option></select></div><div><button type="submit">Search</button></div></form>
-        <div class="table-wrap"><table><thead><tr><th>Licence</th><th>Customer</th><th>Product</th><th>Edition</th><th>Term</th><th>Expires</th><th>Status</th></tr></thead><tbody>
-          {rows.map((r) => <tr><td><a href={`/admin/licenses/${r.license_id}`}><code>{r.license_id}</code></a></td><td><a href={`/admin/customers/${r.customer_id}`}>{r.customer_name}</a></td><td>{r.product_slug} v{r.major_version}</td><td>{r.edition}</td><td>{r.term_type}</td><td>{r.expires_at ? fmt(r.expires_at) : 'perpetual'}</td><td><Badge v={r.status} /></td></tr>)}
+        <div class="table-wrap"><table><thead><tr><th>Licence</th><th>Customer</th><th>Product</th><th>Edition</th><th>Limit</th><th>Term</th><th>Expires</th><th>Status</th></tr></thead><tbody>
+          {rows.map((r) => <tr><td><a href={`/admin/licenses/${r.license_id}`}><code>{r.license_id}</code></a></td><td><a href={`/admin/customers/${r.customer_id}`}>{r.customer_name}</a></td><td>{r.product_slug} v{r.major_version}</td><td>{r.edition}</td><td class="nowrap">{r.concurrent_users === 'unlimited' ? 'Unlimited users' : r.concurrent_users ? `${r.concurrent_users} users` : r.seats ? `${r.seats} devices` : '—'}</td><td>{r.term_type}</td><td>{r.expires_at ? fmt(r.expires_at) : 'perpetual'}</td><td><Badge v={r.status} /></td></tr>)}
         </tbody></table></div>
       </>
     ),
@@ -816,7 +824,8 @@ interface LicenceView {
   license_id: string; status: string; review_required: boolean; review_reason: string | null; customer_id: string; customer_display_name: string;
   product_name: string; major_version: number; edition_name: string; term_type: string; expires_at: Date | null; seats: number | null;
   current_issued_at: Date | null; current_key_ids: string[]; activationKeyHint: string | null; revoked_reason: string | null; revoked_at: Date | null;
-  activation_model: string; organisation_name: string | null; snapshot: unknown;
+  activation_model: string; organisation_name: string | null; snapshot: unknown; concurrent_users: number | 'unlimited' | null;
+  replaces_license_id: string | null; replaced_by_license_id: string | null; product_slug: string;
   activations: Array<{ id: string; device_suffix: string; status: string; activated_at: Date; last_validated_at: Date | null; deactivated_at: Date | null; deactivated_by: string | null; counted_as_transfer: boolean }>;
   issuances: Array<{ issued_at: Date; artifact: string; activation_id: string | null; key_ids: string[]; reason: string; actor: string }>;
 }
@@ -826,6 +835,10 @@ adminUi.get('/licenses/:id', async (c) => {
   const l = (await getLicenseDetail(sql, c.req.param('id'))) as unknown as LicenceView;
   const t = l.activation_model === 'device_seats' ? await licensing.transferStatus(sql, l.license_id) : null;
   const id = l.license_id;
+  const offline = l.activation_model === 'concurrent_users';
+  const replacements = offline ? await sql<{ sku: string; name: string }[]>`
+    SELECT o.sku, o.name FROM offers o WHERE o.status <> 'archived' AND o.kind = 'single' AND EXISTS (SELECT 1 FROM offer_entitlement_components x JOIN product_edition_policies ep ON ep.id = x.edition_policy_id
+      JOIN product_majors m ON m.id = ep.product_major_id JOIN products p ON p.id = m.product_id WHERE x.offer_id = o.id AND p.slug = ${l.product_slug}) ORDER BY o.name` : [];
   const F = ({ path, children }: { path: string; children?: Child }) => <form method="post" action={`/admin/licenses/${id}/${path}`} class="card"><Csrf token={c.get('csrf')} />{children}</form>;
   return render(c, {
     title: id,
@@ -836,12 +849,16 @@ adminUi.get('/licenses/:id', async (c) => {
           <div><span class="muted">Customer</span><br /><a href={`/admin/customers/${l.customer_id}`}>{l.customer_display_name}</a></div>
           <div><span class="muted">Product</span><br />{l.product_name} v{l.major_version} · {l.edition_name}</div>
           <div><span class="muted">Term</span><br />{l.term_type} · {l.expires_at ? `until ${fmt(l.expires_at)}` : 'perpetual'}</div>
-          <div><span class="muted">Seats</span><br />{l.seats ?? '—'}</div>
+          {offline ? <div><span class="muted">Users at once</span><br />{l.concurrent_users === 'unlimited' ? 'Unlimited' : l.concurrent_users}</div> : <div><span class="muted">Seats</span><br />{l.seats ?? '—'}</div>}
+          {offline ? <div><span class="muted">Licensed to</span><br />{l.organisation_name}</div> : null}
           <div><span class="muted">Last issued</span><br />{fmt(l.current_issued_at)} ({l.current_key_ids.join(', ')})</div>
-          <div><span class="muted">Activation key</span><br />…{l.activationKeyHint ?? '—'}</div>
+          {offline ? null : <div><span class="muted">Activation key</span><br />…{l.activationKeyHint ?? '—'}</div>}
         </div>{l.revoked_reason ? <p>Revoked: {l.revoked_reason} ({fmt(l.revoked_at)})</p> : null}
+          {l.replaces_license_id ? <p>Replaces <a href={`/admin/licenses/${l.replaces_license_id}`}><code>{l.replaces_license_id}</code></a></p> : null}
+          {l.replaced_by_license_id ? <p>Replaced by <a href={`/admin/licenses/${l.replaced_by_license_id}`}><code>{l.replaced_by_license_id}</code></a></p> : null}
           <p><a class="button secondary" href={`/admin/licenses/${id}/file`}>Download licence file</a></p>
-          <p class="muted">Revocation affects future server interactions (activate/renew); installations that stay offline keep working until they next contact the server.</p></div>
+          <p class="muted">{offline ? 'This licence works offline. Revoking it, refunding it or lowering its limit stops new downloads but cannot change a file that is already installed; a fixed-term file stops at its end date.'
+            : 'Revocation affects future server interactions (activate/renew); installations that stay offline keep working until they next contact the server.'}</p></div>
         {l.activation_model === 'device_seats' ? (
           <>
             <h2>Devices</h2>
@@ -856,12 +873,23 @@ adminUi.get('/licenses/:id', async (c) => {
             </div> : null}
             {can(c, 'entitlements:issue') ? <F path="amend"><label for="seats">Change seats (audited amendment)</label><input id="seats" name="seats" type="number" min="1" value={String(l.seats ?? 1)} /><label for="ar">Reason</label><input id="ar" name="reason" required /><button type="submit">Amend</button></F> : null}
           </>
-        ) : <p class="muted">This edition does not track devices.</p>}
+        ) : offline ? (l.status === 'active' ? <>
+          <h2>Change this licence</h2>
+          <div class="row">
+            {can(c, 'entitlements:issue') && (l.concurrent_users !== 'unlimited' || l.expires_at) ? <F path="amend">
+              {l.concurrent_users !== 'unlimited' ? <><label for="cu">Users at once</label><input id="cu" name="concurrentUsers" type="number" min="1" placeholder={String(l.concurrent_users)} /></> : null}
+              {l.expires_at ? <><label for="ex">Valid until (end of day, UTC)</label><input id="ex" name="expiresAt" type="date" /></> : null}
+              <label for="ar">Reason</label><input id="ar" name="reason" required /><p class="muted">Leave a field blank to keep it. The customer is emailed to install the new file.</p><button type="submit">Update licence</button></F> : null}
+            {can(c, 'entitlements:issue') && can(c, 'entitlements:revoke') ? <F path="replace"><label for="ro">Replace with another edition</label>
+              <select id="ro" name="offerSku" required><option value="">Choose an offer</option>{replacements.map((o) => <option value={o.sku}>{o.name}</option>)}</select>
+              <label for="rq">Quantity</label><input id="rq" name="quantity" type="number" min="1" value="1" /><label for="rr2">Reason</label><input id="rr2" name="reason" required />
+              <label for="rcf">Type the licence id to confirm</label><input id="rcf" name="confirm" required /><p class="muted">Issues a new licence and revokes this one. No payment is taken.</p><button type="submit">Issue replacement</button></F> : null}
+          </div></> : null) : <p class="muted">This edition does not track devices.</p>}
         <h2>Actions</h2>
         {l.review_required && can(c, 'entitlements:issue') ? <F path="clear-review"><p>Flagged for review: {l.review_reason}</p><label for="crr">Decision / reason</label><input id="crr" name="reason" required /><button type="submit">Mark reviewed (keep active)</button></F> : null}
         <div class="row">
           {can(c, 'licenses:issue') ? <F path="reissue"><label for="org">Organisation name (blank keeps)</label><input id="org" name="organisationName" value={l.organisation_name ?? ''} /><label for="rir">Reason</label><input id="rir" name="reason" required /><button type="submit">Re-issue (same licence id)</button></F> : null}
-          {can(c, 'licenses:issue') ? <F path="rotate-key"><p>Rotate the activation key. The old key stops working; activations are unaffected. The new key is shown once.</p><button type="submit">Rotate activation key</button></F> : null}
+          {can(c, 'licenses:issue') && !offline ? <F path="rotate-key"><p>Rotate the activation key. The old key stops working; activations are unaffected. The new key is shown once.</p><button type="submit">Rotate activation key</button></F> : null}
           {can(c, 'entitlements:revoke') ? (l.status === 'revoked'
             ? <F path="unrevoke"><label for="ur">Reverse revocation — reason</label><input id="ur" name="reason" required /><label for="uc">Type the licence id to confirm</label><input id="uc" name="confirm" required /><button type="submit">Un-revoke</button></F>
             : <F path="revoke"><label for="rv">Revoke — reason</label><input id="rv" name="reason" required /><label for="rc">Type the licence id to confirm</label><input id="rc" name="confirm" required /><button class="danger" type="submit">Revoke</button></F>) : null}
@@ -904,12 +932,26 @@ adminUi.post('/licenses/:id/reissue', action(async (c, f) => {
   await licensing.reissueLicense(c.get('deps').sql, c.get('deps').config, c.get('actor'), c.req.param('id')!, { reason: f.reason ?? '', organisationName: strOrNull(f.organisationName) ?? undefined });
   return back(c, `/admin/licenses/${c.req.param('id')}`, 'Re-issued with the same licence id');
 }));
+/** A date from a form: the licence stays valid until the end of that day (UTC). */
+const endOfDay = (s: string) => {
+  const d = new Date(`${s}T23:59:59Z`);
+  if (Number.isNaN(d.getTime())) throw new AppError('validation_failed', 'Enter a valid date');
+  return d;
+};
+adminUi.post('/licenses/:id/replace', action(async (c, f) => {
+  confirmed(f, c.req.param('id')!);
+  const r = await replaceLicense(c.get('deps').sql, c.get('deps').config, c.get('actor'), c.req.param('id')!, { offerSku: f.offerSku, quantity: Number(f.quantity || 1), reason: f.reason ?? '' });
+  return back(c, `/admin/licenses/${r.licenseId}`, 'Replacement licence issued. The customer has been emailed to install it.');
+}));
 adminUi.post('/licenses/:id/amend', action(async (c, f) => {
-  await licensing.amendEntitlement(c.get('deps').sql, c.get('actor'), c.req.param('id')!, { seats: Number(f.seats), reason: f.reason ?? '' });
+  await licensing.amendEntitlement(c.get('deps').sql, c.get('deps').config, c.get('actor'), c.req.param('id')!, {
+    ...(f.seats ? { seats: Number(f.seats) } : {}), ...(f.concurrentUsers ? { concurrentUsers: Number(f.concurrentUsers) } : {}),
+    ...(f.expiresAt ? { expiresAt: endOfDay(f.expiresAt) } : {}), reason: f.reason ?? '',
+  });
   return back(c, `/admin/licenses/${c.req.param('id')}`, 'Entitlement amended');
 }));
 adminUi.post('/licenses/:id/clear-review', action(async (c, f) => {
-  await licensing.amendEntitlement(c.get('deps').sql, c.get('actor'), c.req.param('id')!, { clearReview: true, reason: f.reason ?? '' });
+  await licensing.amendEntitlement(c.get('deps').sql, c.get('deps').config, c.get('actor'), c.req.param('id')!, { clearReview: true, reason: f.reason ?? '' });
   return back(c, `/admin/licenses/${c.req.param('id')}`, 'Review cleared');
 }));
 adminUi.post('/licenses/:id/transfers/grant', action(async (c, f) => {

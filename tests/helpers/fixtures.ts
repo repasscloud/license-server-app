@@ -92,6 +92,18 @@ export async function seedProduct(sql: Sql, config: Config, actor: Actor, slug =
   return { productId: p.id, majorId: m.id, editions };
 }
 
+/** Let a major that has no key yet sign with a public test-vector key. */
+export async function trustVectorKey(sql: Sql, config: Config, actor: Actor, majorId: string, version: string, keyId = 'vector-ed25519') {
+  await catalogue.upsertRelease(sql, actor, { productMajorId: majorId, version, status: 'shipped', isMinimumSupported: true });
+  const v = VECTORS.keys.find((k) => k.keyId === keyId)!;
+  if (!(await sql`SELECT 1 FROM signing_keys WHERE id = ${keyId}`).length) {
+    await importSigningKey(sql, config.signingKeks, actor, { keyId, algorithm: v.algorithm, privateKey: hexDecode(v.testOnlyPrivateSeedHex), origin: 'test_vector' });
+    await publishSigningKey(sql, actor, keyId);
+  }
+  await setKeyTrust(sql, actor, { keyId, productMajorId: majorId, trustedSinceVersion: version });
+  await setKeyEligibility(sql, actor, { keyId, productMajorId: majorId, eligible: true });
+}
+
 /** A self-hosted server product like Custodia: concurrent users, offline licences, one P-256 key. */
 export async function seedServerProduct(sql: Sql, config: Config, actor: Actor, slug = 'custodia'): Promise<SeededProduct> {
   const p = await catalogue.createProduct(sql, actor, { slug, name: slug[0]!.toUpperCase() + slug.slice(1) });
