@@ -425,7 +425,6 @@ export async function createOffer(sql: Sql, actor: Actor, raw: unknown) {
     await validateOrganisationDetails(tx, id, input.organisationDetails);
     const problems = await validateOfferComponents(tx, id, input);
     if (problems.length) throw problemsError(problems);
-    await tx`INSERT INTO stripe_product_mappings (offer_id) VALUES (${id})`;
     await audit(tx, actor, { action: 'offer.created', resourceType: 'offer', resourceId: id, detail: { sku: input.sku, kind: input.kind, billing: input.billing, components: input.components.length } });
     return getOffer(tx, id);
   });
@@ -463,7 +462,7 @@ export async function updateOffer(sql: Sql, actor: Actor, id: string, raw: unkno
  * be verified; an offer with no Stripe product yet gets one created at its first checkout
  * (stripe-sync.ts ensureStripeProduct).
  */
-export async function setOfferStatus(sql: Sql, actor: Actor, id: string, status: 'active' | 'archived' | 'draft') {
+export async function setOfferStatus(sql: Sql, actor: Actor, id: string, status: 'active' | 'archived' | 'draft', livemode: boolean) {
   requirePermission(actor, 'products:write');
   return sql.begin(async (tx) => {
     const [o] = await tx<{ name: string; status: string; kind: 'single' | 'bundle'; billing: 'one_time' | 'recurring' | 'free'; max_quantity: number }[]>`
@@ -487,7 +486,7 @@ export async function setOfferStatus(sql: Sql, actor: Actor, id: string, status:
       const missing = await missingCurrencies(tx, id);
       if (missing.length) problems.push({ rule: 'offer.price', message: `Offer needs an active price in every store currency; missing ${missing.join(', ').toUpperCase()}` });
       const [pm] = await tx<{ stripe_product_id: string | null; sync_state: string; last_error: string | null }[]>`
-        SELECT stripe_product_id, sync_state, last_error FROM stripe_product_mappings WHERE offer_id = ${id}`;
+        SELECT stripe_product_id, sync_state, last_error FROM stripe_product_mappings WHERE offer_id = ${id} AND livemode = ${livemode}`;
       if (pm?.stripe_product_id && pm.sync_state !== 'synced') problems.push({ rule: 'offer.stripe_product', message: `Stripe product ${pm.stripe_product_id} is not verified (${pm.sync_state}${pm.last_error ? `: ${pm.last_error}` : ''}); verify or relink it` });
       if (problems.length) throw new AppError('precondition_failed', problems.map((p) => p.message).join('; '), { problems });
     }
@@ -521,8 +520,9 @@ export async function getOffer(db: Db, idOrSku: string) {
     WHERE c.offer_id = ${o.id as string} ORDER BY c.position`;
   const prices = await db<Record<string, unknown>[]>`
     SELECT pv.* FROM price_versions pv WHERE pv.offer_id = ${o.id as string} ORDER BY pv.created_at DESC`;
-  const [stripeProduct] = await db<Record<string, unknown>[]>`SELECT * FROM stripe_product_mappings WHERE offer_id = ${o.id as string}`;
-  return { ...o, components, prices, stripeProduct: stripeProduct ?? null };
+  /** Test and live mode have different Stripe products: one row per mode that has been used. */
+  const stripeProducts = await db<Record<string, unknown>[]>`SELECT * FROM stripe_product_mappings WHERE offer_id = ${o.id as string} ORDER BY livemode`;
+  return { ...o, components, prices, stripeProducts };
 }
 
 // ---------------------------------------------------------------------------------------------

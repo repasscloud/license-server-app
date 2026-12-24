@@ -33,11 +33,11 @@ export const UpdateCustomerInput = z.object({
 }).strict();
 
 /** Insert a customer. One customer per billing email: an existing email is a conflict. */
-export async function insertCustomer(tx: Tx, actor: Actor, input: z.infer<typeof CreateCustomerInput> & { stripeCustomerId?: string | null }): Promise<string> {
+export async function insertCustomer(tx: Tx, actor: Actor, input: z.infer<typeof CreateCustomerInput>): Promise<string> {
   const id = newId('cus');
-  const inserted = await tx`INSERT INTO customers (id, kind, display_name, organisation_name, billing_email, tax_id, country, stripe_customer_id, marketing_consent, marketing_consent_at)
+  const inserted = await tx`INSERT INTO customers (id, kind, display_name, organisation_name, billing_email, tax_id, country, marketing_consent, marketing_consent_at)
            VALUES (${id}, ${input.kind}, ${input.displayName}, ${input.organisationName ?? null}, ${input.billingEmail}, ${input.taxId ?? null},
-                   ${input.country ?? null}, ${input.stripeCustomerId ?? null}, ${input.marketingConsent}, ${input.marketingConsent ? new Date() : null})
+                   ${input.country ?? null}, ${input.marketingConsent}, ${input.marketingConsent ? new Date() : null})
            ON CONFLICT (billing_email) DO NOTHING RETURNING id`;
   if (!inserted.length) throw conflict('A customer with that email address already exists');
   // The billing contact becomes the owning portal user (passwordless; verified on first login).
@@ -156,12 +156,14 @@ export async function removeMember(sql: Sql, actor: Actor, customerId: string, p
 }
 
 export async function getCustomer(db: Db, id: string) {
-  const [c] = await db<{ id: string; kind: string; display_name: string; organisation_name: string | null; billing_email: string; tax_id: string | null; country: string | null; stripe_customer_id: string | null; marketing_consent: boolean; status: string; created_at: Date }[]>`SELECT * FROM customers WHERE id = ${id}`;
+  const [c] = await db<{ id: string; kind: string; display_name: string; organisation_name: string | null; billing_email: string; tax_id: string | null; country: string | null; marketing_consent: boolean; status: string; created_at: Date }[]>`
+    SELECT id, kind, display_name, organisation_name, billing_email, tax_id, country, marketing_consent, marketing_consent_at, status, created_at, updated_at FROM customers WHERE id = ${id}`;
   if (!c) throw notFound('Customer');
   const members = await db<{ portal_user_id: string; email: string; role: string; email_verified_at: Date | null }[]>`
     SELECT m.portal_user_id, u.email, m.role, u.email_verified_at FROM customer_members m JOIN portal_users u ON u.id = m.portal_user_id
     WHERE m.customer_id = ${id} ORDER BY m.created_at`;
-  return { ...c, members };
+  const stripeCustomers = await db<{ livemode: boolean; stripe_customer_id: string }[]>`SELECT livemode, stripe_customer_id FROM stripe_customers WHERE customer_id = ${id} ORDER BY livemode DESC`;
+  return { ...c, members, stripeCustomers };
 }
 
 export async function listCustomers(db: Db, opts: { search?: string; limit?: number; offset?: number } = {}) {

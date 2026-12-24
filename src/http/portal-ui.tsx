@@ -19,7 +19,7 @@ import * as licensing from '../services/licensing.ts';
 import { BillingAction } from '../views/billing.tsx';
 import { Badge, Csrf, fmt, Layout, money } from '../views/layout.tsx';
 import { type AppEnv, type Ctx, kickEmailDispatch, logError, pdfResponse, toAppError } from './context.ts';
-import { clearSessionCookie, csrfGuard, formData, loadSession, setSessionCookie } from './session.ts';
+import { buyerHash, clearSessionCookie, csrfGuard, formData, loadSession, setSessionCookie } from './session.ts';
 
 type Role = 'owner' | 'admin' | 'billing' | 'member';
 const MANAGE: Role[] = ['owner', 'admin'];
@@ -87,9 +87,10 @@ portalUi.use('*', async (c, next) => {
   await next();
 });
 
-async function memberships(db: Db, userId: string) {
+async function memberships(db: Db, userId: string, livemode: boolean) {
   return db<{ customer_id: string; role: Role; display_name: string; organisation_name: string | null; kind: string; stripe_customer_id: string | null }[]>`
-    SELECT m.customer_id, m.role, c.display_name, c.organisation_name, c.kind, c.stripe_customer_id FROM customer_members m JOIN customers c ON c.id = m.customer_id
+    SELECT m.customer_id, m.role, c.display_name, c.organisation_name, c.kind, s.stripe_customer_id FROM customer_members m JOIN customers c ON c.id = m.customer_id
+    LEFT JOIN stripe_customers s ON s.customer_id = c.id AND s.livemode = ${livemode}
     WHERE m.portal_user_id = ${userId} AND c.status = 'active' ORDER BY c.created_at`;
 }
 
@@ -122,7 +123,7 @@ function guarded(fn: (c: Ctx, f: Record<string, string>) => Promise<Response>) {
 
 portalUi.get('/', async (c) => {
   const sql = c.get('deps').sql;
-  const ms = await memberships(sql, c.get('actor').id!);
+  const ms = await memberships(sql, c.get('actor').id!, c.get('deps').stripe.livemode);
   const sections = [];
   for (const m of ms) {
     const ents = await listCustomerEntitlements(sql, m.customer_id);
@@ -139,7 +140,7 @@ portalUi.get('/', async (c) => {
         {m.stripe_customer_id && BILLING.includes(m.role) ? <BillingAction customerId={m.customer_id} csrf={c.get('csrf')} /> : null}
         {BILLING.includes(m.role) ? await (async () => {
           const invs = await listInvoices(sql, m.customer_id);
-          return invs.length ? <details><summary>Invoices ({invs.length})</summary><ul>{invs.map((i) => <li><a href={`/portal/invoices/${i.id}.pdf`}>{invoiceNumber(c.get('deps').config, i.number, i.livemode)}</a> · {money(i.total, i.currency)} · {fmt(i.issued_at)} · paid</li>)}</ul></details> : null;
+          return invs.length ? <details><summary>Invoices ({invs.length})</summary><ul>{invs.map((i) => <li><a href={`/portal/invoices/${i.id}.pdf`}>{invoiceNumber(c.get('deps').config, i.number, i.livemode)}</a> · {money(i.total, i.currency)} · {fmt(i.issued_at)} · {i.kind === 'refund' ? 'refund' : 'paid'}</li>)}</ul></details> : null;
         })() : null}
         {ents.length === 0 ? <p class="muted">No licences yet.</p> : null}
         {ents.map((e) => (
@@ -274,7 +275,7 @@ storeUi.post('/checkout', async (c) => {
     const r = await createCheckout(sql, config, stripe, { type: 'customer', id: null, label: 'storefront', requestId: c.get('requestId'), ipHash: c.get('ipHash') },
       { sku: f.sku, currency: f.currency, quantity: Number(f.quantity || 1), email: me ?? f.email, idempotencyKey: f.idempotencyKey,
         name: f.name || undefined, businessName: f.businessName, country: f.country, businessIdentifier: f.businessIdentifier },
-      { portalUserId: session?.subjectId ?? null });
+      { portalUserId: me ? session!.subjectId : null, buyerHash: await buyerHash(c) });
     if (r.url) return c.redirect(r.url, 303);
     return c.redirect(`/checkout/${r.id}/return`, 303);
   } catch (e) {
@@ -294,6 +295,7 @@ storeUi.get('/checkout/:id/return', async (c) => {
       open: 'We are waiting for confirmation from Stripe. This usually takes a few seconds — refresh this page.',
       awaiting_payment: 'Your payment is processing (some payment methods take longer). We will email you when it completes.',
       failed: 'The payment could not be completed. You have not been charged for a licence; please try again or contact support.',
+      needs_review: 'We received your payment, but could not deliver the licence automatically. We have been alerted and will email you. Please do not pay again.',
       expired: 'This checkout expired. Please start again from the store.',
       creating: 'Checkout is being prepared. Refresh in a moment.',
     };

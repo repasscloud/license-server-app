@@ -101,15 +101,36 @@ In **Signing keys**: generate `repass-ed25519-<year>` and `repass-mldsa65-<year>
 
 ## 5. Stripe
 
-1. Start in **test mode**. Use restricted keys if you prefer. The server needs write access to Products, Customers, Tax Rates, Checkout Sessions and Billing Portal sessions, and read access to Subscriptions, Invoices, Charges, Disputes, Invoice Payments and Events. It never creates Stripe Prices: amounts are sent inline (`price_data`) from the database.
-2. Developers → Webhooks → add endpoint `https://license-server.repasscloud.com/webhooks/stripe`, API version **`2026-09-30.endive`** (must match `STRIPE_API_VERSION`), with these events:
+`STRIPE_MODE` in `wrangler.jsonc` (`test` or `live`) says which kind of payment an environment takes. It must match the key. If it doesn't, the server switches Stripe off: checkout is closed, webhooks answer 503 so Stripe retries them, and the reason appears in `missingSecrets` on `/api/admin/v1/health`. `live` is accepted only in production. Stripe IDs are stored separately for each mode, so test purchases never affect live ones.
+
+While production is in test mode, **nobody can buy**, because a test card would otherwise earn a real licence. To rehearse there, list the addresses that may buy: `wrangler secret put TEST_PURCHASE_EMAILS --env production` (comma-separated).
+
+### 5.1 Test mode
+
+1. Create a **restricted key** (`rk_test_…`) with:
+   - write: Products, Customers, Tax Rates, Checkout Sessions (also used to expire them), Customer portal;
+   - read: Subscriptions, Invoices (includes invoice payments), Charges and Refunds, Payment Intents, Disputes, Events.
+
+   The server never creates Stripe Prices or refunds. Amounts are sent inline from the database, and refunds are made in the Stripe dashboard.
+2. Developers → Webhooks → add endpoint `https://<host>/webhooks/stripe`, API version **`2026-09-30.endive`** (must match `STRIPE_API_VERSION`), with these events:
    `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`,
    `invoice.paid`, `invoice.payment_failed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`,
-   `customer.subscription.trial_will_end`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed`.
+   `customer.subscription.trial_will_end`, `charge.refunded`, `refund.failed`, `charge.dispute.created`, `charge.dispute.closed`.
    Store the signing secret in Keychain (`repass-stripe-whsec`) and run `wrangler secret put STRIPE_WEBHOOK_SECRET`.
-3. Configure the **Customer Portal** (Settings → Billing → Customer portal) if customers should manage payment methods, cancel, or download invoices.
-4. **Tax:** to use `automatic_tax` on an offer, enable **Stripe Tax** and add your registrations (for example, Australian GST). The server does not compute tax. Have a tax adviser review your setup.
-5. Live mode: repeat with live keys and a separate webhook endpoint secret. Test and live events are rejected if their `livemode` doesn't match the configured key.
+3. Configure the **Customer Portal** (Settings → Billing → Customer portal) if customers should manage payment methods, cancel, or download invoices. Its login link differs between test and live; a link for the wrong mode is hidden.
+4. **Tax:** prices carry their own tax rate (for example GST 10%). To use `automatic_tax` on an offer instead, enable **Stripe Tax** and add your registrations first. Have a tax adviser review your setup.
+5. Set `OPERATOR_ALERT_EMAIL` to a mailbox someone reads. It defaults to `SUPPORT_EMAIL`. Alerts are listed in [operations.md](operations.md#operator-alerts).
+
+### 5.2 Taking real payments
+
+1. In Stripe, finish account activation (business details, bank account, statement descriptor) and choose payment methods under Settings → Payment methods.
+2. Create a separate **live** restricted key, webhook endpoint and Customer Portal configuration, exactly as in 5.1.
+3. In one release: set `STRIPE_MODE` to `live` for production, and put the live `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and `STRIPE_CUSTOMER_PORTAL_LOGIN_URL`. Between those steps checkout is closed, not wrong.
+4. Remove `TEST_PURCHASE_EMAILS`.
+5. Check `/api/admin/v1/health`: `stripeMode` is `live` and `missingSecrets` is empty. The test-mode banner disappears from the admin console.
+6. Buy one inexpensive licence with a real card, download it, then refund it in Stripe. Expect the licence email with a tax invoice, then a refund email with an adjustment note, and no operator alert.
+
+To stop selling at once, set `STRIPE_MODE` back to `test` or remove the key. Licences already sold keep working.
 
 ## 6. MailerSend
 

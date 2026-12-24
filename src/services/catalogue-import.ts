@@ -690,7 +690,7 @@ async function planOffer(sql: Sql, stripe: StripeClient, s: RowSpec, w: RowWork,
   const errors = r.errors;
   const [existing] = await sql<ExistingOffer[]>`
     SELECT o.id, o.sku, o.status, o.name, o.description, o.kind, o.billing, o.visibility, o.customer_kind, o.min_quantity, o.max_quantity, pm.stripe_product_id, pm.sync_state
-    FROM offers o LEFT JOIN stripe_product_mappings pm ON pm.offer_id = o.id WHERE o.sku = ${s.sku}`;
+    FROM offers o LEFT JOIN stripe_product_mappings pm ON pm.offer_id = o.id AND pm.livemode = ${stripe.livemode} WHERE o.sku = ${s.sku}`;
   r.offerId = existing?.id ?? null;
   if (existing?.status === 'archived') {
     errors.push(`Offer ${s.sku} is archived; use a new SKU`);
@@ -777,7 +777,7 @@ async function planOffer(sql: Sql, stripe: StripeClient, s: RowSpec, w: RowWork,
     } else if (!(await usableSigningKeyIds(sql, ctx.major.id, getProtocol(ctx.major.protocol_id)!)).length) {
       errors.push(`_ls:activate = yes needs a signing key that ${s.product.slug} v${s.major.version} trusts: publish one and make it eligible in the admin portal, or set _ls:activate = no`);
     }
-    if (!errors.length) w.steps.push({ label: 'activate offer', run: async (c) => void (await setOfferStatus(c.sql, c.actor, offerId(c), 'active')) });
+    if (!errors.length) w.steps.push({ label: 'activate offer', run: async (c) => void (await setOfferStatus(c.sql, c.actor, offerId(c), 'active', c.stripe.livemode)) });
   }
   if (errors.length) w.steps = [];
   r.changes = w.steps.map((x) => x.label);
