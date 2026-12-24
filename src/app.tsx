@@ -15,7 +15,7 @@ import { portalUi, storeUi } from './http/portal-ui.tsx';
 import { webhooks } from './http/webhooks.ts';
 import { APP_CSS, APP_JS } from './views/assets.ts';
 import { BRAND_MARK, STRIPE_MARK } from './views/brand.ts';
-import { Layout } from './views/layout.tsx';
+
 
 export const app = new Hono<AppEnv>();
 
@@ -49,16 +49,6 @@ app.route('/api/admin/v1', adminApi);
 app.route('/admin', adminUi);
 app.route('/portal', portalUi);
 app.route('/', storeUi);
-
-app.get('/', (c) => c.html(
-  <Layout title="Licensing" realm="public" indexable description="RePass Cloud software licences and customer portal." canonical={new URL('/', c.get('deps').config.publicBaseUrl).href}>
-    <h1>RePassCloud Licensing</h1>
-    <div class="grid">
-      <a class="card" href="/store"><h2>Store</h2><p>Buy or register RePassCloud products.</p></a>
-      <a class="card" href="/portal"><h2>Customer portal</h2><p>Download licence files, manage activation keys and devices.</p></a>
-    </div>
-  </Layout>,
-));
 
 app.notFound((c) => (c.req.path.startsWith('/api/') || c.req.path.startsWith('/v1/') ? c.json({ error: 'not_found', message: 'Not found.' }, 404) : c.text('Not found', 404)));
 app.onError((e, c) => {

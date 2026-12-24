@@ -275,7 +275,7 @@ describe('server-created checkout and verified fulfilment', () => {
     // Visiting the success URL does not issue anything.
     const shopper = new Client(env);
     const ret = await shopper.request(`/checkout/${checkoutIdOf(sid)}/return?session_id=${sid}`);
-    expect(await ret.text()).toMatch(/waiting for confirmation/);
+    expect(await ret.text()).toMatch(/Confirming your payment/);
     expect((await sql`SELECT 1 FROM entitlements`).length).toBe(0);
   });
 
@@ -727,11 +727,12 @@ describe('store: one customer per email, flat tax, prices registered from Stripe
   it('shows every currency from the database, with tax added on top', async () => {
     const html = await (await new Client(env).request('/store/products/cursedelete?currency=usd&sku=cd2-education')).text();
     expect(html).toMatch(/<option value="usd" selected/);
-    expect(html).toMatch(/data-price="usd"><b>70\.00 USD<\/b>/);
-    expect(html).toMatch(/data-price="aud" hidden=""><b>110\.00 AUD<\/b> incl\. GST/);
-    expect(html).toMatch(/100\.00 AUD \+ GST 10% \(10\.00 AUD\)/);
+    expect(html).toMatch(/data-out="total">\$70\.00 USD</);
+    const aud = await (await new Client(env).request('/store/products/cursedelete?currency=aud&sku=cd2-education')).text();
+    expect(aud).toMatch(/data-out="total">\$110\.00 AUD</);
+    expect(aud).toMatch(/data-out="net">\$100\.00 AUD<.*GST 10%<\/dt><dd data-out="tax">\$10\.00 AUD</s);
     expect(html).toMatch(/name="businessName" required/); // education needs business details
-    expect(html).toMatch(/98 JPY|9,800 JPY/); // zero-decimal currency
+    expect(await (await new Client(env).request('/store/products/cursedelete?currency=jpy&sku=cd2-education')).text()).toMatch(/data-out="total">¥(98|9,800) JPY</); // zero-decimal currency
     const js = await new Client(env).request('/assets/app.js');
     expect(js.headers.get('content-type')).toMatch(/javascript/);
     expect(await js.text()).toMatch(/toLowerCase/);

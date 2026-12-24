@@ -14,13 +14,13 @@ export const Layout: FC<{ title: string; controls?: Child; indexable?: boolean; 
       {p.indexable ? <><meta property="og:title" content={`${p.title} · RePass Cloud`} /><meta property="og:type" content="website" />{p.canonical ? <meta property="og:url" content={p.canonical} /> : null}{p.description ? <meta property="og:description" content={p.description.slice(0, 300)} /> : null}{p.image ? <meta property="og:image" content={p.image} /> : null}</> : null}
       <meta name="color-scheme" content="light dark" />
       <link rel="icon" href="/assets/brand.svg" type="image/svg+xml" />
-      <title>{p.title} · RePassCloud Licensing</title>
+      <title>{p.title} · RePass Cloud</title>
       <link rel="stylesheet" href={`/assets/app.css?v=${APP_ASSET_VERSION}`} />
       <script src={`/assets/app.js?v=${APP_ASSET_VERSION}`}></script>
     </head>
     <body class={`realm-${p.realm}`}><a class="skip-link" href="#main">Skip to content</a>
       <header class="top">
-        <a class="brand" href={p.realm === 'admin' ? '/admin' : '/store'}><img src="/assets/brand.svg" alt="" width="36" height="36" /><span>RePass Cloud<small>{p.realm === 'admin' ? 'Administration' : p.realm === 'customer' ? 'Customer portal' : 'Software & licensing'}</small></span></a>
+        <a class="brand" href={p.realm === 'admin' ? '/admin' : '/'}><img src="/assets/brand.svg" alt="" width="36" height="36" /><span>RePass Cloud<small>{p.realm === 'admin' ? 'Administration' : p.realm === 'customer' ? 'Customer portal' : 'Software & licensing'}</small></span></a>
         {p.realm === 'admin' && p.who ? (
           <nav aria-label="Admin">
             <a href="/admin">Overview</a><a href="/admin/products">Products</a><a href="/admin/offers">Offers</a><a href="/admin/customers">Customers</a>
@@ -29,7 +29,7 @@ export const Layout: FC<{ title: string; controls?: Child; indexable?: boolean; 
           </nav>
         ) : null}
         {p.realm === 'customer' && p.who ? (<nav aria-label="Portal"><a href="/portal">My licences</a><a href="/store">Store</a></nav>) : null}
-        {p.realm === 'public' ? (<nav aria-label="Site"><a href="/store">Store</a><a href="/portal">Customer portal</a></nav>) : null}
+        {p.realm === 'public' ? (<nav aria-label="Site"><a href="/store">Software</a><a href="/portal">Manage my licences</a></nav>) : null}
         {p.controls}
         <div class="account-controls">
           {p.who ? <><span class="who">{p.who}</span><form class="signout-form" method="post" action={p.realm === 'admin' ? '/admin/logout' : '/portal/logout'}>

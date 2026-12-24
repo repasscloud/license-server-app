@@ -726,18 +726,20 @@ export interface StoreComponent {
   slug: string; name: string; description: string; imageUrl: string | null; major: number; edition: string; editionId: string; termType: string; termInterval: string | null; termIntervalCount: number | null;
   /** People at once, per unit; null when the edition is not limited by users. */
   concurrentUsers: number | 'unlimited' | null; quantityScales: boolean;
+  /** Devices per unit; null when the edition sets no number. */
+  seatsPerUnit: number | null; trialDays: number | null;
 }
 export interface StoreOffer {
   sku: string; name: string; description: string; billing: string; kind: string; products: string;
   minQuantity: number; maxQuantity: number; components: StoreComponent[];
-  needsOrganisation: boolean;
+  needsOrganisation: boolean; automaticTax: boolean;
   prices: Array<{ currency: string; unitAmount: number; recurringInterval: string | null; recurringIntervalCount: number | null; taxRateBps: number | null; taxLabel: string | null }>;
 }
 
 /** Public catalogue contains only offers whose entire component set can be sold publicly. */
 export async function listPublicCatalogue(db: Db, now: Date): Promise<StoreOffer[]> {
   const rows = await db<{ id: string; sku: string; name: string; description: string; billing: string; kind: string; min_quantity: number; max_quantity: number;
-    organisation_details: string; customer_kind: string; currency: string; unit_amount: number; recurring_interval: string | null;
+    organisation_details: string; customer_kind: string; automatic_tax: boolean; currency: string; unit_amount: number; recurring_interval: string | null;
     recurring_interval_count: number | null; tax_rate_bps: number | null; tax_label: string | null }[]>`
     SELECT o.*, pv.currency, pv.unit_amount, pv.recurring_interval, pv.recurring_interval_count, pv.tax_rate_bps, pv.tax_label
     FROM offers o JOIN price_versions pv ON pv.offer_id = o.id AND pv.status = 'active'
@@ -751,8 +753,8 @@ export async function listPublicCatalogue(db: Db, now: Date): Promise<StoreOffer
     ORDER BY o.name, pv.currency, pv.created_at DESC`;
   const bySku = new Map<string, StoreOffer>();
   // Fetch all public components in one query instead of per-offer database round trips.
-  const components = rows.length ? await db<{ offer_id: string; slug: string; name: string; description: string; image_url: string | null; major_version: number; display_name: string; edition_name: string; edition_id: string; term_type: string; term_interval: string | null; term_interval_count: number | null; ownership: string; concurrent_users_per_unit: number | null; unlimited_users: boolean; quantity_scales_seats: boolean }[]>`
-    SELECT c.offer_id, p.slug, p.name, p.description, p.image_url, m.major_version, ep.display_name, e.name AS edition_name, ep.edition_id, c.term_type, c.term_interval, c.term_interval_count, ep.ownership, c.concurrent_users_per_unit, c.unlimited_users, c.quantity_scales_seats
+  const components = rows.length ? await db<{ offer_id: string; slug: string; name: string; description: string; image_url: string | null; major_version: number; display_name: string; edition_name: string; edition_id: string; term_type: string; term_interval: string | null; term_interval_count: number | null; ownership: string; concurrent_users_per_unit: number | null; unlimited_users: boolean; quantity_scales_seats: boolean; seats_per_unit: number | null; trial_days: number | null }[]>`
+    SELECT c.offer_id, c.seats_per_unit, c.trial_days, p.slug, p.name, p.description, p.image_url, m.major_version, ep.display_name, e.name AS edition_name, ep.edition_id, c.term_type, c.term_interval, c.term_interval_count, ep.ownership, c.concurrent_users_per_unit, c.unlimited_users, c.quantity_scales_seats
     FROM offer_entitlement_components c JOIN product_edition_policies ep ON ep.id = c.edition_policy_id
     JOIN product_majors m ON m.id = ep.product_major_id JOIN products p ON p.id = m.product_id
     JOIN edition_definitions e ON e.id = ep.edition_id
@@ -764,8 +766,8 @@ export async function listPublicCatalogue(db: Db, now: Date): Promise<StoreOffer
       o = { sku: r.sku, name: r.name, description: r.description, billing: r.billing, kind: r.kind,
         products: cs.map(c => `${c.name} ${c.major_version} ${c.display_name}`).join(' + '),
         components: cs.map(c => ({ slug: c.slug, name: c.name, description: c.description, imageUrl: c.image_url, major: c.major_version, edition: c.edition_name, editionId: c.edition_id, termType: c.term_type, termInterval: c.term_interval, termIntervalCount: c.term_interval_count,
-          concurrentUsers: c.unlimited_users ? 'unlimited' : c.concurrent_users_per_unit, quantityScales: c.quantity_scales_seats })),
-        minQuantity: r.min_quantity, maxQuantity: r.max_quantity, needsOrganisation: needsOrganisation(r, cs.map(c => c.ownership)), prices: [] };
+          concurrentUsers: c.unlimited_users ? 'unlimited' : c.concurrent_users_per_unit, quantityScales: c.quantity_scales_seats, seatsPerUnit: c.seats_per_unit, trialDays: c.trial_days })),
+        minQuantity: r.min_quantity, maxQuantity: r.max_quantity, needsOrganisation: needsOrganisation(r, cs.map(c => c.ownership)), automaticTax: r.automatic_tax, prices: [] };
       bySku.set(r.sku, o);
     }
     if (!o.prices.some(p => p.currency === r.currency)) o.prices.push({ currency: r.currency, unitAmount: r.unit_amount, recurringInterval: r.recurring_interval, recurringIntervalCount: r.recurring_interval_count, taxRateBps: r.tax_rate_bps, taxLabel: r.tax_label });
