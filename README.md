@@ -78,6 +78,7 @@ Tests create their own PostgreSQL cluster with `initdb`, or use `TEST_DATABASE_U
 - Architecture: [`docs/architecture.md`](docs/architecture.md) · decisions: [`docs/adr/`](docs/adr/)
 - Onboarding a product, major, edition, offer or price: [`docs/product-onboarding.md`](docs/product-onboarding.md)
 - Deployment (Cloudflare, Supabase, Hyperdrive, Stripe, MailerSend, DNS, secrets, CI): [`docs/runbooks/deployment.md`](docs/runbooks/deployment.md)
+- Launching: [`docs/runbooks/go-live.md`](docs/runbooks/go-live.md), then Custodia: [`docs/runbooks/custodia-launch.md`](docs/runbooks/custodia-launch.md)
 - Terminal admin API with curl + jq + macOS Keychain: [`docs/runbooks/terminal-admin-api.md`](docs/runbooks/terminal-admin-api.md)
 - Signing keys, KEK backup and rotation, compromise: [`docs/runbooks/signing-keys.md`](docs/runbooks/signing-keys.md)
 - Backups, restore drills, moving PostgreSQL provider: [`docs/runbooks/backup-and-provider-migration.md`](docs/runbooks/backup-and-provider-migration.md)

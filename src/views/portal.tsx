@@ -1,6 +1,7 @@
 /** @jsxImportSource hono/jsx */
 // The signed-in customer's licences, invoices and people.
 
+import { editionLabel } from '../lib/editions.ts';
 import { longDate } from '../lib/dates.ts';
 import type { listCustomerEntitlements } from '../services/customers.ts';
 import { Fact, Facts, Id } from './console.tsx';
@@ -37,7 +38,7 @@ export const LicenceCard = ({ e, devices, transfer, manage, csrf, supportEmail }
   return (
     <article class="licence" aria-labelledby={`l-${e.license_id}`}>
       <div class="page-head">
-        <h3 id={`l-${e.license_id}`}>{e.product_name} {e.major_version} {e.edition_name} <Badge v={active && ended(e) ? 'expired' : e.status} /></h3>
+        <h3 id={`l-${e.license_id}`}>{e.product_name} {e.major_version} {editionLabel(e.edition_name)} <Badge v={active && ended(e) ? 'expired' : e.status} /></h3>
         {active ? <a class="button" href={`/portal/licenses/${e.license_id}/file`}>Download licence file</a> : null}
       </div>
       <Facts>

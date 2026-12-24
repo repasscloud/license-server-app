@@ -155,6 +155,7 @@ describe('buying', () => {
     expect(extra).toBeUndefined();
     for (const body of [msg!.text, msg!.html]) {
       expect(body).toContain('25 concurrent users');
+      expect(body).toContain('Custodia 1 Business'); // imported as "business"
       expect(body).toContain('Save the downloaded file as licence.json');
       expect(body).not.toMatch(/activation key/i);
     }
@@ -167,6 +168,7 @@ describe('buying', () => {
     await portal.request('/portal/auth/verify', { method: 'POST', form: { _csrf: csrf2, token: link.searchParams.get('token')! } });
     const page = await (await portal.request('/portal')).text();
     expect(page).toContain('Up to 25 people signed in at once');
+    expect(page).toContain('Custodia 1 Business');
     expect(page).toContain('Save the downloaded file as licence.json');
     expect(page).not.toMatch(/rotate activation key|Current key ends/i);
     const file = await portal.request(`/portal/licenses/${b.licenseId}/file`);
@@ -202,6 +204,23 @@ describe('buying', () => {
     const [snap] = await sql<{ name: string }[]>`SELECT s.snapshot->'edition'->>'displayName' AS name FROM entitlement_policy_snapshots s JOIN entitlements e ON e.policy_snapshot_id = s.id JOIN licenses l ON l.entitlement_id = e.id WHERE l.id = ${b.licenseId}`;
     expect(snap!.name).toBe('small business');
     expect((await claims(b.licenseId)).maxConcurrentUsers).toBe(10);
+  });
+
+  it('an expired sign-in link says so and offers a new one, which works', async () => {
+    const email = 'it@school.example', portal = new Client(env);
+    const ask = async () => {
+      await sql`DELETE FROM rate_limit_buckets`;
+      await portal.request('/portal/login', { method: 'POST', form: { _csrf: await portal.csrfFrom('/portal/login'), email } });
+      await sendMail();
+      return new URL(/https?:\/\/\S+token=\S+/.exec(mailTo(email, /sign-in/i).at(-1)!.text)![0]);
+    };
+    const use = async (link: URL) => portal.request('/portal/auth/verify', { method: 'POST', form: { _csrf: await portal.csrfFrom(link.pathname + link.search), token: link.searchParams.get('token')! } });
+    const old = await ask();
+    await sql`UPDATE auth_challenges SET expires_at = now() - interval '1 minute' WHERE consumed_at IS NULL`;
+    const refused = await use(old);
+    expect(refused.status).toBe(401);
+    expect(await refused.text()).toMatch(/expired[\s\S]*Request a new link/);
+    expect((await use(await ask())).status).toBe(303);
   });
 
   it('a trial costs nothing, ends after 14 days and warns a week before', async () => {

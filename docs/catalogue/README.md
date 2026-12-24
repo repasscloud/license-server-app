@@ -2,7 +2,7 @@
 
 `custodia.csv` is ready for **Admin > Offers > Import CSV**. It holds the approved Custodia editions and AUD prices (before 10% GST) and a free 14-day trial for 5 users. Every offer is imported as an unpublished draft.
 
-Before the paid editions can go on sale:
+[The Custodia launch guide](../runbooks/custodia-launch.md) has the exact commands. In short, before the paid editions can go on sale:
 
 1. Fill in the 10 blank `_ls:price:` columns (minor units: 99900 is 999.00; JPY is whole yen) and import again.
 2. Publish a P-256 signing key, record that Custodia 1.0.0 trusts it, and make it eligible.

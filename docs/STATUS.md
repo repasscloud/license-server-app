@@ -1,8 +1,8 @@
-# Implementation status (2026-10-11)
+# Implementation status (2026-12-24)
 
-This document is **evidence-based**. "Done" means implemented **and** exercised by the tests listed. "Not verified" means implemented, but it cannot be proven without the owner's accounts. Nothing has been deployed, charged or emailed for real.
+This document is **evidence-based**. "Done" means implemented **and** exercised by the tests listed. "Not verified" means implemented, but it cannot be proven without the owner's accounts. This release is on `dev` and has not been deployed. Production runs the October release. To launch, follow [the go-live checklist](runbooks/go-live.md); what was done and checked is in [the December report](../OVERNIGHT-REPORT.md).
 
-## Verification run (this commit)
+## Verification run (October release)
 
 | Check | Result |
 | --- | --- |
@@ -70,22 +70,11 @@ Reproduce with `npm run secrets:scan && npm run lint && npm run typecheck && npm
 - **Uncertain email sends** (timeouts) are not resent automatically; an operator resolves them.
 - **Hyperdrive caching must be disabled** on the configuration (deployment runbook). The code cannot enforce this.
 - **Renewing an expired subscription returns `subscription_expired`** rather than re-signing an invalid file (ADR-0001 §4).
-- **Admin notifications** (email to operators about dead jobs and similar) are not implemented. Operational state is visible in the admin overview and `/system/health`.
+- **Alerts depend on MailerSend.** During an email outage they appear only in the admin overview.
 - **Legal and tax:** no GST, privacy or consumer-law compliance is claimed. Stripe Tax configuration and legal review are owner actions.
 
-## Owner actions required (in order)
+## Owner actions required
 
-0. After pulling the store/invoice update: `npm run db:migrate` (migrations 0004 and 0005), then re-run `sql/roles.sql` (new tables and the invoice number sequence).
-
-1. Create the Supabase project. Run migrations and `sql/roles.sql`. Revoke `anon`/`authenticated` grants.
-2. Create Hyperdrive configurations **with `--caching-disabled`** and put their IDs in `wrangler.jsonc`.
-3. Generate and escrow `SIGNING_KEK_V1` (offline, separately from backups). Load all secrets with `wrangler secret put` per environment.
-4. Deploy to staging, then production via the manual workflow. Confirm custom domain only, `workers.dev` disabled, Preview URLs disabled.
-5. Run `admin:bootstrap` for the first super administrator.
-6. Generate, publish and hand over signing keys. Record trust and mark them eligible once the client release that trusts them is the minimum supported.
-7. Stripe: test-mode webhook endpoint (events listed in the deployment runbook, API version `2026-09-30.endive`), Customer Portal, Stripe Tax if used. Then repeat a test-mode purchase on the deployed server.
-8. MailerSend: verify the domain, create a scoped token, and optionally the delivery webhook. Send a real test email (portal login) to close the email row.
-9. Watch Workers Logs `cpuTime` / `exceededCpu` for a week and decide on Workers Paid only if needed.
-10. Enable branch protection, and add reviewers to the `production` environment.
+Follow [runbooks/go-live.md](runbooks/go-live.md), then [runbooks/custodia-launch.md](runbooks/custodia-launch.md).
 
 The repository's untracked legacy `.env` / `.env.prod` files contain real legacy credentials. They are git-ignored and `wrangler dev` is configured not to load them. Rotate any credentials in them that are still live, and delete the files when convenient (owner decision).

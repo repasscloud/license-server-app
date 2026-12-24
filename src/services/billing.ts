@@ -15,6 +15,7 @@
 
 import type { Config } from '../config.ts';
 import type { Db, Sql, Tx } from '../db/client.ts';
+import { editionLabel } from '../lib/editions.ts';
 import { EffectivePolicySchema, type EffectivePolicy } from '../domain/policy.ts';
 import { StripeClient, StripeError, verifyStripeSignature, WebhookSignatureError, type VerifiedStripeEvent } from '../integrations/stripe.ts';
 import { AppError, invalid, notFound } from '../lib/errors.ts';
@@ -287,7 +288,7 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
         kind: 'purchase', livemode: session.livemode ?? false, customerId, purchaseId,
         snapshot: {
           version: 1, seller: sellerFor(config), buyer: await buyerFor(tx, customerId, details.address ?? null, details.individual_name || details.name || null),
-          lines: [{ description: chk.snapshot.offer.name, detail: items.map((i) => `${i.policy.product.name} ${i.policy.major.majorVersion} ${i.policy.edition.displayName} (${termText(i)}) · licence ${i.licenseId}`).join('; '),
+          lines: [{ description: chk.snapshot.offer.name, detail: items.map((i) => `${i.policy.product.name} ${i.policy.major.majorVersion} ${editionLabel(i.policy.edition.displayName)} (${termText(i)}) · licence ${i.licenseId}`).join('; '),
             quantity: chk.quantity, unitAmount: sp.unitAmount, amount: sp.unitAmount * chk.quantity }],
           currency: chk.currency, subtotal: session.amount_subtotal ?? chk.expected_subtotal, discount: session.total_details?.amount_discount ?? 0, tax,
           taxLabel: tax > 0 ? (sp.taxLabel && sp.taxRateBps ? `${sp.taxLabel} ${sp.taxRateBps / 100}%` : 'Tax') : null,
@@ -334,7 +335,7 @@ function termText(i: { policy: EffectivePolicy; expiresAt: Date | null }) {
 
 interface DeliveredItem { policy: EffectivePolicy; licenseId: string; activationKey: string | null; expiresAt: Date | null; installInstructions: string }
 
-const itemName = (i: DeliveredItem) => `${i.policy.product.name} ${i.policy.major.majorVersion} ${i.policy.edition.displayName}`;
+const itemName = (i: DeliveredItem) => `${i.policy.product.name} ${i.policy.major.majorVersion} ${editionLabel(i.policy.edition.displayName)}`;
 const limitText = (p: EffectivePolicy) => p.concurrentUsers === 'unlimited' ? 'Unlimited users' : p.concurrentUsers ? `${p.concurrentUsers} concurrent user${p.concurrentUsers === 1 ? '' : 's'}`
   : p.seats ? `${p.seats} device${p.seats === 1 ? '' : 's'}` : '';
 const NEXT_STEP = 'Sign in to the customer portal to download the licence file, then install it on your server.';
