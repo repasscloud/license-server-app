@@ -145,13 +145,14 @@ portalUi.get('/', async (c) => {
         {ents.map((e) => (
           <div class="card">
             <h3>{e.product_name} — {e.edition_name} <Badge v={e.status} /></h3>
-            <p>Licence <code>{e.license_id}</code> · Version {e.major_version} · {e.term_type === 'perpetual' ? 'perpetual (all ' + e.major_version + '.x releases)' : `${e.term_type}, valid until ${fmt(e.expires_at)}`}
+            <p>Licence <code>{e.license_id}</code> · Version {e.major_version} · {e.term_type === 'perpetual' ? 'perpetual (all ' + e.major_version + '.x releases)' : `${e.term_type === 'subscription' ? 'subscription' : 'fixed term'}, valid until ${fmt(e.expires_at)}`}
               {e.expires_at && new Date(e.expires_at) < new Date() ? <> <Badge v="expired" /></> : null}</p>
-            {e.status === 'revoked' ? <p class="muted">This licence was revoked. Contact support if you think this is a mistake.</p> : (
+            {e.replaced_by_license_id && e.status === 'revoked' ? <p class="muted">Replaced by licence <code>{e.replaced_by_license_id}</code>. Download that one and install it instead.</p>
+              : e.status === 'revoked' ? <p class="muted">This licence was revoked. Contact support if you think this is a mistake.</p> : (
               <p><a class="button" href={`/portal/licenses/${e.license_id}/file`}>Download licence file</a>
                 {manage && e.key_revealable ? <form class="inline" method="post" action={`/portal/licenses/${e.license_id}/reveal-key`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Reveal activation key (once)</button></form> : null}
-                {manage ? <form class="inline" method="post" action={`/portal/licenses/${e.license_id}/rotate-key`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Rotate activation key</button></form> : null}
-                <span class="muted"> Current key ends …{e.key_hint ?? '—'}</span></p>
+                {manage && e.activation_model !== 'concurrent_users' ? <form class="inline" method="post" action={`/portal/licenses/${e.license_id}/rotate-key`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Rotate activation key</button></form> : null}
+                {e.activation_model !== 'concurrent_users' ? <span class="muted"> Current key ends …{e.key_hint ?? '—'}</span> : null}</p>
             )}
             {e.activation_model === 'device_seats' ? (
               <>
@@ -161,6 +162,12 @@ portalUi.get('/', async (c) => {
                     <td>{manage ? <form class="inline" method="post" action={`/portal/activations/${d.id}/release`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Release device</button></form> : null}</td></tr>)}
                 </tbody></table></div>
                 <p class="muted">Releasing frees the seat immediately on the server. A device that is offline keeps its local activation until it next contacts the server (renew), when it is told the activation was released. Re-using a released seat for a new device counts as a transfer. Need more transfers? Email <a href={`mailto:${c.get('deps').config.supportEmail}?subject=${encodeURIComponent('Transfer request ' + e.license_id)}`}>{c.get('deps').config.supportEmail}</a>.</p>
+              </>
+            ) : e.activation_model === 'concurrent_users' ? (
+              <>
+                <p>Licensed to {e.organisation_name} · {e.concurrent_users === 'unlimited' ? 'unlimited users' : `up to ${e.concurrent_users} ${e.concurrent_users === 1 ? 'person' : 'people'} signed in at once`}</p>
+                {e.status === 'active' ? <><h4>Install on your server</h4><p class="install-steps">{e.install_instructions || 'Copy the downloaded file to your server and follow the product documentation.'}</p>
+                  <p class="muted">The licence works offline and has no activation key. When your licence changes, download the file again and replace the old one.</p></> : null}
               </>
             ) : <p class="muted">This edition does not track devices: install it on as many machines as your licence terms allow, fully offline.</p>}
           </div>

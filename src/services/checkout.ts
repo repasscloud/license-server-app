@@ -16,6 +16,8 @@ import type { Actor } from './actor.ts';
 import { audit } from './audit.ts';
 import { loadPolicyRows, needsOrganisation as requiresOrganisation, resolvePurchasable } from './catalogue.ts';
 import { normaliseEmail, resolveStoreCustomer } from './customers.ts';
+import { assertIssuable, protocolOf } from './licensing.ts';
+import { usableSigningKeyIds } from './signing-keys.ts';
 import { ensureStripeCustomer, ensureStripeProduct, ensureStripeTaxRate } from './stripe-sync.ts';
 
 export const CreateCheckoutInput = z.object({
@@ -42,6 +44,8 @@ export interface CheckoutSnapshot {
     /** Flat exclusive tax added on top (e.g. 1000 = 10%), with its invoice label. */
     taxRateBps?: number | null; taxLabel?: string | null };
   quantity: number;
+  /** Name the buyer typed for this licence (older checkouts: the customer's name is used). */
+  organisationName?: string | null;
   components: Array<{ componentId: string; policy: ReturnType<typeof computeEffectivePolicy> }>;
 }
 
@@ -80,13 +84,18 @@ export async function createCheckout(sql: Sql, config: Config, stripe: StripeCli
     throw invalid('Business name and country are required for this licence');
   }
   if (offer.customer_kind === 'individual' && input.businessName) throw invalid('This offer is only available to individual customers');
+  // Refuse before anything is created or paid: a licence that cannot be signed cannot be delivered.
+  for (const c of purchasable.components) {
+    if (!(await usableSigningKeyIds(sql, c.policy.major.id, protocolOf(c.policy))).length) throw new AppError('precondition_failed', `${c.policy.product.name} is temporarily unavailable. Please try again later.`);
+    if (needsOrganisation) assertIssuable(c.policy, { kind: 'organisation', display_name: '', organisation_name: null }, input.businessName!, now);
+  }
   // One customer per email, created (or found) before Stripe is called, so Checkout opens on
   // that customer with the email locked and nothing is ever duplicated.
   const customerId = ctx.customerId ?? await sql.begin((tx) => resolveStoreCustomer(tx, actor, {
     email: input.email, name: input.name ?? input.businessName ?? input.email.split('@')[0]!,
     organisation: needsOrganisation ? { businessName: input.businessName!, country: input.country!, businessIdentifier: input.businessIdentifier ?? null } : null,
   }));
-  const [cust] = await sql<{ kind: string; status: string }[]>`SELECT kind, status FROM customers WHERE id = ${customerId}`;
+  const [cust] = await sql<{ kind: string; status: string; display_name: string; organisation_name: string | null }[]>`SELECT kind, status, display_name, organisation_name FROM customers WHERE id = ${customerId}`;
   if (!cust || cust.status !== 'active') throw notFound('Customer');
   if (offer.customer_kind !== 'any' && offer.customer_kind !== cust.kind) throw invalid(`This offer is only available to ${offer.customer_kind} customers`);
   // Already owned: an active entitlement for the same product major + edition (an expired
@@ -107,6 +116,7 @@ export async function createCheckout(sql: Sql, config: Config, stripe: StripeCli
     const policy = computeEffectivePolicy(await loadPolicyRows(sql, comp[0]!.edition_policy_id, c.componentId), input.quantity);
     const problems = validatePolicy(policy);
     if (problems.length) throw new AppError('protocol_incompatible', problems.map((p) => p.message).join('; '));
+    assertIssuable(policy, cust, needsOrganisation ? input.businessName! : null, now);
     components.push({ componentId: c.componentId, policy });
   }
   const snapshot: CheckoutSnapshot = {
@@ -115,6 +125,7 @@ export async function createCheckout(sql: Sql, config: Config, stripe: StripeCli
     price: { id: price.id, currency: price.currency, unitAmount: price.unit_amount, recurringInterval: price.recurring_interval, recurringIntervalCount: price.recurring_interval_count, taxBehavior: price.tax_behavior,
       taxRateBps: price.tax_rate_bps, taxLabel: price.tax_label },
     quantity: input.quantity,
+    organisationName: needsOrganisation ? input.businessName! : null,
     components,
   };
   const id = newId('chk');

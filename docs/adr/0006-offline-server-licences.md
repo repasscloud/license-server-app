@@ -41,3 +41,11 @@ devices. Custodia already verifies a separate format,
 `tests/fixtures/seats-test-vectors.json` holds signed good and bad files for client teams.
 `tests/integration/server-licences.test.ts` also compiles and runs Custodia's own `Licence.cs` when
 `CUSTODIA_VERIFIER_DLL` is set. **CI does not run that part**; run it locally before changing this protocol.
+
+## Selling and changing server licences (issue #103)
+
+- **What is bought is frozen.** The checkout stores the policy and the organisation name the buyer typed. Later catalogue or customer edits do not change it. 5 users × 2 is one 10-user licence.
+- **Nothing unsignable is sold.** Checkout refuses a name that cannot be printed in a licence, and a product with no trusted key, before Stripe is called. An offer cannot be activated without such a key.
+- **Same edition:** more users, a later end date or a corrected name are audited amendments that keep the licence ID. The customer is emailed to install the new file.
+- **Another edition:** a replacement licence is issued and the old one revoked in one transaction (`replaces_license_id`). If the original payment is later refunded or disputed, the replacement is flagged for a person to decide.
+- **Limits of offline licences:** revoking, refunding or lowering a limit stops new downloads. It cannot change a file that is already installed; only an end date does that.

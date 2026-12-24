@@ -1,0 +1,3 @@
+// TEST BUILDS ONLY. Anyone can sign with this key: never release a build that trusts it.
+// Add this line to TrustedKeys.All in src/Custodia.Infrastructure/Licensing/Licence.cs.
+new("vector-p256", "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEVQ9HEAPz35fD31Bqx5f2ch+xoft7j2+D0iRJimXIjiQTYJPXAS5QmnNxXL0LAKPMD/S1wBs/+hlqsfsycDa45g=="),

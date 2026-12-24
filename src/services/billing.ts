@@ -243,17 +243,19 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
       if (!periodEnd) throw new RetryLater('subscription has no current period');
     }
 
-    const items: Array<{ policy: EffectivePolicy; licenseId: string; activationKey: string | null; expiresAt: Date | null }> = [];
+    const items: DeliveredItem[] = [];
     for (const comp of chk.snapshot.components) {
       const policy = EffectivePolicySchema.parse(comp.policy);
       const ent = await createEntitlement(tx, config, actor, {
         customerId, policy, startsAt: now, periodEnd: policy.term.type === 'subscription' ? periodEnd : null,
         purchaseLineId: lineId, componentId: comp.componentId, subscriptionId: policy.term.type === 'subscription' ? subscriptionId : null,
+        organisationName: chk.snapshot.organisationName ?? null,
         snapshotReason: `purchase ${purchaseId}`,
       });
       const ctx = await loadLicenseContext(tx, ent.licenseId, true);
       await signLicense(tx, config, ctx!, actor, 'initial', now);
-      items.push({ policy, licenseId: ent.licenseId, activationKey: ent.activationKey, expiresAt: computeExpiry(policy, now, periodEnd) });
+      const [major] = await tx<{ install_instructions: string }[]>`SELECT install_instructions FROM product_majors WHERE id = ${policy.major.id}`;
+      items.push({ policy, licenseId: ent.licenseId, activationKey: ent.activationKey, expiresAt: computeExpiry(policy, now, periodEnd), installInstructions: major!.install_instructions });
     }
     await tx`UPDATE checkouts SET status = 'completed', completed_at = now(), customer_id = ${customerId} WHERE id = ${checkoutId}`;
     await audit(tx, actor, { action: 'purchase.completed', resourceType: 'purchase', resourceId: purchaseId, detail: { checkoutId, customerId, amountTotal: session.amount_total, currency: chk.currency, licenseIds: items.map((i) => i.licenseId) } });
@@ -292,23 +294,32 @@ function termText(i: { policy: EffectivePolicy; expiresAt: Date | null }) {
   return i.expiresAt ? `valid until ${rfc3339(i.expiresAt)}` : 'perpetual';
 }
 
-function itemsText(items: Array<{ policy: EffectivePolicy; licenseId: string; activationKey: string | null; expiresAt: Date | null }>): string {
+interface DeliveredItem { policy: EffectivePolicy; licenseId: string; activationKey: string | null; expiresAt: Date | null; installInstructions: string }
+
+const itemName = (i: DeliveredItem) => `${i.policy.product.name} ${i.policy.major.majorVersion} ${i.policy.edition.displayName}`;
+const limitText = (p: EffectivePolicy) => p.concurrentUsers === 'unlimited' ? 'Unlimited users' : p.concurrentUsers ? `${p.concurrentUsers} concurrent user${p.concurrentUsers === 1 ? '' : 's'}`
+  : p.seats ? `${p.seats} device${p.seats === 1 ? '' : 's'}` : '';
+const NEXT_STEP = 'Sign in to the customer portal to download the licence file, then install it on your server.';
+
+function itemsText(items: DeliveredItem[]): string {
   return items.map((i) => {
-    const lines = [`- ${i.policy.product.name} ${i.policy.major.majorVersion} ${i.policy.edition.displayName} (${termText(i)})`, `  Licence ID: ${i.licenseId}`];
+    const lines = [`- ${itemName(i)} (${termText(i)})`, `  Licence ID: ${i.licenseId}`];
     if (i.policy.seats) lines.push(`  Device seats: ${i.policy.seats}`);
-    if (i.policy.concurrentUsers) lines.push(`  Concurrent users: ${i.policy.concurrentUsers}`);
-    if (i.activationKey === null) lines.push('  Licence file: sign in to the customer portal to download it, then install it on your server');
+    if (i.policy.concurrentUsers) lines.push(`  Users: ${limitText(i.policy)}`);
+    if (i.activationKey === null) lines.push(`  ${NEXT_STEP}`, ...(i.installInstructions ? i.installInstructions.split('\n').map((l) => `  ${l}`) : []));
     else lines.push(i.policy.activationKeyEmail ? `  Activation key: ${i.activationKey}` : '  Activation key: sign in to the customer portal to reveal it');
     return lines.join('\n');
   }).join('\n');
 }
 
-function itemsHtml(items: Array<{ policy: EffectivePolicy; licenseId: string; activationKey: string | null; expiresAt: Date | null }>): string {
-  const rows = items.map((i) => `<tr><td>${escapeHtml(`${i.policy.product.name} ${i.policy.major.majorVersion} ${i.policy.edition.displayName}`)}</td><td>${escapeHtml(termText(i))}</td>
-<td><code>${escapeHtml(i.licenseId)}</code></td><td>${i.policy.seats ?? (i.policy.concurrentUsers ? `${i.policy.concurrentUsers} concurrent users` : '—')}</td>
-<td>${i.activationKey === null ? 'Not needed: download the licence file from the customer portal' : i.policy.activationKeyEmail ? `<code>${escapeHtml(i.activationKey)}</code>` : 'Reveal in the customer portal'}</td></tr>`).join('');
-  return `<table cellpadding="6" style="border-collapse:collapse"><thead><tr><th align="left">Product</th><th align="left">Term</th><th align="left">Licence</th><th>Seats</th><th align="left">Activation key</th></tr></thead><tbody>${rows}</tbody></table>
-<p>Keep your activation key private. You can rotate it in the portal at any time.</p>`;
+function itemsHtml(items: DeliveredItem[]): string {
+  const keys = items.some((i) => i.activationKey !== null);
+  const rows = items.map((i) => `<tr><td>${escapeHtml(itemName(i))}</td><td>${escapeHtml(termText(i))}</td>
+<td><code>${escapeHtml(i.licenseId)}</code></td><td>${escapeHtml(limitText(i.policy) || '—')}</td>
+${keys ? `<td>${i.activationKey === null ? 'Not needed' : i.policy.activationKeyEmail ? `<code>${escapeHtml(i.activationKey)}</code>` : 'Reveal in the customer portal'}</td>` : ''}</tr>`).join('');
+  const install = items.filter((i) => i.activationKey === null).map((i) => `<p><strong>Install ${escapeHtml(itemName(i))}</strong><br />${NEXT_STEP}${i.installInstructions ? `<br />${escapeHtml(i.installInstructions).replace(/\r?\n/g, '<br />')}` : ''}</p>`).join('');
+  return `<table cellpadding="6" style="border-collapse:collapse"><thead><tr><th align="left">Product</th><th align="left">Term</th><th align="left">Licence</th><th align="left">Limit</th>${keys ? '<th align="left">Activation key</th>' : ''}</tr></thead><tbody>${rows}</tbody></table>
+${install}${keys ? '<p>Keep your activation key private. You can rotate it in the portal at any time.</p>' : ''}`;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -565,6 +576,18 @@ async function applyPaymentReversal(tx: Tx, config: Config, actor: Actor, rows: 
       out.push(`${r.license_id}: flagged for review`);
     } else {
       out.push(`${r.license_id}: no action (policy)`);
+    }
+    // The payment also covered any licence that later replaced this one. A person decides what happens to it.
+    if (action === 'none') continue;
+    const later = await tx<{ id: string; license_id: string }[]>`
+      WITH RECURSIVE chain AS (
+        SELECT e.id, l.id AS license_id, e.status FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE e.replaces_license_id = ${r.license_id}
+        UNION SELECT e.id, l.id, e.status FROM chain c JOIN entitlements e ON e.replaces_license_id = c.license_id JOIN licenses l ON l.entitlement_id = e.id)
+      SELECT id, license_id FROM chain WHERE status = 'active'`;
+    for (const x of later) {
+      await tx`UPDATE entitlements SET review_required = true, review_reason = ${`${kind} ${ref} on replaced licence ${r.license_id}`} WHERE id = ${x.id}`;
+      await audit(tx, actor, { action: 'entitlement.review_required', resourceType: 'entitlement', resourceId: x.id, detail: { kind, ref, full, replaced: r.license_id } });
+      out.push(`${x.license_id}: flagged for review (replaced ${r.license_id})`);
     }
   }
   return out;

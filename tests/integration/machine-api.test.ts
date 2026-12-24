@@ -175,7 +175,7 @@ describe('business seats and transfers', () => {
   it('seat reduction below active count blocks new activations without deactivating devices', async () => {
     const g = await grant('cd2-business-3');
     for (let i = 1; i <= 3; i++) await activate(sql, config, deviceActor, { productId: 'cursedelete', majorVersion: 2, activationKey: g.activationKey!, deviceId: device(i), clientSecret: secret() });
-    await amendEntitlement(sql, admin, g.licenseId, { seats: 1, reason: 'downgrade' });
+    await amendEntitlement(sql, config, admin, g.licenseId, { seats: 1, reason: 'downgrade' });
     const [count] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM activations WHERE license_id = ${g.licenseId} AND status = 'active'`;
     expect(count!.n).toBe(3);
     await expectMachineError(activate(sql, config, deviceActor, { productId: 'cursedelete', majorVersion: 2, activationKey: g.activationKey!, deviceId: device(9), clientSecret: secret() }), 'seat_limit');

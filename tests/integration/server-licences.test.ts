@@ -85,7 +85,7 @@ describe('issuing server licences', () => {
     await expect(renew(sql, config, deviceActor, g.licenseId, { productId: 'custodia', majorVersion: 1 })).rejects.toSatisfy((e: unknown) => e instanceof MachineError && e.code === 'not_found');
     await expect(rotateActivationKey(sql, config, admin, g.licenseId)).rejects.toThrow(/no activation key/);
     expect(await revealActivationKey(sql, config, admin, g.licenseId)).toBeNull();
-    await expect(amendEntitlement(sql, admin, g.licenseId, { seats: 5, reason: 'wrong limit' })).rejects.toThrow(/device-seat/);
+    await expect(amendEntitlement(sql, config, admin, g.licenseId, { seats: 5, reason: 'wrong limit' })).rejects.toThrow(/device-seat/);
   });
 
   it('snapshots written before server licences existed can still be amended', async () => {
@@ -96,7 +96,7 @@ describe('issuing server licences', () => {
     await sql`WITH old AS (INSERT INTO entitlement_policy_snapshots (id, snapshot, reason, created_by)
       SELECT 'eps_old', s.snapshot - 'concurrentUsers', 'old shape', 'test' FROM entitlement_policy_snapshots s JOIN entitlements e ON e.policy_snapshot_id = s.id WHERE e.id = ${entitlementId} RETURNING id)
       UPDATE entitlements SET policy_snapshot_id = (SELECT id FROM old) WHERE id = ${entitlementId}`;
-    await amendEntitlement(sql, admin, licenseId, { seats: 4, reason: 'more seats' });
+    await amendEntitlement(sql, config, admin, licenseId, { seats: 4, reason: 'more seats' });
     expect(claimsOf((await licenseFileForDownload(sql, config, admin, licenseId)).envelope)).toMatchObject({ maxActivations: 4 });
   });
 });
@@ -138,6 +138,13 @@ describe.skipIf(!available)("Custodia's own verifier", () => {
   it('agrees with every shared vector', () => {
     const results = custodia(VECTORS.vectors.map((v) => v.envelope), [{ keyId: VECTORS.key.keyId, publicKey: VECTORS.key.spki }], VECTORS.validateAs.now);
     expect(results.map((r, i) => [VECTORS.vectors[i]!.name, r.problem === null ? 'valid' : 'invalid'])).toEqual(VECTORS.vectors.map((v) => [v.name, v.expect]));
+  });
+
+  it('accepts the sample licences and the key line in docs/custodia-test-kit', () => {
+    const kit = (f: string) => readFileSync(new URL(`../../docs/custodia-test-kit/${f}`, import.meta.url), 'utf8');
+    const [, keyId, publicKey] = /new\("([^"]+)", "([^"]+)"\)/.exec(kit('TrustedKeys.test-build.cs.txt'))!;
+    const results = custodia(['small-business', 'business', 'professional', 'enterprise', 'trial'].map((e) => JSON.parse(kit(`licence-${e}.json`))), [{ keyId: keyId!, publicKey: publicKey! }], '2026-12-24T00:00:00Z');
+    expect(results.map((r) => r.problem ?? r.claims!.maxConcurrentUsers)).toEqual([5, 25, 100, null, 5]);
   });
 
   it('accepts licences this server issues, using the exported public key', async () => {

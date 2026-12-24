@@ -7,8 +7,9 @@ import { appDataAad, openCompact, sealCompact } from '../crypto/aead.ts';
 import { buildEnvelope, type Envelope } from '../crypto/envelope.ts';
 import { hmac, sha256Hex } from '../crypto/hashing.ts';
 import { textArray, toBytes, type Db, type Sql, type Tx } from '../db/client.ts';
-import { EffectivePolicySchema, type EffectivePolicy } from '../domain/policy.ts';
+import { EffectivePolicySchema, validatePolicy, type EffectivePolicy } from '../domain/policy.ts';
 import { getProtocol, type LicenseProtocol } from '../domain/protocols.ts';
+import { ClaimsError } from '../domain/v1-claims.ts';
 import { decodeUtf8, encodeUtf8 } from '../lib/encoding.ts';
 import { AppError, conflict, invalid, notFound } from '../lib/errors.ts';
 import { newId, randomBytes } from '../lib/ids.ts';
@@ -72,6 +73,10 @@ export interface NewEntitlement {
   purchaseLineId?: string | null;
   componentId?: string | null;
   subscriptionId?: string | null;
+  /** Name the buyer gave for this licence. Default: the customer's organisation name. */
+  organisationName?: string | null;
+  /** The licence this one takes over from (edition upgrades). */
+  replacesLicenseId?: string | null;
   snapshotReason: string;
 }
 
@@ -94,6 +99,28 @@ function ownerNames(policy: EffectivePolicy, customer: { kind: string; display_n
   return { customerName: null, organisationName: clean(customer.organisation_name ?? customer.display_name) };
 }
 
+/** Example claims for a policy: what a client will read, with placeholder IDs. Throws ClaimsError. */
+export function previewClaims(policy: EffectivePolicy, now: Date, names: { organisationName: string | null; customerName: string | null } = { organisationName: 'Example Organisation', customerName: null }): Record<string, unknown> {
+  const expiresAt = policy.term.type === 'perpetual' ? null : policy.term.type === 'fixed_term' ? computeExpiry(policy, now) : addInterval(now, 'year', 1);
+  return protocolOf(policy).buildLicenseClaims({
+    licenseId: 'lic_example', customerId: 'cus_example', productId: policy.product.slug, majorVersion: policy.major.majorVersion, edition: policy.edition.wireId,
+    organisation: policy.ownership === 'individual' ? null : names.organisationName, customerName: names.customerName, issuedAt: now, expiresAt,
+    maxActivations: policy.seats, maxConcurrentUsers: policy.concurrentUsers ?? null,
+  });
+}
+
+/** Refuse before payment anything that could not be signed after it. */
+export function assertIssuable(policy: EffectivePolicy, customer: { kind: string; display_name: string; organisation_name: string | null }, organisationName: string | null, now: Date): void {
+  const names = ownerNames(policy, organisationName ? { ...customer, organisation_name: organisationName } : customer);
+  try {
+    previewClaims(policy, now, names);
+  } catch (e) {
+    if (!(e instanceof ClaimsError)) throw e;
+    if (policy.ownership !== 'individual' && !names.organisationName) throw invalid('Enter your business name without an email address. It is printed in the licence.');
+    throw invalid(`This licence cannot be issued: ${e.problems.join('; ')}`);
+  }
+}
+
 export interface CreatedEntitlement {
   entitlementId: string;
   licenseId: string;
@@ -114,16 +141,16 @@ export async function createEntitlement(tx: Tx, config: Config, actor: Actor, e:
     SELECT kind, display_name, organisation_name FROM customers WHERE id = ${e.customerId}`;
   if (!customer) throw notFound('Customer');
   const expiresAt = computeExpiry(policy, e.startsAt, e.periodEnd);
-  const names = ownerNames(policy, customer);
+  const names = ownerNames(policy, e.organisationName ? { ...customer, organisation_name: e.organisationName } : customer);
   const snapshotId = newId('eps');
   await tx`INSERT INTO entitlement_policy_snapshots (id, snapshot, reason, created_by) VALUES (${snapshotId}, ${tx.json(policy as never)}, ${e.snapshotReason}, ${actor.label})`;
   const entitlementId = newId('ent');
   await tx`
     INSERT INTO entitlements (id, customer_id, product_major_id, edition_policy_id, purchase_line_id, component_id, subscription_id, policy_snapshot_id,
-                              term_type, starts_at, expires_at, seats, transfer_allowance, organisation_name, customer_name)
+                              term_type, starts_at, expires_at, seats, transfer_allowance, organisation_name, customer_name, replaces_license_id)
     VALUES (${entitlementId}, ${e.customerId}, ${policy.major.id}, ${policy.edition.policyId}, ${e.purchaseLineId ?? null}, ${e.componentId ?? null},
             ${e.subscriptionId ?? null}, ${snapshotId}, ${policy.term.type}, ${e.startsAt}, ${expiresAt}, ${policy.seats}, ${policy.transferAllowance},
-            ${names.organisationName}, ${names.customerName})`;
+            ${names.organisationName}, ${names.customerName}, ${e.replacesLicenseId ?? null})`;
   const licenseId = newId('lic');
   await tx`INSERT INTO licenses (id, entitlement_id) VALUES (${licenseId}, ${entitlementId})`;
   const ak = protocolOf(policy).activation ? await storeNewActivationKey(tx, config, licenseId, actor.label) : null;
@@ -326,6 +353,8 @@ export async function unrevokeEntitlement(sql: Sql, actor: Actor, licenseId: str
   return sql.begin(async (tx) => {
     const ctx = await lockLicense(tx, licenseId);
     if (ctx.status !== 'revoked') throw conflict('Licence is not revoked');
+    const [next] = await tx<{ id: string }[]>`SELECT l.id FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE e.replaces_license_id = ${licenseId} AND e.status = 'active'`;
+    if (next) throw conflict(`This licence was replaced by ${next.id}. Revoke that one first.`);
     await tx`INSERT INTO revocations (entitlement_id, action, reason, source, source_ref, actor) VALUES (${ctx.entitlementId}, 'unrevoke', ${reason}, 'admin', ${newId('req')}, ${actor.label})`;
     await tx`UPDATE entitlements SET status = 'active', revoked_at = NULL, revoked_reason = NULL WHERE id = ${ctx.entitlementId}`;
     await audit(tx, actor, { action: 'entitlement.unrevoked', resourceType: 'entitlement', resourceId: ctx.entitlementId, detail: { licenseId, reason } });
@@ -342,11 +371,13 @@ export async function reissueLicense(sql: Sql, config: Config, actor: Actor, lic
       const org = input.organisationName === undefined ? ctx.organisationName : input.organisationName?.trim() || null;
       const name = input.customerName === undefined ? ctx.customerName : input.customerName?.trim() || null;
       if ((org && org.includes('@')) || (name && name.includes('@'))) throw invalid('Names in licences must not contain email addresses');
+      if (!protocolOf(ctx.policy).activation) assertIssuable(ctx.policy, { kind: 'organisation', display_name: '', organisation_name: org }, null, now);
       await tx`UPDATE entitlements SET organisation_name = ${org}, customer_name = ${name} WHERE id = ${ctx.entitlementId}`;
       ctx.organisationName = org;
       ctx.customerName = name;
     }
     const env = await signLicense(tx, config, ctx, actor, `reissue: ${input.reason}`, now);
+    if (input.organisationName !== undefined) await notifyLicenceUpdated(tx, config, ctx, `organisation name is now ${ctx.organisationName ?? 'not set'}`);
     return { licenseId, envelope: env };
   });
 }
@@ -355,7 +386,7 @@ export async function reissueLicense(sql: Sql, config: Config, actor: Actor, lic
  * Explicit, audited policy amendment for one entitlement (e.g. support changes seats).
  * Creates a new immutable snapshot; never silently follows catalogue edits.
  */
-export async function amendEntitlement(sql: Sql, actor: Actor, licenseId: string, input: { seats?: number; transferAllowance?: number; expiresAt?: Date; clearReview?: boolean; reason: string }) {
+export async function amendEntitlement(sql: Sql, config: Config, actor: Actor, licenseId: string, input: { seats?: number; concurrentUsers?: number; transferAllowance?: number; expiresAt?: Date; clearReview?: boolean; reason: string }) {
   requirePermission(actor, 'entitlements:issue');
   if (!input.reason?.trim()) throw invalid('A reason is required');
   return sql.begin(async (tx) => {
@@ -366,11 +397,23 @@ export async function amendEntitlement(sql: Sql, actor: Actor, licenseId: string
       if (!Number.isInteger(input.seats) || input.seats < 1) throw invalid('seats must be >= 1');
       policy.seats = input.seats;
     }
+    if (input.concurrentUsers !== undefined) {
+      if (policy.activationModel !== 'concurrent_users') throw invalid('Concurrent users only apply to server licences');
+      if (policy.concurrentUsers === 'unlimited') throw invalid('This licence already has unlimited users');
+      if (!Number.isInteger(input.concurrentUsers) || input.concurrentUsers < 1 || input.concurrentUsers > 2_147_483_647) throw invalid('concurrentUsers must be a whole number of at least 1');
+      policy.concurrentUsers = input.concurrentUsers;
+    }
     if (input.transferAllowance !== undefined) {
       if (policy.activationModel !== 'device_seats') throw invalid('Transfers only apply to device-seat entitlements');
       policy.transferAllowance = input.transferAllowance;
     }
     if (input.expiresAt !== undefined && ctx.termType === 'perpetual') throw invalid('Perpetual entitlements do not expire');
+    if (input.expiresAt !== undefined && !protocolOf(policy).activation && input.expiresAt <= new Date()) throw invalid('Choose a future date. An installed server licence cannot be ended early; revoke it to stop new downloads.');
+    if (!protocolOf(policy).activation) {
+      if (ctx.status === 'revoked' && !input.clearReview) throw conflict('This licence is revoked');
+      const problems = validatePolicy(policy);
+      if (problems.length) throw invalid(problems.map((p) => p.message).join('; '));
+    }
     const snapshotId = newId('eps');
     await tx`INSERT INTO entitlement_policy_snapshots (id, snapshot, reason, created_by) VALUES (${snapshotId}, ${tx.json(EffectivePolicySchema.parse(policy) as never)}, ${'amendment: ' + input.reason}, ${actor.label})`;
     await tx`UPDATE entitlements SET policy_snapshot_id = ${snapshotId}, seats = ${policy.seats}, transfer_allowance = ${policy.transferAllowance},
@@ -378,9 +421,19 @@ export async function amendEntitlement(sql: Sql, actor: Actor, licenseId: string
              review_required = CASE WHEN ${!!input.clearReview} THEN false ELSE review_required END,
              review_reason = CASE WHEN ${!!input.clearReview} THEN NULL ELSE review_reason END
              WHERE id = ${ctx.entitlementId}`;
-    await audit(tx, actor, { action: 'entitlement.amended', resourceType: 'entitlement', resourceId: ctx.entitlementId, detail: { licenseId, seats: input.seats, transferAllowance: input.transferAllowance, expiresAt: input.expiresAt, clearReview: !!input.clearReview, reason: input.reason } });
-    return { licenseId, seats: policy.seats, transferAllowance: policy.transferAllowance };
+    await audit(tx, actor, { action: 'entitlement.amended', resourceType: 'entitlement', resourceId: ctx.entitlementId, detail: { licenseId, seats: input.seats, concurrentUsers: input.concurrentUsers, transferAllowance: input.transferAllowance, expiresAt: input.expiresAt, clearReview: !!input.clearReview, reason: input.reason } });
+    const changes = [input.concurrentUsers !== undefined ? `up to ${input.concurrentUsers} users at once` : null, input.expiresAt ? `valid until ${input.expiresAt.toISOString().slice(0, 10)}` : null].filter(Boolean);
+    if (changes.length && !protocolOf(policy).activation) await notifyLicenceUpdated(tx, config, ctx, changes.join(', '));
+    return { licenseId, seats: policy.seats, concurrentUsers: policy.concurrentUsers ?? null, transferAllowance: policy.transferAllowance };
   });
+}
+
+/** Tell the billing contact to install a new file. Only offline licences need this: others renew themselves. */
+export async function notifyLicenceUpdated(tx: Tx, config: Config, ctx: LicenseContext, change: string) {
+  if (protocolOf(ctx.policy).activation) return;
+  const [c] = await tx<{ billing_email: string }[]>`SELECT billing_email FROM customers WHERE id = ${ctx.customerId}`;
+  if (c) await enqueueEmail(tx, config, { businessKey: `licence_updated:${newId('req')}`, templateKey: 'licence_updated', to: c.billing_email,
+    vars: { licenseId: ctx.licenseId, productSummary: `${ctx.policy.product.name} ${ctx.majorVersion} ${ctx.policy.edition.displayName}`, change } });
 }
 
 /** Rotate the activation key: the old key stops working; activations are unaffected. */

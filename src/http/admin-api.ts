@@ -18,7 +18,7 @@ import * as catalogueImport from '../services/catalogue-import.ts';
 import { listCheckouts } from '../services/checkout.ts';
 import * as customers from '../services/customers.ts';
 import * as email from '../services/email.ts';
-import { getLicenseDetail, grantEntitlements, searchLicenses } from '../services/entitlements.ts';
+import { getLicenseDetail, grantEntitlements, previewOfferLicences, replaceLicense, searchLicenses } from '../services/entitlements.ts';
 import { withIdempotency } from '../services/idempotency.ts';
 import * as invoices from '../services/invoices.ts';
 import { listJobs, retryDeadJob } from '../services/jobs.ts';
@@ -132,6 +132,7 @@ adminApi.put('/majors/:id/edition-policies/:editionId', mutation(200, (c, b) => 
 adminApi.get('/offers', async (c) => (need(c, 'products:read'), c.json(list(await catalogue.listOffers(c.get('deps').sql, { status: q(c, 'status'), productId: q(c, 'productId'), ...page(c) }), c))));
 adminApi.post('/offers', mutation(201, (c, b) => catalogue.createOffer(c.get('deps').sql, actor(c), b)));
 adminApi.get('/offers/:id', async (c) => (need(c, 'products:read'), c.json(await catalogue.getOffer(c.get('deps').sql, c.req.param('id')))));
+adminApi.get('/offers/:id/licence-preview', async (c) => (need(c, 'products:read'), c.json({ data: await previewOfferLicences(c.get('deps').sql, c.req.param('id'), z.coerce.number().int().min(1).max(10000).default(1).parse(q(c, 'quantity'))) })));
 adminApi.patch('/offers/:id', mutation(200, (c, b) => catalogue.updateOffer(c.get('deps').sql, actor(c), c.req.param('id')!, b)));
 // CSV import: upload + preview (writes nothing to the catalogue or Stripe), then apply.
 adminApi.post('/catalogue/imports', mutation(201, (c, b) => catalogueImport.previewImport(c.get('deps').sql, c.get('deps').stripe, actor(c), b)));
@@ -196,7 +197,12 @@ adminApi.post('/licenses/:id/revoke', mutation(200, (c, b) => {
 }));
 adminApi.post('/licenses/:id/unrevoke', mutation(200, (c, b) => (confirm(b, c.req.param('id')!), licensing.unrevokeEntitlement(c.get('deps').sql, actor(c), c.req.param('id')!, z.string().min(3).parse(b.reason)))));
 adminApi.post('/licenses/:id/reissue', mutation(200, (c, b) => licensing.reissueLicense(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!, z.object({ reason: z.string().min(3), organisationName: z.string().nullable().optional(), customerName: z.string().nullable().optional() }).strict().parse(b))));
-adminApi.post('/licenses/:id/amend', mutation(200, (c, b) => licensing.amendEntitlement(c.get('deps').sql, actor(c), c.req.param('id')!, z.object({ seats: z.number().int().optional(), transferAllowance: z.number().int().min(0).optional(), expiresAt: z.coerce.date().optional(), clearReview: z.boolean().optional(), reason: z.string().min(3) }).strict().parse(b))));
+adminApi.post('/licenses/:id/amend', mutation(200, (c, b) => licensing.amendEntitlement(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!, z.object({ seats: z.number().int().optional(), concurrentUsers: z.number().int().optional(), transferAllowance: z.number().int().min(0).optional(), expiresAt: z.coerce.date().optional(), clearReview: z.boolean().optional(), reason: z.string().min(3) }).strict().parse(b))));
+adminApi.post('/licenses/:id/replace', mutation(201, (c, b) => {
+  const { confirm: _, ...input } = b;
+  confirm(b, c.req.param('id')!);
+  return replaceLicense(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!, input);
+}));
 adminApi.post('/licenses/:id/activation-key/rotate', mutation(200, (c) => licensing.rotateActivationKey(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!)));
 adminApi.get('/licenses/:id/transfers', async (c) => (need(c, 'activations:read'), c.json(await licensing.transferStatus(c.get('deps').sql, c.req.param('id')))));
 adminApi.post('/licenses/:id/transfers/grant', mutation(200, (c, b) => licensing.grantTransfers(c.get('deps').sql, actor(c), c.req.param('id')!, z.number().int().parse(b.amount), z.string().parse(b.reason))));
