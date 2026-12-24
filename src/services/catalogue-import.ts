@@ -19,7 +19,7 @@
 
 import type { Db, Sql } from '../db/client.ts';
 import { sha256Hex } from '../crypto/hashing.ts';
-import { computeEffectivePolicy, validateOfferShape, validatePolicy, validatePrice, type PolicyRows } from '../domain/policy.ts';
+import { computeEffectivePolicy, probeComponent, validateOfferShape, validatePolicy, validatePrice, type PolicyRows } from '../domain/policy.ts';
 import { getProtocol, implementedProtocolIds } from '../domain/protocols.ts';
 import { StripeError, type StripeClient } from '../integrations/stripe.ts';
 import { parseCsv } from '../lib/csv.ts';
@@ -121,6 +121,8 @@ export interface CatalogueImport {
 
 type Ownership = 'individual' | 'organisation' | 'institution';
 type ActivationModel = 'none' | 'device_seats';
+/** The CSV has no columns for concurrent users yet, so it cannot describe offline server licences. */
+const IMPORTABLE_PROTOCOLS = implementedProtocolIds().filter((id) => getProtocol(id)!.activation);
 type OfflinePolicy = 'indefinite' | 'periodic_check';
 type Interval = 'day' | 'week' | 'month' | 'year';
 
@@ -499,9 +501,9 @@ async function planImportUnchecked(sql: Sql, stripe: StripeClient, csvText: stri
       if (transfer !== null && transfer !== m.default_transfer_allowance) e.errors.push(`_ls:major_transfer_allowance ${transfer} differs from the licence server's ${m.default_transfer_allowance}`);
       if (keyEmail !== null && keyEmail !== m.activation_key_email) e.errors.push(`_ls:major_activation_key_email ${keyEmail ? 'yes' : 'no'} differs from the licence server's ${m.activation_key_email ? 'yes' : 'no'}`);
     } else if (!protocol) {
-      e.errors.push(`${e.label} does not exist: add _ls:protocol (${implementedProtocolIds().join(', ')}) to create it`);
-    } else if (!getProtocol(protocol)) {
-      e.errors.push(`_ls:protocol ${show(protocol)} is not implemented (implemented: ${implementedProtocolIds().join(', ')})`);
+      e.errors.push(`${e.label} does not exist: add _ls:protocol (${IMPORTABLE_PROTOCOLS.join(', ')}) to create it`);
+    } else if (!IMPORTABLE_PROTOCOLS.includes(protocol)) {
+      e.errors.push(`_ls:protocol ${show(protocol)} is not implemented (implemented: ${IMPORTABLE_PROTOCOLS.join(', ')})`);
     } else {
       e.action = 'create';
       e.changes.push(`create major ${e.label} on protocol ${protocol} (draft; transfer allowance ${transfer ?? '3 (default)'}, activation key in email ${keyEmail === false ? 'no' : 'yes'}${keyEmail === null ? ' (default)' : ''})`);
@@ -642,12 +644,10 @@ function policyRows(s: RowSpec, protocolId: string, major: MajorRow | null, ep: 
     editionPolicy: { id: 'planned', edition_id: s.edition.id, ...ep },
     component: component ? {
       id: 'planned', term_type: component.termType, term_interval: component.termInterval, term_interval_count: component.termIntervalCount, seats_per_unit: component.seatsPerUnit,
+      concurrent_users_per_unit: null, unlimited_users: false,
       quantity_scales_seats: component.quantityScalesSeats, trial_days: component.trialDays, grace_days: component.graceDays, transfer_allowance: component.transferAllowance,
       refund_action: component.refundAction, dispute_action: component.disputeAction,
-    } : {
-      id: 'probe', term_type: 'perpetual', term_interval: null, term_interval_count: null, seats_per_unit: ep.activation_model === 'device_seats' ? 1 : null,
-      quantity_scales_seats: false, trial_days: null, grace_days: 0, transfer_allowance: null, refund_action: 'revoke', dispute_action: 'review',
-    },
+    } : probeComponent(ep.activation_model, ep.wire_id),
     offer: null,
   };
 }

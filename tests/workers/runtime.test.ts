@@ -49,8 +49,8 @@ beforeAll(async () => {
   await makeOffer(sql, superActor(), 'biz', [{ editionPolicyId: s.editions.business, termType: 'perpetual', seatsPerUnit: 2 }]);
   await makeOffer(sql, superActor(), 'ent', [{ editionPolicyId: s.editions.enterprise, termType: 'perpetual' }]);
   const c = await makeCustomer(sql, superActor());
-  key = (await grantEntitlements(sql, config, superActor(), { customerId: c.id, offerSku: 'biz', reason: 'workers test' })).entitlements[0]!.activationKey;
-  enterpriseKey = (await grantEntitlements(sql, config, superActor(), { customerId: c.id, offerSku: 'ent', reason: 'workers test' })).entitlements[0]!.activationKey;
+  key = (await grantEntitlements(sql, config, superActor(), { customerId: c.id, offerSku: 'biz', reason: 'workers test' })).entitlements[0]!.activationKey!;
+  enterpriseKey = (await grantEntitlements(sql, config, superActor(), { customerId: c.id, offerSku: 'ent', reason: 'workers test' })).entitlements[0]!.activationKey!;
   ({ token } = await bootstrapAdminToken(sql, config, ['products:read', 'audit:read']));
 
   const port = 18000 + Math.floor(Math.random() * 2000);

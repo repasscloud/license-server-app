@@ -11,6 +11,7 @@ import { loadConfig } from '../../src/config.ts';
 import { buildEnvelope, verifyEnvelope } from '../../src/crypto/envelope.ts';
 import { createSql, type Sql } from '../../src/db/client.ts';
 import { base64UrlDecode } from '../../src/lib/encoding.ts';
+import { getProtocol } from '../../src/domain/protocols.ts';
 import { generateSigningKey, loadSigners, rewrapSigningKeys } from '../../src/services/signing-keys.ts';
 import { freshDatabase } from '../helpers/db.ts';
 import { seedProduct, superActor, testConfig, testEnv } from '../helpers/fixtures.ts';
@@ -55,7 +56,7 @@ afterAll(async () => {
 });
 
 async function signAndVerify(sql: Sql, cfg = config) {
-  const signers = await loadSigners(sql, cfg.signingKeks, majorId, 8);
+  const signers = await loadSigners(sql, cfg.signingKeks, majorId, getProtocol('repass-v1')!);
   const { envelope } = await buildEnvelope('repass-license-v1', { schemaVersion: 1, x: 1 }, signers, 8);
   const keys = await sql<{ id: string; algorithm: 'Ed25519' | 'ML-DSA-65' | 'ECDSA-P256-SHA256'; public_key: Uint8Array }[]>`SELECT id, algorithm, public_key FROM signing_keys`;
   const r = await verifyEnvelope(JSON.stringify(envelope), 'repass-license-v1', keys.map((k) => ({ keyId: k.id, algorithm: k.algorithm, publicKey: new Uint8Array(k.public_key) })));
@@ -81,7 +82,7 @@ describe('PostgreSQL key registry portability and KEK lifecycle', () => {
 
   it('fails closed with the wrong KEK', async () => {
     const wrong = loadConfig(testEnv({ MACHINE_PEPPER: env.MACHINE_PEPPER }));
-    await expect(loadSigners(restoredSql, wrong.signingKeks, majorId, 8)).rejects.toThrow(/decryption failed/);
+    await expect(loadSigners(restoredSql, wrong.signingKeks, majorId, getProtocol('repass-v1')!)).rejects.toThrow(/decryption failed/);
   });
 
   it('rewraps to a new KEK version without changing key ids; the old KEK can then be removed', async () => {
@@ -93,7 +94,7 @@ describe('PostgreSQL key registry portability and KEK lifecycle', () => {
     const onlyV2 = loadConfig({ ...env, SIGNING_KEK_V1: undefined, SIGNING_KEK_V2: v2, SIGNING_KEK_ACTIVE_VERSION: '2' });
     expect((await signAndVerify(restoredSql, onlyV2)).ok).toBe(true);
     const onlyV1 = loadConfig({ ...env, SIGNING_KEK_ACTIVE_VERSION: '1' });
-    await expect(loadSigners(restoredSql, onlyV1.signingKeks, majorId, 8)).rejects.toThrow(/SIGNING_KEK_V2 is not configured/);
+    await expect(loadSigners(restoredSql, onlyV1.signingKeks, majorId, getProtocol('repass-v1')!)).rejects.toThrow(/SIGNING_KEK_V2 is not configured/);
     const events = await restoredSql`SELECT 1 FROM key_lifecycle_events WHERE event = 'rewrapped'`;
     expect(events.length).toBe(3);
   });
@@ -103,7 +104,7 @@ describe('PostgreSQL key registry portability and KEK lifecycle', () => {
     // Original DB still on KEK v1. Swap the Ed25519 ciphertext into the ML-DSA row.
     await a.sql`UPDATE signing_key_secrets t SET ciphertext = s.ciphertext, nonce = s.nonce, tag = s.tag
                 FROM signing_key_secrets s WHERE t.signing_key_id = 'vector-mldsa65' AND s.signing_key_id = 'vector-ed25519'`;
-    await expect(loadSigners(a.sql, cfg.signingKeks, majorId, 8)).rejects.toThrow(/decryption failed/);
+    await expect(loadSigners(a.sql, cfg.signingKeks, majorId, getProtocol('repass-v1')!)).rejects.toThrow(/decryption failed/);
     expect(base64UrlDecode('AA').length).toBe(1);
   });
 

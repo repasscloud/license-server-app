@@ -1,85 +1,85 @@
 {
   "sign.Ed25519": {
     "n": 100,
-    "p50": 0.079,
-    "p95": 0.164,
-    "max": 0.227
+    "p50": 0.042,
+    "p95": 0.088,
+    "max": 0.135
   },
   "sign.ECDSA-P256-SHA256": {
     "n": 100,
-    "p50": 0.069,
-    "p95": 0.166,
-    "max": 0.452
+    "p50": 0.032,
+    "p95": 0.089,
+    "max": 0.248
   },
   "sign.ML-DSA-65": {
     "n": 100,
-    "p50": 0.627,
-    "p95": 1.749,
-    "max": 2.126
+    "p50": 0.396,
+    "p95": 1.224,
+    "max": 1.938
   },
   "aes-gcm.unwrap-signing-key": {
     "n": 100,
-    "p50": 0.041,
-    "p95": 0.157,
-    "max": 0.255
+    "p50": 0.028,
+    "p95": 0.107,
+    "max": 0.184
   },
   "http.v1.activate.business.new-device": {
-    "firstCallInIsolate": 32.807,
+    "firstCallInIsolate": 20.906,
     "warm": {
       "n": 40,
-      "p50": 1.898,
-      "p95": 7.935,
-      "max": 10.466
+      "p50": 0.827,
+      "p95": 5.328,
+      "max": 7.701
     }
   },
   "http.v1.activate.enterprise.provision": {
-    "firstCallInIsolate": 1.328,
+    "firstCallInIsolate": 0.647,
     "warm": {
       "n": 40,
-      "p50": 1.443,
-      "p95": 2.821,
-      "max": 8.189
+      "p50": 0.671,
+      "p95": 1.517,
+      "max": 4.574
     }
   },
   "http.v1.renew.licence-only": {
-    "firstCallInIsolate": 4.857,
+    "firstCallInIsolate": 2.873,
     "warm": {
       "n": 40,
-      "p50": 3.096,
-      "p95": 6.252,
-      "max": 12.217
+      "p50": 1.105,
+      "p95": 3.334,
+      "max": 6.642
     }
   },
   "http.admin-api.get-products": {
-    "firstCallInIsolate": 44.722,
+    "firstCallInIsolate": 46.77,
     "warm": {
       "n": 40,
-      "p50": 2.58,
-      "p95": 3.899,
-      "max": 14.91
+      "p50": 1.007,
+      "p95": 1.847,
+      "max": 27.536
     }
   },
   "http.portal.login-page": {
-    "firstCallInIsolate": 3.662,
+    "firstCallInIsolate": 2.297,
     "warm": {
       "n": 40,
-      "p50": 0.69,
-      "p95": 2.017,
-      "max": 2.026
+      "p50": 0.285,
+      "p95": 1.023,
+      "max": 1.379
     }
   },
   "http.store.page": {
-    "firstCallInIsolate": 12.413,
+    "firstCallInIsolate": 1.338,
     "warm": {
       "n": 20,
-      "p50": 1.858,
-      "p95": 4.116,
-      "max": 4.116
+      "p50": 0.674,
+      "p95": 1.481,
+      "max": 1.481
     }
   },
   "environment": {
-    "node": "v26.11.0",
+    "node": "v26.15.0",
     "cpu": "Apple M2 Pro",
-    "date": "2026-10-12T06:27:55.460Z"
+    "date": "2026-12-24T11:42:13.941Z"
   }
 }

@@ -9,7 +9,7 @@ export const V1_ACTIVATION_FORMAT = 'repass-activation-v1';
 export const V1_EDITIONS = ['community', 'education', 'business', 'enterprise'] as const;
 export type V1Edition = (typeof V1_EDITIONS)[number];
 
-const RFC3339_Z = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+export const RFC3339_Z = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
 export interface LicenseClaimsInput {
   licenseId: string;
@@ -22,6 +22,8 @@ export interface LicenseClaimsInput {
   issuedAt: Date;
   expiresAt: Date | null; // null => perpetual
   maxActivations?: number | null;
+  /** Server licences only. Unlimited is always explicit. */
+  maxConcurrentUsers?: number | 'unlimited' | null;
 }
 
 /** Build claims in the brief's field order. Optional fields are omitted when absent. */
@@ -84,7 +86,7 @@ const LICENSE_FIELDS = new Set([
   'organisation', 'customerName', 'issuedAt', 'perpetual', 'expiresAt', 'maxActivations',
 ]);
 
-function isEmail(s: string): boolean {
+export function isEmail(s: string): boolean {
   return /[^\s@]+@[^\s@]+\.[^\s@]+/.test(s);
 }
 

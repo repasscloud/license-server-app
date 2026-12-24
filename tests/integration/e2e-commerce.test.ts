@@ -12,6 +12,7 @@ import { makeDeps } from '../../src/http/context.ts';
 import { drainJobs } from '../../src/jobs/runner.ts';
 import { base64UrlDecode, base64UrlEncode, hexDecode } from '../../src/lib/encoding.ts';
 import { dispatchEmails } from '../../src/services/email.ts';
+import { getProtocol } from '../../src/domain/protocols.ts';
 import { importSigningKey, publishSigningKey, usableSigningKeyIds } from '../../src/services/signing-keys.ts';
 import { freshDatabase } from '../helpers/db.ts';
 import { FakeMailerSend, FakeStripe } from '../helpers/fake-providers.ts';
@@ -165,11 +166,11 @@ describe('catalogue onboarding through the admin API (no redeploy, data only)', 
     const Rollback = new Error('rollback');
     const major = ids.major!;
     await sql.begin(async (tx) => {
-      expect((await usableSigningKeyIds(tx, major)).sort()).toEqual(['vector-ed25519', 'vector-mldsa65']);
+      expect((await usableSigningKeyIds(tx, major, getProtocol('repass-v1')!)).sort()).toEqual(['vector-ed25519', 'vector-mldsa65']);
       // Compatibility row stays `eligible`, but the trust interval no longer covers the minimum release.
       await tx`UPDATE key_compatibilities SET trusted_until_version = '2.5.0' WHERE product_major_id = ${major} AND signing_key_id = 'vector-ed25519'`;
       await tx`UPDATE product_releases SET version = '2.6.0' WHERE product_major_id = ${major} AND is_minimum_supported`;
-      expect(await usableSigningKeyIds(tx, major)).toEqual(['vector-mldsa65']);
+      expect(await usableSigningKeyIds(tx, major, getProtocol('repass-v1')!)).toEqual(['vector-mldsa65']);
       throw Rollback;
     }).catch((e) => { if (e !== Rollback) throw e; });
   });

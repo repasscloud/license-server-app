@@ -243,7 +243,7 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
       if (!periodEnd) throw new RetryLater('subscription has no current period');
     }
 
-    const items: Array<{ policy: EffectivePolicy; licenseId: string; activationKey: string; expiresAt: Date | null }> = [];
+    const items: Array<{ policy: EffectivePolicy; licenseId: string; activationKey: string | null; expiresAt: Date | null }> = [];
     for (const comp of chk.snapshot.components) {
       const policy = EffectivePolicySchema.parse(comp.policy);
       const ent = await createEntitlement(tx, config, actor, {
@@ -292,19 +292,21 @@ function termText(i: { policy: EffectivePolicy; expiresAt: Date | null }) {
   return i.expiresAt ? `valid until ${rfc3339(i.expiresAt)}` : 'perpetual';
 }
 
-function itemsText(items: Array<{ policy: EffectivePolicy; licenseId: string; activationKey: string; expiresAt: Date | null }>): string {
+function itemsText(items: Array<{ policy: EffectivePolicy; licenseId: string; activationKey: string | null; expiresAt: Date | null }>): string {
   return items.map((i) => {
     const lines = [`- ${i.policy.product.name} ${i.policy.major.majorVersion} ${i.policy.edition.displayName} (${termText(i)})`, `  Licence ID: ${i.licenseId}`];
     if (i.policy.seats) lines.push(`  Device seats: ${i.policy.seats}`);
-    lines.push(i.policy.activationKeyEmail ? `  Activation key: ${i.activationKey}` : '  Activation key: sign in to the customer portal to reveal it');
+    if (i.policy.concurrentUsers) lines.push(`  Concurrent users: ${i.policy.concurrentUsers}`);
+    if (i.activationKey === null) lines.push('  Licence file: sign in to the customer portal to download it, then install it on your server');
+    else lines.push(i.policy.activationKeyEmail ? `  Activation key: ${i.activationKey}` : '  Activation key: sign in to the customer portal to reveal it');
     return lines.join('\n');
   }).join('\n');
 }
 
-function itemsHtml(items: Array<{ policy: EffectivePolicy; licenseId: string; activationKey: string; expiresAt: Date | null }>): string {
+function itemsHtml(items: Array<{ policy: EffectivePolicy; licenseId: string; activationKey: string | null; expiresAt: Date | null }>): string {
   const rows = items.map((i) => `<tr><td>${escapeHtml(`${i.policy.product.name} ${i.policy.major.majorVersion} ${i.policy.edition.displayName}`)}</td><td>${escapeHtml(termText(i))}</td>
-<td><code>${escapeHtml(i.licenseId)}</code></td><td>${i.policy.seats ?? '—'}</td>
-<td>${i.policy.activationKeyEmail ? `<code>${escapeHtml(i.activationKey)}</code>` : 'Reveal in the customer portal'}</td></tr>`).join('');
+<td><code>${escapeHtml(i.licenseId)}</code></td><td>${i.policy.seats ?? (i.policy.concurrentUsers ? `${i.policy.concurrentUsers} concurrent users` : '—')}</td>
+<td>${i.activationKey === null ? 'Not needed: download the licence file from the customer portal' : i.policy.activationKeyEmail ? `<code>${escapeHtml(i.activationKey)}</code>` : 'Reveal in the customer portal'}</td></tr>`).join('');
   return `<table cellpadding="6" style="border-collapse:collapse"><thead><tr><th align="left">Product</th><th align="left">Term</th><th align="left">Licence</th><th>Seats</th><th align="left">Activation key</th></tr></thead><tbody>${rows}</tbody></table>
 <p>Keep your activation key private. You can rotate it in the portal at any time.</p>`;
 }

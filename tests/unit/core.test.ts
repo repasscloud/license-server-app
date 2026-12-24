@@ -152,7 +152,7 @@ function rows(edition: string, model: 'none' | 'device_seats', comp: Partial<Pol
     product: { id: 'prd_1', slug: 'app', name: 'App' },
     major: { id: 'pmj_1', major_version: 1, protocol_id: protocol, default_transfer_allowance: 3, activation_key_email: true },
     editionPolicy: { id: `pep_${edition}`, edition_id: edition, wire_id: edition, display_name: edition, activation_model: model, ownership: 'organisation', transfer_allowance: null, certificate_lifetime_seconds: null, offline_policy: 'indefinite', ...ep },
-    component: { id: 'ocp_1', term_type: 'perpetual', term_interval: null, term_interval_count: null, seats_per_unit: model === 'device_seats' ? 1 : null, quantity_scales_seats: false, trial_days: null, grace_days: 0, transfer_allowance: null, refund_action: 'revoke', dispute_action: 'review', ...comp },
+    component: { id: 'ocp_1', term_type: 'perpetual', term_interval: null, term_interval_count: null, seats_per_unit: model === 'device_seats' ? 1 : null, concurrent_users_per_unit: null, unlimited_users: false, quantity_scales_seats: false, trial_days: null, grace_days: 0, transfer_allowance: null, refund_action: 'revoke', dispute_action: 'review', ...comp },
     offer: { id: 'off_1', sku: 'sku' },
   };
 }
