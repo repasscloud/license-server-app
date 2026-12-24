@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { capacityText, clampQuantity, fromPrice, licenceLabel, licenceKey, offerView, price, selectStoreOffer } from '../../src/views/store-offer.ts';
 import type { StoreOffer } from '../../src/services/catalogue.ts';
-const offer = (billing: string, termType: string, recurringInterval: string | null): StoreOffer => ({ sku: 'long-name', name: 'CurseDelete 2 Business Edition (annual subscription, no device limit)', description: '', billing, kind: 'single', products: '', minQuantity: 1, maxQuantity: 1, needsOrganisation: false, automaticTax: false, components: [{ slug: 'cd', name: 'CurseDelete', description: '', imageUrl: null, major: 2, edition: 'Business', editionId: 'business', termType, termInterval: null, termIntervalCount: null, concurrentUsers: null, quantityScales: false, seatsPerUnit: null, trialDays: null }], prices: [{ currency: 'aud', unitAmount: billing === 'free' ? 0 : 7900, recurringInterval, recurringIntervalCount: recurringInterval ? 1 : null, taxRateBps: null, taxLabel: null }] });
+const offer = (billing: string, termType: string, recurringInterval: string | null): StoreOffer => ({ sku: 'long-name', name: 'CurseDelete 2 Business Edition (annual subscription, no device limit)', description: '', billing, kind: 'single', products: '', minQuantity: 1, maxQuantity: 1, needsOrganisation: false, automaticTax: false, components: [{ slug: 'cd', name: 'CurseDelete', description: '', imageUrl: null, major: 2, edition: 'Business', editionId: 'business', termType, termInterval: null, termIntervalCount: null, concurrentUsers: null, quantityScales: false, seatsPerUnit: null, trialDays: null, keyByEmail: true }], prices: [{ currency: 'aud', unitAmount: billing === 'free' ? 0 : 7900, recurringInterval, recurringIntervalCount: recurringInterval ? 1 : null, taxRateBps: null, taxLabel: null }] });
 it('derives concise licence labels from billing and term data, not the long offer name', () => {
   expect(licenceLabel(offer('recurring', 'subscription', 'year'))).toBe('Annual subscription');
   expect(licenceLabel(offer('recurring', 'subscription', 'month'))).toBe('Monthly subscription');
@@ -37,13 +37,13 @@ it('says what a buyer gets, when it ends and how it arrives, for every kind of l
   expect(server).toMatchObject({ renewal: 'Never expires. Covers every 2.x release.', delivery: expect.stringMatching(/^Licence file/), cta: 'Continue to payment' });
   expect(capacityText(offerView({ ...base, components: [{ ...c, concurrentUsers: 'unlimited' }] }).capacity, 3)).toBe('Unlimited users');
   expect(capacityText(offerView({ ...base, components: [{ ...c, concurrentUsers: 25 }] }).capacity, 3)).toBe('25 users at once'); // does not grow with quantity
-  const device = offerView({ ...offer('recurring', 'subscription', 'year'), components: [{ ...c, seatsPerUnit: 1, quantityScales: true, trialDays: 30 }] });
+  const device = offerView({ ...offer('recurring', 'subscription', 'year'), components: [{ ...c, termType: 'subscription', seatsPerUnit: 1, quantityScales: true, trialDays: 30 }] });
   expect(capacityText(device.capacity, 1)).toBe('1 device');
   expect(device).toMatchObject({ renewal: 'Renews every year until you cancel. The first 30 days are free on your first subscription.', delivery: 'Activation key by email' });
   const free = offer('free', 'fixed_term', null);
   expect(offerView({ ...free, components: [{ ...c, termType: 'fixed_term', termInterval: 'day', termIntervalCount: 14 }] })).toMatchObject({ term: '14-day free trial', renewal: 'Ends 14 days after you order. Does not renew.', cta: 'Start free trial' });
   const bundle = offerView({ ...base, kind: 'bundle', components: [{ ...c, concurrentUsers: 5 }, { ...c, name: 'Other', major: 3, seatsPerUnit: 2 }] });
-  expect(bundle.includes).toEqual(['CurseDelete 2 Business: 5 users at once', 'Other 3 Business: 2 devices']);
+  expect(bundle.includes).toEqual(['CurseDelete 2 Business: 5 users at once, perpetual', 'Other 3 Business: 2 devices, perpetual']);
   expect(bundle.renewal).toBe('Never expires. Covers every 2.x and 3.x release.');
 });
 
@@ -55,4 +55,14 @@ it('never claims a price without its tax, and starts on something that is sold',
   const trial = { ...offer('free', 'fixed_term', null), sku: 'trial', components: [{ ...offer('free', 'fixed_term', null).components[0]!, editionId: 'trial' }] };
   expect(selectStoreOffer([trial, paid('a', 99900, 1000)], {}).sku).toBe('a');
   expect(['3', '99', '0', '-1', 'x', undefined, '2.9'].map((q) => clampQuantity({ min: 1, max: 20 }, q))).toEqual([3, 20, 1, 1, 1, 1, 2]);
+});
+it('says when each licence in a mixed bundle ends, and how the key really arrives', () => {
+  const base = offer('one_time', 'perpetual', null), c = base.components[0]!;
+  const mixed = offerView({ ...base, kind: 'bundle', components: [{ ...c, name: 'App', major: 2, edition: 'Business' }, { ...c, name: 'Tool', major: 1, edition: 'Pro', termType: 'fixed_term', termInterval: 'year', termIntervalCount: 1 }] });
+  expect(mixed.renewal).toBe('App 2 Business: never expires. Tool 1 Pro: ends 1 year after you order. Nothing renews.');
+  expect(mixed.term).toBe('Different terms');
+  expect(mixed.includes).toEqual(['App 2 Business: perpetual', 'Tool 1 Pro: 1 year']);
+  const yearly = offer('recurring', 'subscription', 'year');
+  expect(offerView({ ...yearly, kind: 'bundle', components: [yearly.components[0]!, { ...c, name: 'Tool', major: 1, edition: 'Pro' }] }).renewal).toBe('Renews every year until you cancel. Tool 1 Pro: never expires.');
+  expect(offerView({ ...base, components: [{ ...c, keyByEmail: false }] }).delivery).toBe('Activation key in the customer portal');
 });

@@ -19,14 +19,19 @@ const list = (xs: string[]) => [...new Set(xs)].join(' · ');
 export const isFree = (o: StoreOffer) => o.prices.every((p) => p.unitAmount === 0);
 export const isBundle = (o: StoreOffer) => o.kind === 'bundle' || o.components.length > 1;
 
+const termText = (c: StoreComponent) => (c.termType === 'fixed_term' ? span(c.termIntervalCount ?? 1, c.termInterval ?? 'day') : c.termType === 'subscription' ? 'While you subscribe' : 'Perpetual');
+/** "App 2 Business: never expires", for the parts of a bundle that a renewal does not cover. */
+const ownTerms = (cs: StoreComponent[]) => cs.map((x) => `${x.name} ${x.major} ${x.edition}: ${x.termType === 'fixed_term' ? `ends ${termText(x)} after you order` : 'never expires'}`).join('. ');
+
 export function licenceLabel(o: StoreOffer): string {
   const p = o.prices[0], c = o.components[0]!;
   if (o.billing === 'recurring' && p?.recurringInterval) {
     const n = p.recurringIntervalCount ?? 1;
     return n === 1 ? `${{ year: 'Annual', month: 'Monthly', week: 'Weekly', day: 'Daily' }[p.recurringInterval] ?? p.recurringInterval} subscription` : `Subscription, every ${span(n, p.recurringInterval)}`;
   }
-  if (c.termType === 'fixed_term') return isFree(o) ? `${c.termIntervalCount ?? 1}-${c.termInterval ?? 'day'} free trial` : span(c.termIntervalCount ?? 1, c.termInterval ?? 'day');
-  return 'Perpetual';
+  const terms = new Set(o.components.map(termText));
+  if (terms.size > 1) return 'Different terms';
+  return isFree(o) && c.termType === 'fixed_term' ? `${c.termIntervalCount ?? 1}-${c.termInterval ?? 'day'} free trial` : termText(c);
 }
 
 /** Two offers with the same key differ only in edition or version, so a chosen term survives the change. */
@@ -39,9 +44,12 @@ function renewal(o: StoreOffer): string {
   const p = o.prices[0], c = o.components[0]!;
   if (o.billing === 'recurring' && p?.recurringInterval) {
     const n = p.recurringIntervalCount ?? 1;
+    const own = o.components.filter((x) => x.termType !== 'subscription');
     const trial = Math.max(0, ...o.components.map((x) => x.trialDays ?? 0));
-    return `Renews every ${n === 1 ? p.recurringInterval : span(n, p.recurringInterval)} until you cancel.${trial ? ` The first ${span(trial, 'day')} are free on your first subscription.` : ''}`;
+    return `Renews every ${n === 1 ? p.recurringInterval : span(n, p.recurringInterval)} until you cancel.${trial ? ` The first ${span(trial, 'day')} are free on your first subscription.` : ''}${own.length ? ` ${ownTerms(own)}.` : ''}`;
   }
+  // A bundle can mix a perpetual licence with one that ends: say so for each.
+  if (new Set(o.components.map(termText)).size > 1) return `${ownTerms(o.components)}. Nothing renews.`;
   if (c.termType === 'fixed_term') return `Ends ${span(c.termIntervalCount ?? 1, c.termInterval ?? 'day')} after you order. Does not renew.`;
   return `Never expires. Covers every ${list(o.components.map((x) => `${x.major}.x`)).replaceAll(' · ', ' and ')} release.`;
 }
@@ -53,7 +61,7 @@ function every(o: StoreOffer): string {
   return ` per ${n === 1 ? p.recurringInterval : span(n, p.recurringInterval)}`;
 }
 
-const delivery = (o: StoreOffer) => list(o.components.map((c) => (c.concurrentUsers === null ? 'Activation key by email' : 'Licence file to download, with install steps by email')));
+const delivery = (o: StoreOffer) => list(o.components.map((c) => (c.concurrentUsers === null ? (c.keyByEmail ? 'Activation key by email' : 'Activation key in the customer portal') : 'Licence file to download, with install steps by email')));
 
 /** What one unit allows. `perUnit` is null for no limit; `scales` means a larger quantity allows more. */
 interface Capacity { one: string; many: string; perUnit: number | null; scales: boolean }
@@ -85,7 +93,7 @@ export function offerView(o: StoreOffer): OfferView {
     sku: o.sku, major: c.major, editionId: c.editionId, edition: c.edition,
     title: bundle ? o.name : `${c.name} ${c.major} ${c.edition}`, description: o.description,
     term: licenceLabel(o), termKey: licenceKey(o), renewal: renewal(o), delivery: delivery(o), capacity: bundle ? null : capacity(c),
-    includes: bundle ? o.components.map((x) => [`${x.name} ${x.major} ${x.edition}`, capacityText(capacity(x), 1)].filter(Boolean).join(': ')) : [],
+    includes: bundle ? o.components.map((x) => [`${x.name} ${x.major} ${x.edition}`, [capacityText(capacity(x), 1), termText(x).toLowerCase()].filter(Boolean).join(', ')].filter(Boolean).join(': ')) : [],
     min: o.minQuantity, max: o.maxQuantity, org: o.needsOrganisation, free,
     every: every(o),
     cta: !free ? 'Continue to payment' : c.termType === 'fixed_term' ? 'Start free trial' : 'Get free licence',
