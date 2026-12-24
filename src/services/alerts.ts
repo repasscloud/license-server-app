@@ -60,8 +60,10 @@ export async function checkDelivery(sql: Sql, config: Config, actor: Actor, live
       : { kind: f.kind, subjectType: 'email', subjectId: f.id, livemode, summary: `A customer email was not delivered (${f.name.replaceAll('_', ' ')}: ${f.status})`,
         action: 'Read its error on Admin > Email, then retry it or contact the customer. They can still sign in and download.' });
   }
+  // A retry moves the due time forward, so an email that keeps failing is judged by its age instead.
   const [q] = await sql<{ stalled: boolean; open: boolean }[]>`
-    SELECT EXISTS (SELECT 1 FROM email_outbox WHERE status IN ('pending', 'sending') AND next_attempt_at < now() - interval '1 hour') AS stalled,
+    SELECT EXISTS (SELECT 1 FROM email_outbox WHERE (status IN ('pending', 'sending', 'failed') AND next_attempt_at < now() - interval '1 hour')
+             OR (status = 'failed' AND attempts >= 3 AND created_at < now() - interval '1 hour')) AS stalled,
            EXISTS (SELECT 1 FROM operator_alerts WHERE kind = 'email_queue_stalled' AND resolved_at IS NULL) AS open`;
   if (q!.stalled && !q!.open) {
     await raiseAlert(sql, config, actor, { kind: 'email_queue_stalled', subjectType: 'email_queue', subjectId: 'email_queue', livemode, summary: 'Emails have been waiting for over an hour',

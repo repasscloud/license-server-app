@@ -472,6 +472,10 @@ describe('running the shop', () => {
     const alerts = await listAlerts(sql);
     expect(alerts.map((a) => [a.kind, a.subject_id]).sort()).toEqual([['email_not_delivered', mail!.id], ['email_queue_stalled', 'email_queue'], ['job_stopped', job!.id]]);
     expect(JSON.stringify(alerts)).not.toContain(email);
+    // Trying again and failing is not recovery: the alert stays open while nothing is delivered.
+    await sql`UPDATE email_outbox SET status = 'failed', attempts = 4, created_at = now() - interval '2 hours', next_attempt_at = now() + interval '30 minutes' WHERE id = 'eml_late'`;
+    await checkDelivery(sql, config, actor, false);
+    expect((await listAlerts(sql)).map((a) => a.kind)).toContain('email_queue_stalled');
     await sql`UPDATE email_outbox SET status = 'sent'`;
     await sql`UPDATE outbox_jobs SET status = 'done' WHERE dedupe_key = 'stopped-1'`;
     await tick();
