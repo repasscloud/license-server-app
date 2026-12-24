@@ -7,12 +7,13 @@ import { loadConfig, type Config, type Env } from '../../src/config.ts';
 import { appDataAad, openCompact } from '../../src/crypto/aead.ts';
 import { toBytes, type Sql } from '../../src/db/client.ts';
 import { StripeClient } from '../../src/integrations/stripe.ts';
-import { drainJobs } from '../../src/jobs/runner.ts';
+import { drainJobs, frequentTick } from '../../src/jobs/runner.ts';
 import { DisabledTransport } from '../../src/integrations/mail.ts';
 import { decodeUtf8 } from '../../src/lib/encoding.ts';
-import { listAlerts, resolveAlert } from '../../src/services/alerts.ts';
+import { checkDelivery, listAlerts, resolveAlert } from '../../src/services/alerts.ts';
 import { backfillEvents, reconcileCheckouts, receiveStripeWebhook, replayStripeEvent } from '../../src/services/billing.ts';
 import { getOrder, listOrders, listUndeliveredOrders } from '../../src/services/orders.ts';
+import { licenseFileForDownload } from '../../src/services/licensing.ts';
 import { previewImport } from '../../src/services/catalogue-import.ts';
 import * as catalogue from '../../src/services/catalogue.ts';
 import { createCheckout, getCheckoutStatus } from '../../src/services/checkout.ts';
@@ -438,5 +439,46 @@ describe('refunds and disputes', () => {
     await hook('refund.failed', { id: 're_1' });
     expect((await listAlerts(sql)).map((x) => x.kind)).toEqual(['refund_failed']);
     expect(await seen()).toEqual({ payment: 'done', alerts: [false, true], events: ['checkout.session.completed', 'charge.dispute.created', 'charge.dispute.closed', 'refund.failed'] });
+  });
+});
+
+describe('running the shop', () => {
+  const tick = () => frequentTick({ sql, config, stripe, mail: new DisabledTransport(), log: () => {} });
+
+  it('taking an offer off sale stops new orders, but a buyer already paying is served and earlier licences stay', async () => {
+    const early = 'earlier@pause.example', late = 'paying@pause.example';
+    await pay((await open('business', early)).id, early);
+    const started = await open('business', late);
+    await catalogue.setOfferStatus(sql, actor, offers.business!, 'draft', false);
+    try {
+      await expect(open('business', 'new@pause.example')).rejects.toThrow();
+      expect((await pay(started.id, late)).outcome).toMatch(/^fulfilled/);
+      for (const email of [early, late]) {
+        const [l] = await licences(email);
+        expect(l!.status).toBe('active');
+        expect((await licenseFileForDownload(sql, config, actor, l!.id)).envelope.payload).toEqual(expect.any(String));
+      }
+    } finally { await catalogue.setOfferStatus(sql, actor, offers.business!, 'active', false); }
+  });
+
+  it('an undelivered customer email, a stopped job and a stalled queue are raised once and close when they recover', async () => {
+    const email = 'nomail@buyer.example';
+    await pay((await open('business', email)).id, email);
+    await sql`UPDATE email_outbox SET status = 'sent'`;
+    const [mail] = await sql<{ id: string }[]>`UPDATE email_outbox SET status = 'dead' WHERE id = (SELECT id FROM email_outbox WHERE template_key = 'purchase_confirmation' ORDER BY created_at DESC LIMIT 1) RETURNING id`;
+    const [job] = await sql<{ id: string }[]>`INSERT INTO outbox_jobs (kind, status, dedupe_key) VALUES ('stripe.sync_offer', 'dead', 'stopped-1') RETURNING id::text`;
+    await sql`INSERT INTO email_outbox (id, business_key, template_key, category, recipient_hash, next_attempt_at) VALUES ('eml_late', 'late:1', 'portal_login', 'security', 'x', now() - interval '2 hours')`;
+    for (let i = 0; i < 2; i++) await checkDelivery(sql, config, actor, false);
+    const alerts = await listAlerts(sql);
+    expect(alerts.map((a) => [a.kind, a.subject_id]).sort()).toEqual([['email_not_delivered', mail!.id], ['email_queue_stalled', 'email_queue'], ['job_stopped', job!.id]]);
+    expect(JSON.stringify(alerts)).not.toContain(email);
+    await sql`UPDATE email_outbox SET status = 'sent'`;
+    await sql`UPDATE outbox_jobs SET status = 'done' WHERE dedupe_key = 'stopped-1'`;
+    await tick();
+    expect((await listAlerts(sql)).map((a) => a.kind)).toEqual([]);
+    // Closing one by hand is final: the same failure is not raised again.
+    await sql`UPDATE email_outbox SET status = 'dead' WHERE id = ${mail!.id}`;
+    await tick();
+    expect(await listAlerts(sql)).toEqual([]);
   });
 });

@@ -7,7 +7,8 @@ import type { Config } from '../config.ts';
 import type { Sql } from '../db/client.ts';
 import type { MailTransport } from '../integrations/mail.ts';
 import type { StripeClient } from '../integrations/stripe.ts';
-import { raiseAlert } from '../services/alerts.ts';
+import { checkDelivery, raiseAlert } from '../services/alerts.ts';
+import { systemActor } from '../services/actor.ts';
 import { processStripeEvent, stripeActor, reconcileCheckouts, reconcileSubscriptions, RetryLater } from '../services/billing.ts';
 import { dispatchEmails, enqueueEmail } from '../services/email.ts';
 import { claimJobs, completeJob, failJob, type Job } from '../services/jobs.ts';
@@ -69,7 +70,8 @@ export async function frequentTick(d: JobDeps): Promise<Record<string, unknown>>
   const jobs = await drainJobs(d, 3);
   const mail = await dispatchEmails(d.sql, d.config, d.mail, 3);
   const checkouts = d.config.has('STRIPE_SECRET_KEY') ? await reconcileCheckouts(d.sql, d.config, d.stripe, 1) : [];
-  return { jobs, mail, checkouts: checkouts.length };
+  const alerts = await checkDelivery(d.sql, d.config, systemActor('jobs'), d.stripe.livemode);
+  return { jobs, mail, checkouts: checkouts.length, alerts };
 }
 
 /** Daily tick: reconciliation and retention housekeeping. */

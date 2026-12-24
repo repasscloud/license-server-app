@@ -45,8 +45,19 @@ The Stripe webhook signing secret rotates in the Stripe dashboard (roll secret),
 | `webhooks_not_arriving` | A paid order was only found by the reconciliation job. Check the endpoint's URL, events and signing secret in Stripe, then run a backfill. |
 | `dispute_opened` | Answer or accept it in Stripe before the due date. |
 | `refund_failed` | The bank returned a refund. Pay the customer back another way. |
+| `email_not_delivered` | An email about a purchase, licence or subscription failed for good. Retry it on the Email page or contact the customer; they can still sign in and download. |
+| `email_queue_stalled` | Emails have waited over an hour. Check the MailerSend token and quota, and the scheduled job in Cloudflare. |
+| `job_stopped` | A background job gave up. Read its error on the Payments page, fix the cause and retry it. |
+
+**Who answers:** whoever reads `OPERATOR_ALERT_EMAIL`. Name that person and a stand-in before launch. Aim to answer `order_not_delivered`, `duplicate_payment` and `email_not_delivered` the same working day, and disputes before their deadline. Alerts are sent through MailerSend too, so during an email outage only the admin overview shows them. Check it daily.
 
 One backfill reads up to 500 events, newest first. If the answer has a `next` value, run it again with the same `sinceSeconds` and `"after": "<next>"` until `next` is null. The admin page offers **Continue Stripe backfill**.
+
+## Taking an offer off sale
+
+Open the offer and choose **Back to draft**. New orders stop at once. Buyers already on Stripe's payment page can still finish and are served. Licences already sold, downloads and invoices are not affected. Publish it again when it's fixed.
+
+To stop a whole product, set the product to private or its major version to closed for sales. To stop everything, see [Taking real payments](deployment.md#52-taking-real-payments).
 
 ## Email (MailerSend)
 

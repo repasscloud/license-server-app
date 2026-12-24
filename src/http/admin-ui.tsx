@@ -3,6 +3,7 @@
 // permission checks as the admin REST API. Authentication: email link + TOTP (mandatory);
 // high-risk actions require a TOTP step-up within 15 minutes.
 
+import { editionLabel } from '../lib/editions.ts';
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
 import { ALL_PERMISSIONS, HIGH_RISK_SCOPES, type Permission } from '../auth/permissions.ts';
@@ -781,7 +782,7 @@ adminUi.get('/orders/:id', action(async (c) => {
         {o.alerts.length ? <><h2>Alerts</h2>{o.alerts.map((a) => <div class="card"><p><strong>{a.summary}</strong></p><p>{a.resolved_at ? `Resolved ${fmt(a.resolved_at)}: ${a.resolution}` : a.action}</p></div>)}</> : null}
         <h2>Licences</h2>
         <div class="table-wrap"><table><thead><tr><th>Licence</th><th>Signed</th><th>Status</th></tr></thead><tbody>
-          {o.licences.map((l) => <tr><td>{can(c, 'licenses:read') ? <a href={`/admin/licenses/${l.license_id}`}>{l.product_name} {l.edition_name}</a> : <>{l.product_name} {l.edition_name}</>}<br /><Id v={l.license_id} label="licence ID" /></td><td class="nowrap">{fmt(l.current_issued_at)}</td><td><Badge v={l.status} />{l.review_required ? <Badge v="review" /> : null}</td></tr>)}
+          {o.licences.map((l) => <tr><td>{can(c, 'licenses:read') ? <a href={`/admin/licenses/${l.license_id}`}>{l.product_name} {editionLabel(l.edition_name)}</a> : <>{l.product_name} {editionLabel(l.edition_name)}</>}<br /><Id v={l.license_id} label="licence ID" /></td><td class="nowrap">{fmt(l.current_issued_at)}</td><td><Badge v={l.status} />{l.review_required ? <Badge v="review" /> : null}</td></tr>)}
         </tbody></table></div>
         <h2>Emails</h2>
         <div class="table-wrap"><table><thead><tr><th>Email</th><th>Status</th><th>Queued</th><th>Sent</th><th>Problem</th></tr></thead><tbody>
@@ -848,7 +849,7 @@ adminUi.get('/customers/:id', async (c) => {
           <Fact label="Stripe customer">{cu.stripeCustomers.length ? cu.stripeCustomers.map((s) => <div><Id v={s.stripe_customer_id} label="Stripe customer ID" />{s.livemode ? null : ' (test)'}</div>) : 'None yet'}</Fact></Facts>
         <h2>Licences</h2>
         <div class="table-wrap"><table><thead><tr><th>Licence</th><th>Limit</th><th>Valid</th><th>Status</th></tr></thead><tbody>
-          {ents.map((e) => <tr><td><a href={`/admin/licenses/${e.license_id}`}>{e.product_name} {e.major_version} {e.edition_name}</a><br /><Id v={e.license_id} label="licence ID" /></td>
+          {ents.map((e) => <tr><td><a href={`/admin/licenses/${e.license_id}`}>{e.product_name} {e.major_version} {editionLabel(e.edition_name)}</a><br /><Id v={e.license_id} label="licence ID" /></td>
             <td>{limitLabel(e)}{e.activation_model === 'device_seats' ? `, ${e.active_activations} in use` : ''}</td><td>{e.expires_at ? `${termLabel(e.term_type)}, until ${longDate(e.expires_at)}` : 'Perpetual'}</td><td><Badge v={e.status} />{e.review_required ? <Badge v="review" /> : null}</td></tr>)}
         </tbody></table></div>
         {can(c, 'entitlements:issue') ? (
@@ -925,7 +926,7 @@ adminUi.get('/licenses', async (c) => {
           <div><label for="pr">Product</label><select id="pr" name="product"><option value="">Any</option>{products.map((p) => <option value={p.slug} selected={p.slug === c.req.query('product')}>{p.name}</option>)}</select></div>
           <div><label for="st">Status</label><select id="st" name="status"><option value="">Any</option>{[['active', 'Active'], ['review', 'Needs review'], ['revoked', 'Revoked']].map(([v, t]) => <option value={v} selected={v === c.req.query('status')}>{t}</option>)}</select></div><button type="submit">Search</button></form>
         <div class="table-wrap"><table><thead><tr><th>Licence</th><th>Customer</th><th>Limit</th><th>Valid</th><th>Status</th></tr></thead><tbody>
-          {rows.map((r) => <tr><td><a href={`/admin/licenses/${r.license_id}`}>{r.product_name} {r.major_version} {r.edition_name}</a><br /><Id v={r.license_id} label="licence ID" /></td><td><a href={`/admin/customers/${r.customer_id}`}>{r.customer_name}</a></td><td class="nowrap">{limitLabel(r)}</td><td>{r.expires_at ? `${termLabel(r.term_type)}, until ${longDate(r.expires_at)}` : 'Perpetual'}</td><td><Badge v={r.status} />{r.review_required ? <Badge v="review" /> : null}</td></tr>)}
+          {rows.map((r) => <tr><td><a href={`/admin/licenses/${r.license_id}`}>{r.product_name} {r.major_version} {editionLabel(r.edition_name)}</a><br /><Id v={r.license_id} label="licence ID" /></td><td><a href={`/admin/customers/${r.customer_id}`}>{r.customer_name}</a></td><td class="nowrap">{limitLabel(r)}</td><td>{r.expires_at ? `${termLabel(r.term_type)}, until ${longDate(r.expires_at)}` : 'Perpetual'}</td><td><Badge v={r.status} />{r.review_required ? <Badge v="review" /> : null}</td></tr>)}
         </tbody></table></div>
         {rows.length === 100 ? <p class="muted">Showing the newest 100. Search to narrow them down.</p> : null}
       </>
@@ -954,10 +955,10 @@ adminUi.get('/licenses/:id', async (c) => {
       JOIN product_majors m ON m.id = ep.product_major_id JOIN products p ON p.id = m.product_id WHERE x.offer_id = o.id AND p.slug = ${l.product_slug}) ORDER BY o.name` : [];
   const F = ({ path, title, open, children }: { path: string; title: string; open?: boolean; children?: Child }) => <details class="card" open={open}><summary>{title}</summary><form method="post" action={`/admin/licenses/${id}/${path}`}><Csrf token={c.get('csrf')} />{children}</form></details>;
   return render(c, {
-    title: `${l.product_name} ${l.major_version} ${l.edition_name}`,
+    title: `${l.product_name} ${l.major_version} ${editionLabel(l.edition_name)}`,
     body: (
       <>
-        <div class="page-head"><div><h1>{l.product_name} {l.major_version} {l.edition_name} <Badge v={l.status} />{l.review_required ? <> <Badge v="review" /></> : null}</h1>
+        <div class="page-head"><div><h1>{l.product_name} {l.major_version} {editionLabel(l.edition_name)} <Badge v={l.status} />{l.review_required ? <> <Badge v="review" /></> : null}</h1>
           <p>Belongs to <a href={`/admin/customers/${l.customer_id}`}>{l.customer_display_name}</a></p></div>
           <div class="actions"><a class="button" href={`/admin/licenses/${id}/file`}>Download licence file</a></div></div>
         {l.review_required ? <div class="flash err" role="status">Needs review: {l.review_reason}</div> : null}

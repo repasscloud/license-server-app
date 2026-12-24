@@ -2,6 +2,7 @@
 // revocation, reissue and support operations. Purchase != entitlement != licence != activation
 // != activation key (brief §3.1).
 
+import { editionLabel } from '../lib/editions.ts';
 import type { Config } from '../config.ts';
 import { appDataAad, openCompact, sealCompact } from '../crypto/aead.ts';
 import { buildEnvelope, type Envelope } from '../crypto/envelope.ts';
@@ -449,7 +450,7 @@ export async function notifyLicenceUpdated(tx: Tx, config: Config, ctx: LicenseC
   if (protocolOf(ctx.policy).activation) return;
   const [c] = await tx<{ billing_email: string }[]>`SELECT billing_email FROM customers WHERE id = ${ctx.customerId}`;
   if (c) await enqueueEmail(tx, config, { businessKey: `licence_updated:${newId('req')}`, templateKey: 'licence_updated', to: c.billing_email,
-    vars: { licenseId: ctx.licenseId, productSummary: `${ctx.policy.product.name} ${ctx.majorVersion} ${ctx.policy.edition.displayName}`, change } });
+    vars: { licenseId: ctx.licenseId, productSummary: `${ctx.policy.product.name} ${ctx.majorVersion} ${editionLabel(ctx.policy.edition.displayName)}`, change } });
 }
 
 /** Rotate the activation key: the old key stops working; activations are unaffected. */

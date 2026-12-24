@@ -20,7 +20,8 @@ export const Layout: FC<{ title: string; controls?: Child; indexable?: boolean; 
       <meta name="robots" content={p.indexable ? 'index,follow' : 'noindex,nofollow'} />
       {p.description ? <meta name="description" content={p.description.slice(0, 300)} /> : null}
       {p.canonical ? <link rel="canonical" href={p.canonical} /> : null}
-      {p.indexable ? <><meta property="og:title" content={`${p.title} · RePass Cloud`} /><meta property="og:type" content="website" />{p.canonical ? <meta property="og:url" content={p.canonical} /> : null}{p.description ? <meta property="og:description" content={p.description.slice(0, 300)} /> : null}{p.image ? <meta property="og:image" content={p.image} /> : null}</> : null}
+      {p.indexable ? <><meta property="og:title" content={`${p.title} · RePass Cloud`} /><meta property="og:type" content="website" />{p.canonical ? <meta property="og:url" content={p.canonical} /> : null}{p.description ? <meta property="og:description" content={p.description.slice(0, 300)} /> : null}{p.image ? <><meta property="og:image" content={p.image} /><meta name="twitter:card" content="summary" /></>
+        : p.canonical ? <><meta property="og:image" content={new URL('/assets/social.png', p.canonical).href} /><meta property="og:image:width" content="1200" /><meta property="og:image:height" content="630" /><meta property="og:image:alt" content="RePass Cloud: software and licences" /><meta name="twitter:card" content="summary_large_image" /></> : null}</> : null}
       <meta name="color-scheme" content="light dark" />
       <link rel="icon" href="/assets/brand.svg" type="image/svg+xml" />
       <title>{p.title} · RePass Cloud</title>

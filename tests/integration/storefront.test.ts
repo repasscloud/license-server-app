@@ -72,6 +72,19 @@ it('does not let personal-only configuration bypass organisation licence ownersh
   const business = p.editions.find(e => e.edition_id === 'business')!;
   await expect(catalogue.createOffer(sql, actor, { sku: 'invalid-personal', name: 'Invalid personal', kind: 'single', billing: 'one_time', organisationDetails: 'none', components: [{ editionPolicyId: business.id, termType: 'perpetual', seatsPerUnit: 1 }] })).rejects.toThrow('Organisation-owned editions require');
 });
+it('shares with a preview image, and campaign parameters keep one address for search', async () => {
+  for (const path of ['/', '/store', '/store/products/curated?utm_source=ad&gclid=1']) {
+    const html = await (await client.request(path)).text();
+    const image = /property="og:image" content="([^"]+)"/.exec(html)![1]!;
+    expect(image).toMatch(/^https?:/);
+    expect(/rel="canonical" href="([^"]+)"/.exec(html)![1]).not.toContain('utm_');
+    if (!image.endsWith('/assets/social.png')) continue;
+    const res = await client.request('/assets/social.png');
+    expect(res.headers.get('content-type')).toBe('image/png');
+    expect(new Uint8Array(await res.arrayBuffer()).slice(1, 4)).toEqual(new Uint8Array([80, 78, 71]));
+  }
+});
+
 it('returns a crawlable sitemap and excludes private route groups in robots', async () => {
   const sitemap = await client.request('/sitemap.xml');
   expect(sitemap.headers.get('content-type')).toContain('application/xml');

@@ -1,0 +1,49 @@
+// Copied into a throwaway Custodia checkout by scripts/custodia-rehearsal.sh. The server runs as shipped:
+// it trusts only what is in TrustedKeys.All, and gets the licence as a file, as a customer would install it.
+using System.Net;
+using System.Net.Http.Json;
+using Custodia.Contracts;
+using Xunit;
+
+namespace Custodia.ApiTests;
+
+public sealed class LicenceRehearsal(DatabaseServer server) : IAsyncLifetime
+{
+    private readonly ApiFixture _api = new(server) { Seats = 5 };
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+    public ValueTask InitializeAsync() => _api.InitializeAsync();
+    public ValueTask DisposeAsync() => _api.DisposeAsync();
+
+    [Theory]
+    [InlineData("trial", 5)]
+    [InlineData("small-business", 5)]
+    [InlineData("ten-users", 10)]
+    [InlineData("business", 25)]
+    [InlineData("professional", 100)]
+    [InlineData("enterprise", null)]
+    public async Task Licence_installs_and_its_limit_holds(string file, int? limit)
+    {
+        var admin = await _api.As("System Administrator");
+        Assert.False((await admin.GetFromJsonAsync<LicenceDto>("/api/licence", Ct))!.IsValid); // signed by a key it doesn't trust
+        _api.InstallFile(await File.ReadAllBytesAsync(Path.Combine(Environment.GetEnvironmentVariable("CUSTODIA_REHEARSAL_DIR")!, file + ".json"), Ct));
+        var licence = (await admin.GetFromJsonAsync<LicenceDto>("/api/licence", Ct))!;
+        Assert.True(licence.IsValid, licence.Problem);
+        Assert.StartsWith("Rehearsal ", licence.Organisation);
+        Assert.Equal(limit, licence.MaxConcurrentUsers);
+        Assert.Equal(file == "trial", licence.ExpiresAt is not null);
+
+        var working = new List<HttpClient>();
+        for (var i = 0; i < (limit ?? 120); i++) working.Add(await _api.As("Read-only User"));
+        foreach (var client in working) Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/assets", Ct)).StatusCode);
+        var late = await _api.As("Read-only User");
+        var answer = await late.GetAsync("/api/assets", Ct);
+        if (limit is null) { Assert.Equal(HttpStatusCode.OK, answer.StatusCode); return; }
+
+        Assert.Equal(HttpStatusCode.Conflict, answer.StatusCode);
+        Assert.Contains("seats_full", await answer.Content.ReadAsStringAsync(Ct));
+        var seats = (await admin.GetFromJsonAsync<List<SeatDto>>("/api/seats", Ct))!;
+        Assert.Equal(limit, seats.Count);
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.DeleteAsync($"/api/seats/{seats[0].UserId}", Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await late.GetAsync("/api/assets", Ct)).StatusCode);
+    }
+}

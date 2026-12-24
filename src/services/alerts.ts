@@ -10,7 +10,7 @@ import { audit } from './audit.ts';
 import { enqueueEmail } from './email.ts';
 
 export interface AlertInput {
-  kind: 'order_not_delivered' | 'duplicate_payment' | 'stripe_event_failed' | 'webhooks_not_arriving' | 'dispute_opened' | 'refund_failed';
+  kind: 'order_not_delivered' | 'duplicate_payment' | 'stripe_event_failed' | 'webhooks_not_arriving' | 'dispute_opened' | 'refund_failed' | 'email_not_delivered' | 'email_queue_stalled' | 'job_stopped';
   subjectType: string;
   subjectId: string;
   livemode: boolean;
@@ -35,6 +35,43 @@ export async function raiseAlert(db: Db, config: Config, actor: Actor, a: AlertI
     vars: { summary: `${a.livemode ? '' : '[test mode] '}${a.summary}`, action: a.action, subject: `${a.subjectType} ${a.subjectId}`,
       due: a.dueAt ? `. Respond before ${a.dueAt.toISOString().slice(0, 16).replace('T', ' ')} UTC` : '', adminUrl: new URL('/admin', config.publicBaseUrl).href },
   });
+}
+
+/** Emails a customer needs to use, renew or stop using what they paid for. Sign-in links are left out: they expire and can be requested again. */
+const CUSTOMER_EMAILS = ['purchase_confirmation', 'order_under_review', 'refund_confirmation', 'licence_updated', 'payment_receipt', 'subscription_renewed',
+  'subscription_payment_failed', 'subscription_expiring', 'server_licence_expiring', 'entitlement_revoked'];
+
+/**
+ * Failures no request will ever report: a customer email or a background job that gave up, or a queue
+ * that has stopped moving. Each is raised once, even if closed by hand, and closed once it succeeds.
+ */
+export async function checkDelivery(sql: Sql, config: Config, actor: Actor, livemode: boolean): Promise<number> {
+  const names = JSON.stringify(CUSTOMER_EMAILS);
+  const failed = await sql<{ kind: 'email_not_delivered' | 'job_stopped'; id: string; name: string; status: string }[]>`
+    SELECT * FROM (
+      SELECT 'email_not_delivered' AS kind, e.id, e.template_key AS name, e.status FROM email_outbox e
+      WHERE e.status IN ('dead', 'uncertain', 'bounced', 'suppressed') AND e.created_at > now() - interval '14 days'
+        AND e.template_key IN (SELECT jsonb_array_elements_text(${names}::text::jsonb))
+      UNION ALL SELECT 'job_stopped', j.id::text, j.kind, j.status FROM outbox_jobs j WHERE j.status = 'dead' AND j.kind <> 'stripe.process_event') x
+    WHERE NOT EXISTS (SELECT 1 FROM operator_alerts a WHERE a.kind = x.kind AND a.subject_id = x.id) LIMIT 3`;
+  for (const f of failed) {
+    await raiseAlert(sql, config, actor, f.kind === 'job_stopped'
+      ? { kind: f.kind, subjectType: 'job', subjectId: f.id, livemode, summary: `A background job gave up (${f.name})`, action: 'Read its error on Admin > Payments, fix the cause, then retry it.' }
+      : { kind: f.kind, subjectType: 'email', subjectId: f.id, livemode, summary: `A customer email was not delivered (${f.name.replaceAll('_', ' ')}: ${f.status})`,
+        action: 'Read its error on Admin > Email, then retry it or contact the customer. They can still sign in and download.' });
+  }
+  const [q] = await sql<{ stalled: boolean; open: boolean }[]>`
+    SELECT EXISTS (SELECT 1 FROM email_outbox WHERE status IN ('pending', 'sending') AND next_attempt_at < now() - interval '1 hour') AS stalled,
+           EXISTS (SELECT 1 FROM operator_alerts WHERE kind = 'email_queue_stalled' AND resolved_at IS NULL) AS open`;
+  if (q!.stalled && !q!.open) {
+    await raiseAlert(sql, config, actor, { kind: 'email_queue_stalled', subjectType: 'email_queue', subjectId: 'email_queue', livemode, summary: 'Emails have been waiting for over an hour',
+      action: 'Check on Admin > Email that sending is set up and moving, and that the scheduled job is running in Cloudflare.' });
+  } else if (!q!.stalled && q!.open) await clearAlerts(sql, actor, 'email_queue', 'the queue is moving again');
+  const recovered = await sql<{ subject_id: string }[]>`
+    SELECT a.subject_id FROM operator_alerts a LEFT JOIN email_outbox e ON e.id = a.subject_id LEFT JOIN outbox_jobs j ON j.id::text = a.subject_id AND a.kind = 'job_stopped'
+    WHERE a.resolved_at IS NULL AND ((a.kind = 'email_not_delivered' AND e.status IN ('sent', 'delivered')) OR (a.kind = 'job_stopped' AND j.status = 'done')) LIMIT 20`;
+  for (const r of recovered) await clearAlerts(sql, actor, r.subject_id, 'succeeded on retry');
+  return failed.length;
 }
 
 /** Close every open alert about a subject because the problem has been dealt with. */
