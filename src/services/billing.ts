@@ -637,6 +637,13 @@ async function applyPaymentReversal(tx: Tx, config: Config, actor: Actor, rows: 
   return out;
 }
 
+/** A paid order without a licence: held for review, or refunded before we processed it. */
+async function undeliveredOrder(tx: Tx, paymentIntentId: string | null, stripeInvoiceId: string | null, checkoutId?: string | null): Promise<{ id: string } | undefined> {
+  const [chk] = await tx<{ id: string }[]>`
+    SELECT id FROM checkouts WHERE status <> 'completed' AND (id = ${checkoutId ?? null} OR stripe_payment_ref IN (${paymentIntentId}, ${stripeInvoiceId})) LIMIT 1 FOR UPDATE`;
+  return chk;
+}
+
 async function handleRefund(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, charge: { id?: string }): Promise<string> {
   const current = await stripe.request<StripeCharge>('GET', `/v1/charges/${charge.id}`);
   const full = current.refunded || current.amount_refunded >= current.amount;
@@ -644,9 +651,10 @@ async function handleRefund(sql: Sql, config: Config, stripe: StripeClient, acto
     const { purchaseId, stripeInvoiceId, rows } = await findPayment(tx, stripe, current.payment_intent);
     if (!rows.length) {
       // An order that was held, or refunded before we processed it: never deliver it afterwards.
-      const [chk] = await tx<{ id: string }[]>`
-        SELECT id FROM checkouts WHERE id = ${current.metadata?.repass_checkout_id ?? null} OR stripe_payment_ref IN (${current.payment_intent}, ${stripeInvoiceId}) LIMIT 1 FOR UPDATE`;
+      const chk = await undeliveredOrder(tx, current.payment_intent, stripeInvoiceId, current.metadata?.repass_checkout_id);
       if (!chk) return 'ignored: not a payment to this server';
+      // Remembered so that a later failure of this refund is recognised as ours.
+      await tx`UPDATE checkouts SET stripe_payment_ref = coalesce(stripe_payment_ref, ${current.payment_intent}) WHERE id = ${chk.id}`;
       if (!full) return `partial refund of undelivered order ${chk.id}`;
       await tx`UPDATE checkouts SET status = 'failed', refunded_at = now() WHERE id = ${chk.id} AND status <> 'completed'`;
       await clearAlerts(tx, actor, chk.id, 'refunded in Stripe');
@@ -675,8 +683,8 @@ async function handleRefund(sql: Sql, config: Config, stripe: StripeClient, acto
 async function handleRefundFailed(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, refundId: string): Promise<string> {
   const r = await stripe.request<{ id: string; status: string; payment_intent: string | null }>('GET', `/v1/refunds/${refundId}`);
   return sql.begin(async (tx) => {
-    const { rows } = await findPayment(tx, stripe, r.payment_intent);
-    if (!rows.length) return 'ignored: not a payment to this server';
+    const { rows, stripeInvoiceId } = await findPayment(tx, stripe, r.payment_intent);
+    if (!rows.length && !(await undeliveredOrder(tx, r.payment_intent, stripeInvoiceId))) return 'ignored: not a payment to this server';
     await raiseAlert(tx, config, actor, { kind: 'refund_failed', subjectType: 'refund', subjectId: r.id, livemode: stripe.livemode,
       summary: 'A refund did not reach the customer', action: `Stripe could not complete refund ${r.id} for payment ${r.payment_intent}. Arrange another way to pay the customer back, then resolve this alert.` });
     return 'refund failed: operator alerted';
@@ -686,8 +694,9 @@ async function handleRefundFailed(sql: Sql, config: Config, stripe: StripeClient
 async function handleDispute(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, dispute: { id?: string }, type: string): Promise<string> {
   const current = await stripe.request<StripeDispute>('GET', `/v1/disputes/${dispute.id}`);
   return sql.begin(async (tx) => {
-    const { purchaseId, rows } = await findPayment(tx, stripe, current.payment_intent);
-    if (!rows.length) return 'ignored: not a payment to this server';
+    const { purchaseId, stripeInvoiceId, rows } = await findPayment(tx, stripe, current.payment_intent);
+    const held = rows.length ? undefined : await undeliveredOrder(tx, current.payment_intent, stripeInvoiceId);
+    if (!rows.length && !held) return 'ignored: not a payment to this server';
     if (type === 'charge.dispute.closed') {
       // Never auto-unrevoke: a won dispute is flagged so support can reverse deliberately.
       for (const r of rows) await tx`UPDATE entitlements SET review_required = true, review_reason = ${`dispute ${current.id} closed: ${current.status}`} WHERE id = ${r.id}`;
@@ -696,8 +705,9 @@ async function handleDispute(sql: Sql, config: Config, stripe: StripeClient, act
     }
     await raiseAlert(tx, config, actor, { kind: 'dispute_opened', subjectType: 'dispute', subjectId: current.id, livemode: stripe.livemode,
       summary: `A customer disputed a payment (${current.reason.replace(/_/g, ' ')})`, dueAt: fromUnixSeconds(current.evidence_details?.due_by ?? null),
-      action: `Answer dispute ${current.id} in the Stripe dashboard, or accept it. Licences affected: ${rows.map((r) => r.license_id).join(', ')}.` });
+      action: `Answer dispute ${current.id} in the Stripe dashboard, or accept it. ${held ? `Order ${held.id} was not delivered.` : `Licences affected: ${rows.map((r) => r.license_id).join(', ')}.`}` });
     if (purchaseId) await tx`UPDATE purchases SET status = 'disputed' WHERE id = ${purchaseId}`;
+    if (held) return `undelivered order ${held.id} disputed: operator alerted`;
     return (await applyPaymentReversal(tx, config, actor, rows, 'dispute', current.id, true)).join('; ');
   });
 }

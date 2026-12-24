@@ -43,6 +43,8 @@ ALTER TABLE checkouts ADD CONSTRAINT checkouts_status_check
   CHECK (status IN ('creating', 'open', 'awaiting_payment', 'completed', 'expired', 'failed', 'needs_review'));
 -- Payment intent (one-time) or invoice (subscription) of an order that was paid but not delivered.
 ALTER TABLE checkouts ADD COLUMN stripe_payment_ref text, ADD COLUMN refunded_at timestamptz;
+-- Keyed hash of the buyer's browser cookie: only that browser, or the signed-in owner, may close the checkout.
+ALTER TABLE checkouts ADD COLUMN buyer_hash text;
 CREATE INDEX checkouts_payment_ref ON checkouts (stripe_payment_ref) WHERE stripe_payment_ref IS NOT NULL;
 CREATE INDEX checkouts_customer_unfinished ON checkouts (customer_id) WHERE status IN ('open', 'awaiting_payment', 'needs_review');
 

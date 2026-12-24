@@ -4,7 +4,9 @@
 
 import type { MiddlewareHandler } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
-import { csrfToken, getSession, verifyCsrf, type Realm, type SessionInfo } from '../services/human-auth.ts';
+import { base64UrlEncode } from '../lib/encoding.ts';
+import { hmac } from '../crypto/hashing.ts';
+import { csrfToken, getSession, newOpaqueToken, verifyCsrf, type Realm, type SessionInfo } from '../services/human-auth.ts';
 import type { AppEnv, Ctx } from './context.ts';
 
 export function cookieName(c: Ctx, realm: Realm): string {
@@ -36,6 +38,15 @@ export function sameOrigin(c: Ctx): boolean {
   if (origin && origin !== 'null') return origin === expected;
   if (origin === 'null') return site === 'same-origin';
   return site === undefined || site === 'same-origin' || site === 'none';
+}
+
+/** Recognises the browser that opened a checkout, so nobody else can close it. Returns only a keyed hash. */
+export async function buyerHash(c: Ctx): Promise<string> {
+  const { config } = c.get('deps');
+  const name = `${config.secureCookies ? '__Host-' : ''}rp_buyer`;
+  const token = getCookie(c, name) ?? newOpaqueToken();
+  setCookie(c, name, token, { httpOnly: true, secure: config.secureCookies, sameSite: 'Lax', path: '/', maxAge: 24 * 3600 });
+  return base64UrlEncode(await hmac(config.secret('AUTH_PEPPER'), 'buyer/v1', token));
 }
 
 export interface RealmSession extends SessionInfo {

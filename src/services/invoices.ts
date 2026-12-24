@@ -89,8 +89,8 @@ export async function issueRefundRecord(tx: Tx, config: Config, input: { purchas
   const amount = upTo - before;
   if (amount <= 0) return null;
   const s = orig.snapshot;
-  // The last refund takes the remaining tax, so the records always add up to the invoice.
-  const tax = upTo === orig.total ? s.tax - Number(done!.tax) : Math.round((s.tax * amount) / orig.total);
+  // Round the running total, not each refund: many small refunds then still add up to the invoice's tax.
+  const tax = Math.round((s.tax * upTo) / orig.total) - Number(done!.tax);
   const snapshot: InvoiceSnapshot = {
     version: 1, seller: s.seller, buyer: s.buyer, currency: s.currency, taxLabel: s.taxLabel, summary: s.summary,
     lines: [{ description: `Refund: ${s.summary}`, detail: upTo === orig.total && before === 0 ? 'Full refund' : 'Partial refund', quantity: 1, unitAmount: amount - tax, amount: amount - tax }],

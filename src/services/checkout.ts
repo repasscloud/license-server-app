@@ -66,7 +66,7 @@ function view(r: { id: string; status: string; stripe_checkout_url: string | nul
   return { id: r.id, status: r.status, url: r.status === 'open' ? r.stripe_checkout_url : null, offerSku: r.snapshot.offer.sku, quantity: r.quantity, currency: r.currency, expectedSubtotal: r.expected_subtotal };
 }
 
-export async function createCheckout(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, raw: unknown, ctx: { portalUserId?: string | null; customerId?: string | null } = {}, now = new Date()): Promise<CheckoutView> {
+export async function createCheckout(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, raw: unknown, ctx: { portalUserId?: string | null; customerId?: string | null; buyerHash?: string | null } = {}, now = new Date()): Promise<CheckoutView> {
   const input = CreateCheckoutInput.parse(raw);
   if (config.stripeProblem) throw new AppError('provider_unavailable', 'Payment provider is unavailable. Please try again shortly.');
   if (!config.purchasesOpenTo(input.email)) throw new AppError('precondition_failed', `The store is not open for purchases yet. Contact ${config.supportEmail} to buy a licence.`);
@@ -119,7 +119,7 @@ export async function createCheckout(sql: Sql, config: Config, stripe: StripeCli
     assertIssuable(policy, cust, needsOrganisation ? input.businessName! : null, now);
     components.push({ componentId: c.componentId, policy });
   }
-  await closeEarlierCheckouts(sql, stripe, actor, customerId, components);
+  await closeEarlierCheckouts(sql, stripe, actor, customerId, components, ctx);
   const snapshot: CheckoutSnapshot = {
     version: 1,
     offer: { id: offer.id, sku: offer.sku, name: offer.name, kind: offer.kind, billing: offer.billing },
@@ -133,10 +133,10 @@ export async function createCheckout(sql: Sql, config: Config, stripe: StripeCli
   const id = newId('chk');
   await sql`
     INSERT INTO checkouts (id, idempotency_key, customer_id, portal_user_id, email, offer_id, price_version_id, stripe_price_id, quantity, currency, unit_amount,
-                           expected_subtotal, mode, snapshot, status, expires_at, livemode)
+                           expected_subtotal, mode, snapshot, status, expires_at, livemode, buyer_hash)
     VALUES (${id}, ${input.idempotencyKey}, ${customerId}, ${ctx.portalUserId ?? null}, ${input.email}, ${offer.id}, ${price.id}, ${null},
             ${input.quantity}, ${price.currency}, ${price.unit_amount}, ${price.unit_amount * input.quantity},
-            ${offer.billing === 'recurring' ? 'subscription' : 'payment'}, ${sql.json(snapshot as never)}, 'creating', ${new Date(now.getTime() + 23 * 3600_000)}, ${stripe.livemode})
+            ${offer.billing === 'recurring' ? 'subscription' : 'payment'}, ${sql.json(snapshot as never)}, 'creating', ${new Date(now.getTime() + 23 * 3600_000)}, ${stripe.livemode}, ${ctx.buyerHash ?? null})
     ON CONFLICT (idempotency_key) DO NOTHING`;
   await audit(sql, actor, { action: 'checkout.created', resourceType: 'checkout', resourceId: id, detail: { sku: offer.sku, priceVersionId: price.id, quantity: input.quantity, currency: price.currency } });
   return startStripeSession(sql, config, stripe, actor, id, now);
@@ -144,17 +144,23 @@ export async function createCheckout(sql: Sql, config: Config, stripe: StripeCli
 
 /**
  * A buyer has at most one payable checkout per edition, so two open tabs cannot both be paid.
- * (If two are opened at the same instant, fulfilment still delivers only one: see billing.ts.)
+ * Anyone can type someone else's email address, so only checkouts from the same browser, or of the
+ * signed-in owner of the address, are closed. Any other pair is caught when paid: fulfilment
+ * delivers one and holds the other (see billing.ts).
  */
-async function closeEarlierCheckouts(sql: Sql, stripe: StripeClient, actor: Actor, customerId: string, components: CheckoutSnapshot['components']): Promise<void> {
+async function closeEarlierCheckouts(sql: Sql, stripe: StripeClient, actor: Actor, customerId: string, components: CheckoutSnapshot['components'], ctx: { portalUserId?: string | null; buyerHash?: string | null }): Promise<void> {
   const key = (p: { major: { id: string }; edition: { editionId: string } }) => `${p.major.id}/${p.edition.editionId}`;
   const wanted = new Set(components.map((c) => key(c.policy)));
-  const rows = await sql<{ id: string; status: string; stripe_checkout_session_id: string; snapshot: CheckoutSnapshot }[]>`
-    SELECT id, status, stripe_checkout_session_id, snapshot FROM checkouts
+  const rows = await sql<{ id: string; status: string; stripe_checkout_session_id: string; snapshot: CheckoutSnapshot; buyer_hash: string | null }[]>`
+    SELECT id, status, stripe_checkout_session_id, snapshot, buyer_hash FROM checkouts
     WHERE customer_id = ${customerId} AND livemode = ${stripe.livemode} AND status IN ('open', 'awaiting_payment', 'needs_review') AND stripe_checkout_session_id IS NOT NULL
     ORDER BY created_at DESC LIMIT 20`;
   for (const r of rows.filter((x) => x.snapshot.components.some((c) => wanted.has(key(c.policy))))) {
-    if (r.status === 'open') {
+    const mine = !!ctx.portalUserId || (!!ctx.buyerHash && ctx.buyerHash === r.buyer_hash);
+    if (r.status === 'open' && !mine) {
+      const s = await stripe.request<{ status: string }>('GET', `/v1/checkout/sessions/${r.stripe_checkout_session_id}`).catch(() => null);
+      if (s?.status !== 'complete') continue;
+    } else if (r.status === 'open') {
       try {
         await stripe.request('POST', `/v1/checkout/sessions/${r.stripe_checkout_session_id}/expire`, {}, `repass-expire-${r.id}`);
         await sql`UPDATE checkouts SET status = 'expired' WHERE id = ${r.id} AND status = 'open'`;

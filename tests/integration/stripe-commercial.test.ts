@@ -27,8 +27,8 @@ const store = { type: 'customer' as const, id: null, label: 'storefront' };
 const offers: Record<string, string> = {};
 
 const client = (f: FakeStripe) => new StripeClient({ secretKey: f.secretKey, apiVersion: 'v', baseUrl: f.url });
-const open = (sku: string, email: string, s = stripe, key = `ck_${crypto.randomUUID()}`) =>
-  createCheckout(sql, config, s, store, { sku, currency: 'aud', quantity: 1, email, idempotencyKey: key, name: 'Jane Citizen', businessName: 'Example Pty Ltd', country: 'AU' });
+const open = (sku: string, email: string, s = stripe, key = `ck_${crypto.randomUUID()}`, buyerHash = 'browser-1') =>
+  createCheckout(sql, config, s, store, { sku, currency: 'aud', quantity: 1, email, idempotencyKey: key, name: 'Jane Citizen', businessName: 'Example Pty Ltd', country: 'AU' }, { buyerHash });
 const sessionOf = async (id: string) => (await sql<{ s: string }[]>`SELECT stripe_checkout_session_id AS s FROM checkouts WHERE id = ${id}`)[0]!.s;
 const row = async (id: string) => (await sql<{ status: string; failure_reason: string | null; livemode: boolean }[]>`SELECT status, failure_reason, livemode FROM checkouts WHERE id = ${id}`)[0]!;
 const licences = (email: string) => sql<{ id: string; status: string }[]>`SELECT l.id, e.status FROM licenses l JOIN entitlements e ON e.id = l.entitlement_id JOIN customers c ON c.id = e.customer_id WHERE c.billing_email = ${email}`;
@@ -144,6 +144,23 @@ describe('paying once', () => {
     await expect(open('business', email)).rejects.toThrow(/already being processed.*do not pay again/);
     // A different edition is a different purchase.
     expect((await open('trial', email)).status).toBe('open');
+  });
+
+  it("a stranger who knows the email address cannot close someone's checkout", async () => {
+    const email = 'victim@buyer.example';
+    const a = await open('business', email);
+    const b = await open('business', email, stripe, undefined, 'browser-2');
+    expect([(await row(a.id)).status, (await row(b.id)).status]).toEqual(['open', 'open']);
+    expect(fake.sessions.get(await sessionOf(a.id))!.status).toBe('open');
+    fake.completeSession(await sessionOf(a.id), { email });
+    await expect(open('business', email, stripe, undefined, 'browser-2')).rejects.toThrow(/already being processed/);
+    // Over HTTP the browser is recognised by its own cookie.
+    const buy = async (c: Client) => (await c.request('/checkout', { method: 'POST', form: { sku: 'business', currency: 'aud', quantity: '1', email: 'http@buyer.example', idempotencyKey: `ck_${crypto.randomUUID()}`, name: 'Jane', businessName: 'Example', country: 'AU' } })).headers.get('location')!.split('/').pop()!;
+    const [first, other] = [new Client(env), new Client(env)];
+    const s1 = await buy(first), s2 = await buy(other);
+    expect(fake.sessions.get(s1)!.status).toBe('open');
+    await buy(first);
+    expect([fake.sessions.get(s1)!.status, fake.sessions.get(s2)!.status]).toEqual(['expired', 'open']);
   });
 
   it('two payments at the same moment: one licence, one alert, a truthful page, and the refund closes it', async () => {
@@ -339,6 +356,30 @@ describe('refunds and disputes', () => {
     await refund(pi, fake.charges.get(`ch_for_${pi}`)!.amount);
     expect((await hook('checkout.session.completed', fake.publicSession(s))).outcome).toMatch(/refunded/);
     expect(await licences(email)).toEqual([]);
+  });
+
+  it('many small refunds never add up to more tax than was charged', async () => {
+    const email = 'cents@buyer.example';
+    const { session } = await pay((await open('business', email)).id, email);
+    // Eleven cents hold exactly one cent of tax, so six cents round up each time on their own.
+    for (const total of [6, 12, 18, 24, 274889, 274890]) expect((await refund(session.payment_intent, total)).status).toBe('processed');
+    const [sum] = await sql<{ total: number; tax: number }[]>`SELECT sum(i.total)::int AS total, sum(i.tax)::int AS tax FROM customer_invoices i JOIN customers c ON c.id = i.customer_id WHERE c.billing_email = ${email} AND i.kind = 'refund'`;
+    expect(sum).toEqual({ total: 274890, tax: 24990 });
+    expect((await licences(email))[0]!.status).toBe('revoked');
+  });
+
+  it('a failed refund or a dispute on an order that was never delivered is raised too', async () => {
+    const email = 'heldrefund@buyer.example';
+    const a = await open('business', email);
+    fake.sessions.get(await sessionOf(a.id))!._line_items[0].quantity = 2;
+    const { session } = await pay(a.id, email);
+    const pi = session.payment_intent as string;
+    fake.disputes.set('dp_2', { id: 'dp_2', charge: `ch_for_${pi}`, payment_intent: pi, status: 'needs_response', reason: 'general', evidence_details: null });
+    expect((await hook('charge.dispute.created', { id: 'dp_2' })).outcome).toMatch(/undelivered order/);
+    await refund(pi, fake.charges.get(`ch_for_${pi}`)!.amount);
+    fake.refunds.set('re_2', { id: 're_2', status: 'failed', payment_intent: pi });
+    await hook('refund.failed', { id: 're_2' });
+    expect((await listAlerts(sql)).map((x) => x.kind).sort()).toEqual(['dispute_opened', 'refund_failed']);
   });
 
   it('a dispute is raised with its deadline and closed with it; a failed refund is raised', async () => {

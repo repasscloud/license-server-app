@@ -19,7 +19,7 @@ import * as licensing from '../services/licensing.ts';
 import { BillingAction } from '../views/billing.tsx';
 import { Badge, Csrf, fmt, Layout, money } from '../views/layout.tsx';
 import { type AppEnv, type Ctx, kickEmailDispatch, logError, pdfResponse, toAppError } from './context.ts';
-import { clearSessionCookie, csrfGuard, formData, loadSession, setSessionCookie } from './session.ts';
+import { buyerHash, clearSessionCookie, csrfGuard, formData, loadSession, setSessionCookie } from './session.ts';
 
 type Role = 'owner' | 'admin' | 'billing' | 'member';
 const MANAGE: Role[] = ['owner', 'admin'];
@@ -275,7 +275,7 @@ storeUi.post('/checkout', async (c) => {
     const r = await createCheckout(sql, config, stripe, { type: 'customer', id: null, label: 'storefront', requestId: c.get('requestId'), ipHash: c.get('ipHash') },
       { sku: f.sku, currency: f.currency, quantity: Number(f.quantity || 1), email: me ?? f.email, idempotencyKey: f.idempotencyKey,
         name: f.name || undefined, businessName: f.businessName, country: f.country, businessIdentifier: f.businessIdentifier },
-      { portalUserId: session?.subjectId ?? null });
+      { portalUserId: me ? session!.subjectId : null, buyerHash: await buyerHash(c) });
     if (r.url) return c.redirect(r.url, 303);
     return c.redirect(`/checkout/${r.id}/return`, 303);
   } catch (e) {
