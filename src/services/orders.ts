@@ -4,7 +4,7 @@
 import type { Db } from '../db/client.ts';
 import { notFound } from '../lib/errors.ts';
 
-export const ORDER_STATUSES = ['creating', 'open', 'awaiting_payment', 'needs_review', 'completed', 'partially_refunded', 'refunded', 'expired', 'failed'] as const;
+export const ORDER_STATUSES = ['creating', 'open', 'awaiting_payment', 'needs_review', 'completed', 'partially_refunded', 'refunded', 'disputed', 'expired', 'failed'] as const;
 
 export interface OrderRow {
   id: string; email: string; sku: string; offer_name: string; quantity: number; currency: string; expected_subtotal: number;
@@ -16,7 +16,7 @@ export interface OrderRow {
 export async function listOrders(db: Db, opts: { q?: string; status?: string; limit?: number; offset?: number } = {}): Promise<OrderRow[]> {
   const q = opts.q?.trim() || null;
   // A refunded order keeps the status it had before; what happened last matters more to support.
-  const status = db`CASE WHEN c.refunded_at IS NOT NULL THEN 'refunded' WHEN p.status IN ('refunded', 'partially_refunded') THEN p.status ELSE c.status END`;
+  const status = db`CASE WHEN c.refunded_at IS NOT NULL THEN 'refunded' WHEN p.status <> 'completed' THEN p.status ELSE c.status END`;
   return db<OrderRow[]>`
     SELECT c.id, c.email, c.snapshot->'offer'->>'sku' AS sku, c.snapshot->'offer'->>'name' AS offer_name, c.quantity, c.currency, c.expected_subtotal,
            ${status} AS status, c.failure_reason, c.livemode, c.created_at, c.completed_at, c.refunded_at, c.stripe_checkout_session_id,
@@ -46,7 +46,7 @@ export function orderSteps(o: Pick<OrderRow, 'status' | 'failure_reason' | 'purc
     return [{ label: 'Payment', state: 'waiting', detail: 'No payment has been confirmed. If the buyer says they paid, use “Reconcile open checkouts” on the Payments page.' }];
   }
   if (o.status === 'awaiting_payment') return [{ label: 'Payment', state: 'waiting', detail: 'The bank has not confirmed the payment yet. Ask the buyer not to order again.' }];
-  const paid: OrderStep = { label: 'Payment', state: 'done', detail: o.status === 'refunded' ? 'Confirmed, then refunded in full.' : o.status === 'partially_refunded' ? 'Confirmed, then refunded in part.' : 'Confirmed.' };
+  const paid: OrderStep = o.status === 'disputed' ? { label: 'Payment', state: 'problem', detail: 'Confirmed, then disputed with the buyer’s bank. Answer it in Stripe before the deadline.' } : { label: 'Payment', state: 'done', detail: o.status === 'refunded' ? 'Confirmed, then refunded in full.' : o.status === 'partially_refunded' ? 'Confirmed, then refunded in part.' : 'Confirmed.' };
   if (o.status === 'needs_review' || !o.purchase_id) {
     return [paid, { label: 'Licence', state: 'problem', detail: `Paid but held: ${o.failure_reason ?? 'no purchase was recorded'}. Deliver it or refund it.` }];
   }
@@ -77,10 +77,10 @@ export async function getOrder(db: Db, id: string) {
       SELECT i.id, i.number, i.kind, i.total, i.currency, i.issued_at, i.livemode FROM customer_invoices i
       WHERE i.purchase_id = ${order.purchase_id} OR i.adjusts_invoice_id IN (SELECT id FROM customer_invoices WHERE purchase_id = ${order.purchase_id}) ORDER BY i.issued_at`,
     db<{ id: string; summary: string; action: string; created_at: Date; resolved_at: Date | null; resolution: string | null }[]>`
-      SELECT id, summary, action, created_at, resolved_at, resolution FROM operator_alerts WHERE subject_id IN (${order.id}, ${order.purchase_id}) ORDER BY created_at DESC`,
+      SELECT id, summary, action, created_at, resolved_at, resolution FROM operator_alerts WHERE subject_id IN (${order.id}, ${order.purchase_id}) OR checkout_id = ${order.id} ORDER BY created_at DESC`,
     db<{ id: string; type: string; status: string; outcome: string | null; last_error: string | null; received_at: Date }[]>`
       SELECT id, type, status, outcome, last_error, received_at FROM stripe_events
-      WHERE object_id IN (SELECT unnest(ARRAY[c.stripe_checkout_session_id, c.stripe_payment_ref, p.stripe_payment_intent_id, p.stripe_invoice_id]) FROM checkouts c LEFT JOIN purchases p ON p.checkout_id = c.id WHERE c.id = ${order.id})
+      WHERE object_id IN (SELECT unnest(ARRAY[c.stripe_checkout_session_id, c.stripe_payment_ref, p.stripe_payment_intent_id, p.stripe_invoice_id]) FROM checkouts c LEFT JOIN purchases p ON p.checkout_id = c.id WHERE c.id = ${order.id}) OR checkout_id = ${order.id}
       ORDER BY received_at LIMIT 50`,
   ]);
   const emails = await db<OrderEmail[]>`

@@ -362,6 +362,8 @@ describe('refunds and disputes', () => {
     await refund(inv._payment_intent, inv.amount_paid);
     expect((await sql<{ status: string }[]>`SELECT p.status FROM purchases p JOIN customers c ON c.id = p.customer_id WHERE c.billing_email = ${email}`)[0]!.status).toBe('refunded');
     expect((await licences(email))[0]!.status).toBe('revoked');
+    const [order] = await listOrders(sql, { q: email });
+    expect((await getOrder(sql, order!.id)).events.map((e) => e.type)).toContain('charge.refunded');
   });
 
   it("other projects' payments in the same Stripe account are ignored quietly", async () => {
@@ -413,6 +415,7 @@ describe('refunds and disputes', () => {
     fake.refunds.set('re_2', { id: 're_2', status: 'failed', payment_intent: pi });
     await hook('refund.failed', { id: 're_2' });
     expect((await listAlerts(sql)).map((x) => x.kind).sort()).toEqual(['dispute_opened', 'refund_failed']);
+    expect((await getOrder(sql, a.id)).alerts.map((x) => x.id)).toHaveLength(3); // held, disputed, refund returned
   });
 
   it('a dispute is raised with its deadline and closed with it; a failed refund is raised', async () => {
@@ -425,11 +428,15 @@ describe('refunds and disputes', () => {
     const [alert] = await listAlerts(sql);
     expect(alert).toMatchObject({ kind: 'dispute_opened', summary: expect.stringContaining('product not received') });
     expect(alert!.due_at!.getTime()).toBe(due * 1000);
+    const [order] = await listOrders(sql, { q: email, status: 'disputed' });
+    const seen = async () => { const o = await getOrder(sql, order!.id); return { payment: o.steps[0]!.state, alerts: o.alerts.map((x) => !!x.resolved_at), events: o.events.map((e) => e.type) }; };
+    expect(await seen()).toEqual({ payment: 'problem', alerts: [false], events: ['checkout.session.completed', 'charge.dispute.created'] });
     d.status = 'won';
     await hook('charge.dispute.closed', d);
     expect(await listAlerts(sql)).toEqual([]);
     fake.refunds.set('re_1', { id: 're_1', status: 'failed', payment_intent: session.payment_intent });
     await hook('refund.failed', { id: 're_1' });
     expect((await listAlerts(sql)).map((x) => x.kind)).toEqual(['refund_failed']);
+    expect(await seen()).toEqual({ payment: 'done', alerts: [false, true], events: ['checkout.session.completed', 'charge.dispute.created', 'charge.dispute.closed', 'refund.failed'] });
   });
 });

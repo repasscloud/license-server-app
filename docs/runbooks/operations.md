@@ -16,6 +16,7 @@ Ask the buyer for the reference on their order page (`chk_…`). In **Admin > Or
 | Payment waiting for the bank | Wait. Ask the buyer not to order again |
 | Licence problem | The order was paid but held. Fix the cause and replay the Stripe event, or refund it in Stripe |
 | Email problem | Retry it on the Email page. The buyer can already sign in and download |
+| Payment problem, disputed | Answer or accept the dispute in Stripe before the deadline in the alert on the same page |
 
 The page never shows licence contents, activation keys or sign-in links. The API equivalent is `GET /api/admin/v1/orders/{id}` (scope `checkouts:read`). Each admin page needs the same read permission as its API; a role without it gets a "no access" page.
 

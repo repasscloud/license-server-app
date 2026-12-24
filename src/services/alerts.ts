@@ -18,13 +18,15 @@ export interface AlertInput {
   summary: string;
   action: string;
   dueAt?: Date | null;
+  /** The order it concerns, when that isn't the subject. */
+  checkoutId?: string | null;
 }
 
 export async function raiseAlert(db: Db, config: Config, actor: Actor, a: AlertInput): Promise<void> {
   const id = newId('alt');
   const added = await db`
-    INSERT INTO operator_alerts (id, kind, subject_type, subject_id, livemode, summary, action, due_at)
-    VALUES (${id}, ${a.kind}, ${a.subjectType}, ${a.subjectId}, ${a.livemode}, ${a.summary}, ${a.action}, ${a.dueAt ?? null})
+    INSERT INTO operator_alerts (id, kind, subject_type, subject_id, livemode, summary, action, due_at, checkout_id)
+    VALUES (${id}, ${a.kind}, ${a.subjectType}, ${a.subjectId}, ${a.livemode}, ${a.summary}, ${a.action}, ${a.dueAt ?? null}, ${a.checkoutId ?? null})
     ON CONFLICT (kind, subject_id) WHERE resolved_at IS NULL DO NOTHING RETURNING id`;
   if (!added.length) return;
   await audit(db, actor, { action: 'alert.raised', outcome: 'failure', resourceType: a.subjectType, resourceId: a.subjectId, detail: { alertId: id, kind: a.kind, summary: a.summary } });
