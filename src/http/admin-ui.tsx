@@ -5,9 +5,11 @@
 
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
-import { ALL_PERMISSIONS, HIGH_RISK_SCOPES } from '../auth/permissions.ts';
+import { ALL_PERMISSIONS, HIGH_RISK_SCOPES, type Permission } from '../auth/permissions.ts';
 import { ALGORITHMS, isSignatureAlgorithm } from '../crypto/algorithms.ts';
 import { AppError } from '../lib/errors.ts';
+import { longDate } from '../lib/dates.ts';
+import { currencyDigits, moneyInput, parseMoney } from '../lib/money.ts';
 import type { Actor } from '../services/actor.ts';
 import { getAuditEvent, listAudit } from '../services/audit.ts';
 import { listAlerts, resolveAlert } from '../services/alerts.ts';
@@ -16,16 +18,17 @@ import * as billing from '../services/billing.ts';
 import * as catalogue from '../services/catalogue.ts';
 import * as catalogueImport from '../services/catalogue-import.ts';
 import { getInvoice, invoiceNumber, listInvoices, renderInvoicePdf } from '../services/invoices.ts';
-import { listCheckouts } from '../services/checkout.ts';
 import * as customers from '../services/customers.ts';
 import * as email from '../services/email.ts';
 import { getLicenseDetail, grantEntitlements, previewOfferLicences, replaceLicense, searchLicenses } from '../services/entitlements.ts';
 import { assertCodeShape, beginTotpEnrolment, consumeLoginLink, logout, requestLogin, adminTotpEnrolled, verifyAdminTotp } from '../services/human-auth.ts';
 import { listJobs, retryDeadJob } from '../services/jobs.ts';
 import * as licensing from '../services/licensing.ts';
+import { getOrder, listOrders, ORDER_STATUSES } from '../services/orders.ts';
 import * as keys from '../services/signing-keys.ts';
 import * as stripeSync from '../services/stripe-sync.ts';
 import { DetailDialog } from '../views/dialog.tsx';
+import { billingLabel, Fact, Facts, Id, limitLabel, termLabel, words } from '../views/console.tsx';
 import { Badge, Csrf, fmt, Layout, money } from '../views/layout.tsx';
 import { type AppEnv, type Ctx, kickEmailDispatch, logError, pdfResponse, toAppError } from './context.ts';
 import { bool, clearSessionCookie, csrfGuard, formData, loadSession, numOrNull, setSessionCookie, strOrNull, type RealmSession } from './session.ts';
@@ -35,7 +38,7 @@ adminUi.use('*', csrfGuard('admin'));
 
 type Page = { title: string; body: Child; flash?: { kind: 'ok' | 'err'; text: string } | null };
 const render = (c: Ctx, p: Page, status = 200) =>
-  c.html(<Layout title={p.title} realm="admin" who={c.get('actor')?.label ?? null} csrf={c.get('csrf')} flash={p.flash ?? flashFromQuery(c)}>{p.body}</Layout>, status as 200);
+  c.html(<Layout title={p.title} realm="admin" who={c.get('actor')?.label ?? null} csrf={c.get('csrf')} can={(need) => can(c, need)} flash={p.flash ?? flashFromQuery(c)}>{p.body}</Layout>, status as 200);
 
 function flashFromQuery(c: Ctx): Page['flash'] {
   const ok = c.req.query('ok');
@@ -56,7 +59,14 @@ function safeBack(c: Ctx): string {
   return '/admin';
 }
 
-const back = (c: Ctx, path: string, msg: string, kind: 'ok' | 'err' = 'ok') => c.redirect(`${path}${path.includes('?') ? '&' : '?'}${kind}=${encodeURIComponent(msg)}`, 303);
+/** Back to a page after an action. When the form was on that page, its filters are kept. */
+function back(c: Ctx, path: string, msg: string, kind: 'ok' | 'err' = 'ok') {
+  const from = new URL(safeBack(c), 'http://x');
+  const keep = new URLSearchParams(!path.includes('?') && from.pathname === path ? from.search : '');
+  for (const k of ['ok', 'err', 'after']) keep.delete(k);
+  keep.set(kind, msg);
+  return c.redirect(`${path}${path.includes('?') ? '&' : '?'}${keep.toString().replaceAll('+', '%20')}`, 303);
+}
 const can = (c: Ctx, p: string) => c.get('actor')?.permissions?.has(p) ?? false;
 
 /** Run a mutation; on error re-render a truthful error page (step-up hint when relevant). */
@@ -126,6 +136,13 @@ adminUi.post('/auth/verify', async (c) => {
   }
 });
 
+/** What each page needs, matching the admin API. Changes are checked again by the services. */
+const READS: ReadonlyArray<readonly [string, Permission]> = [
+  ['/admin/products', 'products:read'], ['/admin/majors', 'products:read'], ['/admin/offers', 'products:read'], ['/admin/catalogue', 'products:read'],
+  ['/admin/orders', 'checkouts:read'], ['/admin/customers', 'customers:read'], ['/admin/invoices', 'customers:read'], ['/admin/licenses', 'licenses:read'],
+  ['/admin/billing', 'webhooks:read'], ['/admin/email', 'email:read'], ['/admin/keys', 'signing_keys:read_public'], ['/admin/audit', 'audit:read'],
+];
+
 async function pending(c: Ctx): Promise<RealmSession | null> {
   const s = await loadSession(c, 'admin');
   return s;
@@ -193,6 +210,10 @@ adminUi.use('*', async (c, next) => {
   }
   c.set('actor', actor);
   c.set('sessionToken', s.token);
+  const need = c.req.method === 'GET' ? READS.find(([prefix]) => path === prefix || path.startsWith(`${prefix}/`))?.[1] : undefined;
+  if (need && !can(c, need)) {
+    return render(c, { title: 'No access', body: <div class="card"><h1>You do not have access to this page</h1><p>It needs the permission <code>{need}</code>. Ask an administrator who manages access to change your role.</p><p><a class="button" href="/admin">Overview</a></p></div> }, 403);
+  }
   await next();
 });
 
@@ -214,16 +235,22 @@ adminUi.post('/step-up', action(async (c, f) => {
 
 adminUi.get('/', async (c) => {
   const sql = c.get('deps').sql;
-  const [s] = await sql<Record<string, number>[]>`
-    SELECT (SELECT count(*)::int FROM customers) AS customers,
-           (SELECT count(*)::int FROM entitlements WHERE status = 'active') AS active_entitlements,
-           (SELECT count(*)::int FROM activations WHERE status = 'active') AS active_devices,
-           (SELECT count(*)::int FROM offers WHERE status = 'active') AS active_offers,
-           (SELECT count(*)::int FROM outbox_jobs WHERE status = 'dead') AS dead_jobs,
-           (SELECT count(*)::int FROM email_outbox WHERE status IN ('dead', 'uncertain')) AS email_attention,
-           (SELECT count(*)::int FROM stripe_events WHERE status IN ('failed', 'dead')) AS stripe_failed,
-           (SELECT count(*)::int FROM stripe_product_mappings WHERE sync_state = 'failed' AND livemode = ${c.get('deps').stripe.livemode}) AS mapping_attention,
-           (SELECT count(*)::int FROM entitlements WHERE review_required) AS review_required`;
+  const count = async (need: Permission, q: () => PromiseLike<ReadonlyArray<{ n: number }>>) => (can(c, need) ? (await q())[0]!.n : null);
+  // Problems first, each linking to where it is fixed; then totals.
+  const attention = [
+    { n: await count('checkouts:read', () => sql<{ n: number }[]>`SELECT count(*)::int AS n FROM checkouts WHERE status = 'needs_review' AND refunded_at IS NULL`), text: 'paid orders waiting for a decision', one: 'paid order waiting for a decision', href: '/admin/orders?status=needs_review' },
+    { n: await count('licenses:read', () => sql<{ n: number }[]>`SELECT count(*)::int AS n FROM entitlements WHERE review_required AND status = 'active'`), text: 'licences flagged for review after a refund or dispute', one: 'licence flagged for review after a refund or dispute', href: '/admin/licenses?status=review' },
+    { n: await count('email:read', () => sql<{ n: number }[]>`SELECT count(*)::int AS n FROM email_outbox WHERE status IN ('dead', 'uncertain')`), text: 'emails not delivered', one: 'email not delivered', href: '/admin/email?status=dead' },
+    { n: await count('webhooks:read', () => sql<{ n: number }[]>`SELECT count(*)::int AS n FROM stripe_events WHERE status IN ('failed', 'dead')`), text: 'Stripe events not processed', one: 'Stripe event not processed', href: '/admin/billing?events=failed' },
+    { n: await count('webhooks:read', () => sql<{ n: number }[]>`SELECT count(*)::int AS n FROM outbox_jobs WHERE status = 'dead'`), text: 'background jobs that gave up', one: 'background job that gave up', href: '/admin/billing?jobs=dead' },
+    { n: await count('products:read', () => sql<{ n: number }[]>`SELECT count(*)::int AS n FROM stripe_product_mappings WHERE sync_state = 'failed' AND livemode = ${c.get('deps').stripe.livemode}`), text: 'offers with a Stripe product problem', one: 'offer with a Stripe product problem', href: '/admin/billing' },
+  ].filter((x) => x.n);
+  const totals = [
+    { n: await count('customers:read', () => sql<{ n: number }[]>`SELECT count(*)::int AS n FROM customers`), text: 'Customers', href: '/admin/customers' },
+    { n: await count('licenses:read', () => sql<{ n: number }[]>`SELECT count(*)::int AS n FROM entitlements WHERE status = 'active'`), text: 'Active licences', href: '/admin/licenses?status=active' },
+    { n: await count('activations:read', () => sql<{ n: number }[]>`SELECT count(*)::int AS n FROM activations WHERE status = 'active'`), text: 'Activated devices', href: '/admin/licenses' },
+    { n: await count('products:read', () => sql<{ n: number }[]>`SELECT count(*)::int AS n FROM offers WHERE status = 'active'`), text: 'Offers on sale', href: '/admin/offers' },
+  ].filter((x) => x.n !== null);
   const { config } = c.get('deps');
   const missing = config.missingSecrets();
   const alerts = can(c, 'webhooks:read') ? await listAlerts(sql) : [];
@@ -240,9 +267,8 @@ adminUi.get('/', async (c) => {
             <p class="muted"><code>{a.subject_id}</code> · {fmt(a.created_at)}{a.due_at ? <> · <strong>respond before {fmt(a.due_at)}</strong></> : null}</p>
             {can(c, 'webhooks:reconcile') ? <form method="post" action={`/admin/alerts/${a.id}/resolve`}><Csrf token={c.get('csrf')} />
               <div class="row"><div><label for={`res-${a.id}`}>What was done</label><input id={`res-${a.id}`} name="resolution" required minlength={3} maxlength={500} /></div><button class="secondary" type="submit">Mark resolved</button></div></form> : null}</div>)}</> : null}
-        <div class="grid">
-          {Object.entries(s ?? {}).map(([k, v]) => <div class="card stat"><span class="muted">{k.replace(/_/g, ' ')}</span><b>{v}</b></div>)}
-        </div>
+        {attention.length ? <><h2>Needs attention</h2><ul class="attention">{attention.map((x) => <li><a href={x.href}><strong>{x.n}</strong> {x.n === 1 ? x.one : x.text}</a></li>)}</ul></> : alerts.length ? null : <p>Nothing needs attention.</p>}
+        <div class="grid">{totals.map((x) => <a class="card stat" href={x.href}><span class="muted">{x.text}</span><b>{x.n}</b></a>)}</div>
         <p class="muted">Mail transport: <b>{c.get('deps').config.mailTransport}</b> · Stripe mode: <b>{c.get('deps').stripe.livemode ? 'live' : 'test'}</b> · Environment: <b>{c.get('deps').config.environment}</b></p>
         {recent.length ? <><h2>Recent activity</h2><AuditTable rows={recent} /></> : null}
       </>
@@ -258,7 +284,7 @@ adminUi.post('/alerts/:id/resolve', action(async (c, f) => {
 type AuditRow = Awaited<ReturnType<typeof listAudit>>[number];
 const AuditTable = ({ rows }: { rows: ReadonlyArray<AuditRow> }) => <>
   <div class="table-wrap audit-wrap"><table class="audit-table"><thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Resource</th><th>Outcome</th><th>Details</th></tr></thead><tbody>
-    {rows.map(r => <tr><td class="nowrap">{fmt(r.occurred_at)}</td><td>{r.actor_type}</td><td>{r.action}</td><td>{r.resource_type ?? '—'}</td><td><Badge v={r.outcome} /></td><td><a class="table-action" href={`/admin/audit/${r.id}`} data-dialog-open={`audit-${r.id}`}>View event</a></td></tr>)}
+    {rows.map(r => <tr><td class="nowrap">{fmt(r.occurred_at)}</td><td>{words(r.actor_type)}</td><td title={r.action}>{words(r.action)}</td><td>{r.resource_type ? words(r.resource_type) : '—'}</td><td><Badge v={r.outcome} /></td><td><a class="table-action" href={`/admin/audit/${r.id}`} data-dialog-open={`audit-${r.id}`}>View event</a></td></tr>)}
   </tbody></table></div>
   {rows.map(r => <DetailDialog id={`audit-${r.id}`} title={`Audit event ${r.id}`} copyId={`audit-data-${r.id}`}><pre class="detail-json" id={`audit-data-${r.id}`}>{JSON.stringify(r, null, 2)}</pre></DetailDialog>)}
 </>;
@@ -445,10 +471,10 @@ adminUi.get('/offers', async (c) => {
     title: 'Offers',
     body: (
       <>
-        <h1>Offers (SKUs)</h1>
+        <h1>Offers</h1>
         {importButton(c)}
-        <div class="table-wrap"><table><thead><tr><th>SKU</th><th>Name</th><th>Kind</th><th>Billing</th><th>Status</th><th>Components</th><th>Active prices</th></tr></thead><tbody>
-          {rows.map((o) => <tr><td><a href={`/admin/offers/${o.id}`}><code>{o.sku}</code></a></td><td>{o.name}</td><td>{o.kind}</td><td>{o.billing}</td><td><Badge v={o.status} /></td><td>{o.components}</td><td>{o.active_prices}</td></tr>)}
+        <div class="table-wrap"><table><thead><tr><th>Offer</th><th>Sold as</th><th>Status</th><th>Licences</th><th>Priced currencies</th></tr></thead><tbody>
+          {rows.map((o) => <tr><td><a href={`/admin/offers/${o.id}`}>{o.name}</a><br /><code>{o.sku}</code></td><td>{billingLabel(o.billing)}{o.kind === 'bundle' ? ', bundle' : ''}</td><td><Badge v={o.status} /></td><td>{o.components}</td><td>{o.active_prices} of {catalogue.STORE_CURRENCIES.length}</td></tr>)}
         </tbody></table></div>
         {can(c, 'products:write') ? (
           <details class="card"><summary>New offer</summary>
@@ -492,9 +518,9 @@ adminUi.get('/offers/:id', async (c) => {
     title: o.name,
     body: (
       <>
-        <h1>{o.name} <code>{o.sku}</code> <Badge v={o.status} /></h1>
-        <p class="muted">{o.kind} · {o.billing} · Stripe product: <code>{String(o.stripeProduct?.stripe_product_id ?? 'not linked')}</code>
-          {o.stripeProduct?.stripe_product_id ? <> {String(o.stripeProduct.synced_name ?? '')} <Badge v={String(o.stripeProduct.sync_state)} /></> : null}</p>
+        <h1>{o.name} <Badge v={o.status} /></h1>
+        <Facts><Fact label="SKU"><Id v={o.sku} label="SKU" /></Fact><Fact label="Sold as">{billingLabel(o.billing)}{o.kind === 'bundle' ? ', bundle' : ''}</Fact>
+          <Fact label="Stripe product">{o.stripeProduct?.stripe_product_id ? <><Id v={String(o.stripeProduct.stripe_product_id)} label="Stripe product ID" /> {String(o.stripeProduct.synced_name ?? '')} <Badge v={String(o.stripeProduct.sync_state)} /></> : 'Not linked'}</Fact></Facts>
         {o.status !== 'archived' && !o.stripeProduct?.stripe_product_id ? <p class="muted">No Stripe product linked yet: link the one the Stripe script created (prod_…), or one is created from this offer at its first checkout.{o.stripeProduct?.last_error ? ` Last attempt failed: ${String(o.stripeProduct.last_error)}` : ''}</p> : null}
         {o.stripeProduct?.stripe_product_id && o.stripeProduct.sync_state === 'failed' ? <div class="flash err" role="alert">Stripe product problem: {String(o.stripeProduct.last_error ?? 'unknown')}</div> : null}
         {can(c, 'products:write') && o.status !== 'archived' ? (
@@ -519,33 +545,33 @@ adminUi.get('/offers/:id', async (c) => {
           <label for="org-details">Organisation details at checkout</label><select id="org-details" name="organisationDetails">{[['auto', 'From edition ownership'], ['required', 'Require business name and country'], ['none', 'Personal details only (individual editions)']].map(([value, label]) => <option value={value} selected={value === o.organisation_details}>{label}</option>)}</select>
           <p class="muted">Organisation and institution editions always require business name and country. Personal editions normally ask for name and email only.</p><button type="submit">Save storefront details</button>
         </form></section> : null}
-        <h2>Entitlement components</h2>
+        <h2>Licences in this offer</h2>
         <div class="table-wrap"><table><thead><tr><th>Product</th><th>Edition</th><th>Term</th><th>Limit per unit</th><th>Qty multiplies</th><th>Trial</th><th>Grace</th><th>Refund</th><th>Dispute</th></tr></thead><tbody>
-          {o.components.map((x) => <tr><td>{String(x.product_slug)} v{String(x.major_version)} <span class="muted">({String(x.protocol_id)})</span></td><td>{String(x.edition_name)}</td><td>{String(x.term_type)}{x.term_interval ? ` ${x.term_interval_count} ${x.term_interval}` : ''}</td><td>{x.unlimited_users ? 'Unlimited users' : x.concurrent_users_per_unit ? `${x.concurrent_users_per_unit} users` : x.seats_per_unit ? `${x.seats_per_unit} devices` : '—'}</td><td>{x.quantity_scales_seats ? 'yes' : 'no'}</td><td>{String(x.trial_days ?? '—')}</td><td>{String(x.grace_days)}</td><td>{String(x.refund_action)}</td><td>{String(x.dispute_action)}</td></tr>)}
+          {o.components.map((x) => <tr><td>{String(x.product_slug)} v{String(x.major_version)} <span class="muted">({String(x.protocol_id)})</span></td><td>{String(x.edition_name)}</td><td>{termLabel(String(x.term_type))}{x.term_interval ? `, ${x.term_interval_count} ${x.term_interval}${x.term_interval_count === 1 ? '' : 's'}` : ''}</td><td>{x.unlimited_users ? 'Unlimited users' : x.concurrent_users_per_unit ? `${x.concurrent_users_per_unit} users` : x.seats_per_unit ? `${x.seats_per_unit} devices` : '—'}</td><td>{x.quantity_scales_seats ? 'yes' : 'no'}</td><td>{String(x.trial_days ?? '—')}</td><td>{String(x.grace_days)}</td><td>{String(x.refund_action)}</td><td>{String(x.dispute_action)}</td></tr>)}
         </tbody></table></div>
         <h2>What the licence will say</h2>
         {preview.map((p) => p.claims ? <details class="card"><summary>{String(p.claims.productId)} {String(p.claims.edition)} <span class="muted">({p.protocolId}, for a quantity of 1)</span></summary><p class="muted">Example names, IDs and dates. Everything else is what a buyer receives.</p><pre>{JSON.stringify(p.claims, null, 2)}</pre></details>
           : <div class="flash err" role="alert">This component cannot be sold: {p.problems.join('; ')}</div>)}
-        <h2>Prices (immutable versions)</h2>
+        <h2>Prices</h2>
         {o.status !== 'archived' ? (() => { const have = new Set(o.prices.filter((p) => p.status === 'active').map((p) => String(p.currency))); const missing = catalogue.STORE_CURRENCIES.filter((cur) => !have.has(cur));
           return missing.length ? <div class="flash err" role="alert">Not sellable: no active price in {missing.join(', ').toUpperCase()}. Every store currency needs a price before the offer is shown in the store.</div> : null; })() : null}
-        <div class="table-wrap"><table><thead><tr><th>Version</th><th>Amount</th><th>Interval</th><th>Tax</th><th>Status</th><th></th></tr></thead><tbody>
-          {o.prices.map((p) => <tr><td><code>{String(p.id)}</code></td><td>{money(Number(p.unit_amount), String(p.currency))}</td><td>{p.recurring_interval ? `${p.recurring_interval_count} ${p.recurring_interval}` : 'one-time'}</td><td>{p.tax_rate_bps ? `${String(p.tax_label)} ${Number(p.tax_rate_bps) / 100}% (added)` : String(p.tax_behavior)}</td><td><Badge v={String(p.status)} /></td>
+        <div class="table-wrap"><table><thead><tr><th>Amount</th><th>Charged</th><th>Tax</th><th>Status</th><th></th></tr></thead><tbody>
+          {o.prices.map((p) => <tr title={String(p.id)}><td class="nowrap">{money(Number(p.unit_amount), String(p.currency))}</td><td>{p.recurring_interval ? `Every ${p.recurring_interval_count === 1 ? '' : `${p.recurring_interval_count} `}${p.recurring_interval}${p.recurring_interval_count === 1 ? '' : 's'}` : 'Once'}</td><td>{p.tax_rate_bps ? `${String(p.tax_label)} ${Number(p.tax_rate_bps) / 100}%, added` : 'None'}</td><td><Badge v={String(p.status)} /></td>
             <td>{w && p.status === 'draft' ? <form class="inline" method="post" action={`/admin/prices/${p.id}/activate`}><Csrf token={c.get('csrf')} /><button type="submit">Activate</button></form> : null}
               {w && p.status !== 'archived' ? <form class="inline" method="post" action={`/admin/prices/${p.id}/archive`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Archive</button></form> : null}</td></tr>)}
         </tbody></table></div>
         {w ? (
           <details class="card" open={o.prices.length === 0}><summary>Set prices (all currencies)</summary><form method="post" action={`/admin/offers/${o.id}/prices`}><Csrf token={c.get('csrf')} />
             {o.billing === 'recurring' ? <div class="row"><div><label for="ri">Billing interval</label><div class="row"><input id="ri" name="recurringIntervalCount" type="number" min="1" value="1" /><select name="recurringInterval"><option>year</option><option>month</option><option>week</option><option>day</option></select></div></div></div> : null}
-            <div class="table-wrap"><table><thead><tr><th>Currency</th><th>Amount (minor units, e.g. cents; JPY whole yen)</th><th>Tax % added on top</th><th>Tax label</th></tr></thead><tbody>
+            <div class="table-wrap"><table><thead><tr><th>Currency</th><th>Amount before tax</th><th>Tax % added on top</th><th>Tax label</th></tr></thead><tbody>
               {catalogue.STORE_CURRENCIES.map((cur) => {
                 const cur0 = o.prices.find((p) => p.status === 'active' && p.currency === cur);
-                return <tr><td>{cur.toUpperCase()}</td><td><input name={`amount_${cur}`} type="number" min="0" step="1" required value={cur0 ? String(cur0.unit_amount) : ''} /></td>
-                  <td><input name={`tax_${cur}`} type="number" min="0.01" max="100" step="0.01" value={cur0?.tax_rate_bps ? String(Number(cur0.tax_rate_bps) / 100) : ''} /></td>
-                  <td><input name={`taxlabel_${cur}`} maxlength={50} value={cur0?.tax_label ? String(cur0.tax_label) : ''} placeholder={cur === 'aud' ? 'GST' : ''} /></td></tr>;
+                return <tr><td>{cur.toUpperCase()}</td><td><input name={`price_${cur}`} aria-label={`Amount in ${cur.toUpperCase()}`} inputmode="decimal" required value={cur0 ? moneyInput(Number(cur0.unit_amount), cur) : ''} placeholder={currencyDigits(cur) ? '2499.00' : '249900'} /></td>
+                  <td><input name={`tax_${cur}`} aria-label={`Tax % for ${cur.toUpperCase()}`} type="number" min="0.01" max="100" step="0.01" value={cur0?.tax_rate_bps ? String(Number(cur0.tax_rate_bps) / 100) : ''} /></td>
+                  <td><input name={`taxlabel_${cur}`} aria-label={`Tax label for ${cur.toUpperCase()}`} maxlength={50} value={cur0?.tax_label ? String(cur0.tax_label) : ''} placeholder={cur === 'aud' ? 'GST' : ''} /></td></tr>;
               })}
             </tbody></table></div>
-            <p class="muted">Every currency is required. Saving creates a new immutable price version for each currency that changed and activates it; unchanged currencies are left as they are. Existing purchases and subscriptions keep what they paid. Tax is added at checkout (100 + GST 10% = 110).</p>
+            <p class="muted">Every currency is required, in normal amounts such as 2499.00 (yen has no decimals). Saving puts the changed currencies on sale at once. Existing purchases and subscriptions keep what they paid. Tax is added at checkout (100 + GST 10% = 110).</p>
             <button type="submit">Save prices</button></form></details>
         ) : null}
       </>
@@ -682,6 +708,11 @@ adminUi.post('/offers/:id/stripe-product', action(async (c, f) => {
   const r = await stripeSync.linkStripeProduct(c.get('deps').sql, c.get('deps').stripe, c.get('actor'), c.req.param('id')!, { stripeProductId: f.stripeProductId });
   return back(c, `/admin/offers/${r.offerId}`, `Linked Stripe product ${r.stripeProductId} (${r.stripeProductName})`);
 }));
+const typedAmount = (text: string | undefined, currency: string): number => {
+  const n = parseMoney(text ?? '', currency);
+  if (n === null) throw new AppError('validation_failed', `Enter the ${currency.toUpperCase()} amount as a number, for example ${currencyDigits(currency) ? '2499.00' : '249900'}`);
+  return n;
+};
 adminUi.post('/offers/:id/prices', action(async (c, f) => {
   const offerId = c.req.param('id')!;
   const { sql } = c.get('deps');
@@ -689,7 +720,7 @@ adminUi.post('/offers/:id/prices', action(async (c, f) => {
   const interval = strOrNull(f.recurringInterval);
   const intervalCount = interval ? (numOrNull(f.recurringIntervalCount) ?? 1) : null;
   // Only currencies whose amount, tax or interval changed get a new version.
-  const prices = catalogue.STORE_CURRENCIES.map((cur) => ({ currency: cur, unitAmount: Number(f[`amount_${cur}`]), taxRatePercent: numOrNull(f[`tax_${cur}`]), taxLabel: strOrNull(f[`taxlabel_${cur}`]) }))
+  const prices = catalogue.STORE_CURRENCIES.map((cur) => ({ currency: cur, unitAmount: typedAmount(f[`price_${cur}`], cur), taxRatePercent: numOrNull(f[`tax_${cur}`]), taxLabel: strOrNull(f[`taxlabel_${cur}`]) }))
     .filter((p) => {
       const cur0 = offer.prices.find((x) => x.status === 'active' && x.currency === p.currency);
       return !cur0 || Number(cur0.unit_amount) !== p.unitAmount || (cur0.tax_rate_bps === null ? null : Number(cur0.tax_rate_bps) / 100) !== p.taxRatePercent
@@ -709,6 +740,67 @@ adminUi.post('/prices/:id/archive', action(async (c) => {
 }));
 
 // --------------------------------------------------------------------------------------------
+// Orders: support looks here first, by the reference the buyer was shown
+// --------------------------------------------------------------------------------------------
+
+adminUi.get('/orders', async (c) => {
+  const rows = await listOrders(c.get('deps').sql, { q: c.req.query('q'), status: c.req.query('status') || undefined, limit: 100 });
+  return render(c, {
+    title: 'Orders',
+    body: (
+      <>
+        <h1>Orders</h1>
+        <form method="get" action="/admin/orders" class="filters"><div class="wide"><label for="q">Order reference, email, licence ID or Stripe ID</label><input id="q" name="q" type="search" value={c.req.query('q') ?? ''} /></div>
+          <div><label for="st">Status</label><select id="st" name="status"><option value="">Any</option>{ORDER_STATUSES.map((s) => <option value={s} selected={s === c.req.query('status')}>{words(s)}</option>)}</select></div><button type="submit">Search</button></form>
+        <div class="table-wrap"><table><thead><tr><th>Order</th><th>Buyer</th><th>Before tax</th><th>Status</th><th>Placed</th></tr></thead><tbody>
+          {rows.map((o) => <tr><td><a href={`/admin/orders/${o.id}`}>{o.offer_name}</a>{o.quantity > 1 ? ` × ${o.quantity}` : ''}<br /><Id v={o.id} label="order reference" /></td><td>{o.email}</td><td class="nowrap">{money(o.expected_subtotal, o.currency)}</td>
+            <td><Badge v={o.purchase_status && o.purchase_status !== 'completed' ? o.purchase_status : o.status} />{o.livemode ? null : <Badge v="test" />}</td><td class="nowrap">{fmt(o.created_at)}</td></tr>)}
+        </tbody></table></div>
+        {rows.length === 100 ? <p class="muted">Showing the newest 100. Search to narrow them down.</p> : null}
+      </>
+    ),
+  });
+});
+
+adminUi.get('/orders/:id', action(async (c) => {
+  const o = await getOrder(c.get('deps').sql, c.req.param('id')!);
+  const { config } = c.get('deps');
+  return render(c, {
+    title: `Order ${o.id}`,
+    body: (
+      <>
+        <div class="page-head"><div><h1>{o.offer_name}{o.quantity > 1 ? ` × ${o.quantity}` : ''} <Badge v={o.status} /></h1><p>Ordered by {o.email} on {fmt(o.created_at)}</p></div></div>
+        <section class="card"><h2>Where it got to</h2>
+          <ol class="progress">{o.steps.map((s) => <li><b>{s.label}</b><span class={`badge ${{ done: 'ok', waiting: 'warn', problem: 'bad', stopped: 'warn' }[s.state]}`}>{s.state}</span><span>{s.detail}</span></li>)}</ol>
+          <Facts>
+            <Fact label="Reference"><Id v={o.id} label="order reference" /></Fact>
+            <Fact label="Before tax">{money(o.expected_subtotal, o.currency)}</Fact>
+            <Fact label="Customer">{o.customer_id && can(c, 'customers:read') ? <a href={`/admin/customers/${o.customer_id}`}>Open customer</a> : 'Not created yet'}</Fact>
+            <Fact label="Stripe checkout">{o.stripe_checkout_session_id ? <Id v={o.stripe_checkout_session_id} label="Stripe checkout ID" /> : 'None'}{o.livemode ? null : ' (test)'}</Fact>
+          </Facts></section>
+        {o.alerts.length ? <><h2>Alerts</h2>{o.alerts.map((a) => <div class="card"><p><strong>{a.summary}</strong></p><p>{a.resolved_at ? `Resolved ${fmt(a.resolved_at)}: ${a.resolution}` : a.action}</p></div>)}</> : null}
+        <h2>Licences</h2>
+        <div class="table-wrap"><table><thead><tr><th>Licence</th><th>Signed</th><th>Status</th></tr></thead><tbody>
+          {o.licences.map((l) => <tr><td>{can(c, 'licenses:read') ? <a href={`/admin/licenses/${l.license_id}`}>{l.product_name} {l.edition_name}</a> : <>{l.product_name} {l.edition_name}</>}<br /><Id v={l.license_id} label="licence ID" /></td><td class="nowrap">{fmt(l.current_issued_at)}</td><td><Badge v={l.status} />{l.review_required ? <Badge v="review" /> : null}</td></tr>)}
+        </tbody></table></div>
+        <h2>Emails</h2>
+        <div class="table-wrap"><table><thead><tr><th>Email</th><th>Status</th><th>Queued</th><th>Sent</th><th>Problem</th></tr></thead><tbody>
+          {o.emails.map((e) => <tr><td>{words(e.template_key)}</td><td><Badge v={e.status} /></td><td class="nowrap">{fmt(e.created_at)}</td><td class="nowrap">{fmt(e.sent_at)}</td><td>{e.last_error ?? ''}</td></tr>)}
+        </tbody></table></div>
+        <h2>Invoices and refunds</h2>
+        <div class="table-wrap"><table><thead><tr><th>Document</th><th>Type</th><th>Total</th><th>Issued</th></tr></thead><tbody>
+          {o.invoices.map((i) => <tr><td>{can(c, 'customers:read') ? <a href={`/admin/invoices/${i.id}.pdf`}>{invoiceNumber(config, i.number, i.livemode)}</a> : invoiceNumber(config, i.number, i.livemode)}</td><td>{words(i.kind)}</td><td class="nowrap">{money(i.total, i.currency)}</td><td class="nowrap">{fmt(i.issued_at)}</td></tr>)}
+        </tbody></table></div>
+        <h2>Stripe events</h2>
+        <div class="table-wrap"><table><thead><tr><th>Event</th><th>Status</th><th>Received</th><th>Result</th></tr></thead><tbody>
+          {o.events.map((e) => <tr><td>{e.type}<br /><Id v={e.id} label="event ID" /></td><td><Badge v={e.status} /></td><td class="nowrap">{fmt(e.received_at)}</td><td>{e.last_error ?? e.outcome ?? ''}</td></tr>)}
+        </tbody></table></div>
+      </>
+    ),
+  });
+}));
+
+// --------------------------------------------------------------------------------------------
 // Customers
 // --------------------------------------------------------------------------------------------
 
@@ -719,9 +811,9 @@ adminUi.get('/customers', async (c) => {
     body: (
       <>
         <h1>Customers</h1>
-        <form method="get" action="/admin/customers"><label for="q">Search (name, organisation, email, id)</label><input id="q" name="q" value={c.req.query('q') ?? ''} /><button type="submit">Search</button></form>
-        <div class="table-wrap"><table><thead><tr><th>Customer</th><th>Kind</th><th>Billing email</th><th>Status</th><th>Entitlements</th><th>Created</th></tr></thead><tbody>
-          {rows.map((r) => <tr><td><a href={`/admin/customers/${r.id}`}>{r.organisation_name ?? r.display_name}</a></td><td>{r.kind}</td><td>{r.billing_email}</td><td><Badge v={r.status} /></td><td>{r.entitlements}</td><td class="nowrap">{fmt(r.created_at)}</td></tr>)}
+        <form method="get" action="/admin/customers" class="filters"><div class="wide"><label for="q">Name, organisation, email or ID</label><input id="q" name="q" type="search" value={c.req.query('q') ?? ''} /></div><button type="submit">Search</button></form>
+        <div class="table-wrap"><table><thead><tr><th>Customer</th><th>Kind</th><th>Billing email</th><th>Status</th><th>Licences</th><th>Created</th></tr></thead><tbody>
+          {rows.map((r) => <tr><td><a href={`/admin/customers/${r.id}`}>{r.organisation_name ?? r.display_name}</a></td><td>{words(r.kind)}</td><td>{r.billing_email}</td><td><Badge v={r.status} /></td><td>{r.entitlements}</td><td class="nowrap">{fmt(r.created_at)}</td></tr>)}
         </tbody></table></div>
         {can(c, 'customers:write') ? (
           <details class="card"><summary>New customer</summary><form method="post" action="/admin/customers"><Csrf token={c.get('csrf')} />
@@ -745,34 +837,36 @@ adminUi.get('/customers/:id', async (c) => {
   const cu = await customers.getCustomer(sql, c.req.param('id'));
   const ents = await customers.listCustomerEntitlements(sql, cu.id);
   const offers = await sql<{ sku: string; name: string; status: string }[]>`SELECT sku, name, status FROM offers WHERE status <> 'archived' ORDER BY name`;
-  const purchases = await sql<{ id: string; source: string; currency: string; amount_total: number; status: string; created_at: Date }[]>`SELECT id, source, currency, amount_total, status, created_at FROM purchases WHERE customer_id = ${cu.id} ORDER BY created_at DESC`;
+  const purchases = await sql<{ id: string; checkout_id: string | null; source: string; currency: string; amount_total: number; status: string; created_at: Date }[]>`SELECT id, checkout_id, source, currency, amount_total, status, created_at FROM purchases WHERE customer_id = ${cu.id} ORDER BY created_at DESC`;
   const invoices = await listInvoices(sql, cu.id);
   return render(c, {
     title: cu.display_name,
     body: (
       <>
         <h1>{cu.organisation_name ?? cu.display_name} <Badge v={cu.status} /></h1>
-        <p class="muted"><code>{cu.id}</code> · {cu.kind} · {cu.billing_email} · Stripe {cu.stripeCustomers.length ? cu.stripeCustomers.map((s) => <><code>{s.stripe_customer_id}</code>{s.livemode ? ' ' : ' (test) '}</>) : '—'}</p>
-        <h2>Entitlements</h2>
-        <div class="table-wrap"><table><thead><tr><th>Licence</th><th>Product</th><th>Edition</th><th>Term</th><th>Expires</th><th>Seats</th><th>Devices</th><th>Status</th></tr></thead><tbody>
-          {ents.map((e) => <tr><td><a href={`/admin/licenses/${e.license_id}`}><code>{e.license_id}</code></a></td><td>{e.product_name} v{e.major_version}</td><td>{e.edition_name}</td><td>{e.term_type}</td><td>{e.expires_at ? fmt(e.expires_at) : 'perpetual'}</td><td>{e.seats ?? '—'}</td><td>{e.activation_model === 'device_seats' ? e.active_activations : '—'}</td><td><Badge v={e.status} />{e.review_required ? <Badge v="review" /> : null}</td></tr>)}
+        <Facts><Fact label="Billing email"><Id v={cu.billing_email} label="billing email" /></Fact><Fact label="Kind">{words(cu.kind)}</Fact><Fact label="Customer ID"><Id v={cu.id} label="customer ID" /></Fact>
+          <Fact label="Stripe customer">{cu.stripeCustomers.length ? cu.stripeCustomers.map((s) => <div><Id v={s.stripe_customer_id} label="Stripe customer ID" />{s.livemode ? null : ' (test)'}</div>) : 'None yet'}</Fact></Facts>
+        <h2>Licences</h2>
+        <div class="table-wrap"><table><thead><tr><th>Licence</th><th>Limit</th><th>Valid</th><th>Status</th></tr></thead><tbody>
+          {ents.map((e) => <tr><td><a href={`/admin/licenses/${e.license_id}`}>{e.product_name} {e.major_version} {e.edition_name}</a><br /><Id v={e.license_id} label="licence ID" /></td>
+            <td>{limitLabel(e)}{e.activation_model === 'device_seats' ? `, ${e.active_activations} in use` : ''}</td><td>{e.expires_at ? `${termLabel(e.term_type)}, until ${longDate(e.expires_at)}` : 'Perpetual'}</td><td><Badge v={e.status} />{e.review_required ? <Badge v="review" /> : null}</td></tr>)}
         </tbody></table></div>
         {can(c, 'entitlements:issue') ? (
-          <details class="card"><summary>Grant entitlement from an offer</summary><form method="post" action={`/admin/customers/${cu.id}/grant`}><Csrf token={c.get('csrf')} />
+          <details class="card"><summary>Give this customer a licence without payment</summary><form method="post" action={`/admin/customers/${cu.id}/grant`}><Csrf token={c.get('csrf')} />
             <div class="row"><div><label for="sku">Offer</label><select id="sku" name="offerSku">{offers.map((o) => <option value={o.sku}>{o.name} ({o.sku}, {o.status})</option>)}</select></div>
               <div><label for="qty">Quantity</label><input id="qty" name="quantity" type="number" min="1" value="1" /></div>
               <div><label for="exp">Expires (subscription/fixed terms)</label><input id="exp" name="expiresAt" type="datetime-local" /></div></div>
             <label for="reason">Reason (audited)</label><input id="reason" name="reason" required minlength={3} />
             <button type="submit">Grant</button></form></details>
         ) : null}
-        <h2>Members</h2>
+        <h2>People with access</h2>
         <div class="table-wrap"><table><thead><tr><th>Email</th><th>Role</th><th>Verified</th><th></th></tr></thead><tbody>
-          {cu.members.map((m) => <tr><td>{m.email}</td><td>{m.role}</td><td>{fmt(m.email_verified_at)}</td><td>{can(c, 'customers:write') ? <form class="inline" method="post" action={`/admin/customers/${cu.id}/members/${m.portal_user_id}/remove`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Remove</button></form> : null}</td></tr>)}
+          {cu.members.map((m) => <tr><td>{m.email}</td><td>{words(m.role)}</td><td>{fmt(m.email_verified_at)}</td><td>{can(c, 'customers:write') ? <form class="inline" method="post" action={`/admin/customers/${cu.id}/members/${m.portal_user_id}/remove`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Remove</button></form> : null}</td></tr>)}
         </tbody></table></div>
         {can(c, 'customers:write') ? <form method="post" action={`/admin/customers/${cu.id}/members`} class="card"><Csrf token={c.get('csrf')} /><div class="row"><div><label for="me">Add member email</label><input id="me" name="email" type="email" required /></div><div><label for="mr">Role</label><select id="mr" name="role"><option>member</option><option>admin</option><option>billing</option></select></div></div><button type="submit">Add member</button></form> : null}
         <h2>Purchases</h2>
         <div class="table-wrap"><table><thead><tr><th>Purchase</th><th>Source</th><th>Total</th><th>Status</th><th>When</th></tr></thead><tbody>
-          {purchases.map((p) => <tr><td><code>{p.id}</code></td><td>{p.source}</td><td>{p.source === 'admin_grant' ? '—' : money(p.amount_total, p.currency)}</td><td><Badge v={p.status} /></td><td>{fmt(p.created_at)}</td></tr>)}
+          {purchases.map((p) => <tr><td>{p.checkout_id && can(c, 'checkouts:read') ? <a href={`/admin/orders/${p.checkout_id}`}><code>{p.checkout_id}</code></a> : <code>{p.id}</code>}</td><td>{words(p.source)}</td><td>{p.source === 'admin_grant' ? '—' : money(p.amount_total, p.currency)}</td><td><Badge v={p.status} /></td><td>{fmt(p.created_at)}</td></tr>)}
         </tbody></table></div>
         <h2>Invoices and refunds</h2>
         {invoices.length === 0 ? <p class="muted">No invoices yet.</p> : (
@@ -819,17 +913,21 @@ adminUi.post('/customers/:id/members/:userId/remove', action(async (c) => {
 // --------------------------------------------------------------------------------------------
 
 adminUi.get('/licenses', async (c) => {
-  const rows = await searchLicenses(c.get('deps').sql, { q: c.req.query('q'), status: c.req.query('status') || undefined, limit: 100 });
+  const { sql } = c.get('deps');
+  const rows = await searchLicenses(sql, { q: c.req.query('q'), status: c.req.query('status') || undefined, productSlug: c.req.query('product') || undefined, limit: 100 });
+  const products = await sql<{ slug: string; name: string }[]>`SELECT slug, name FROM products WHERE status <> 'draft' ORDER BY name`;
   return render(c, {
     title: 'Licences',
     body: (
       <>
         <h1>Licences</h1>
-        <form method="get" action="/admin/licenses" class="row"><div><label for="q">Licence, entitlement, customer id, email or name</label><input id="q" name="q" value={c.req.query('q') ?? ''} /></div>
-          <div><label for="st">Status</label><select id="st" name="status"><option value="">any</option><option>active</option><option>revoked</option></select></div><div><button type="submit">Search</button></div></form>
-        <div class="table-wrap"><table><thead><tr><th>Licence</th><th>Customer</th><th>Product</th><th>Edition</th><th>Limit</th><th>Term</th><th>Expires</th><th>Status</th></tr></thead><tbody>
-          {rows.map((r) => <tr><td><a href={`/admin/licenses/${r.license_id}`}><code>{r.license_id}</code></a></td><td><a href={`/admin/customers/${r.customer_id}`}>{r.customer_name}</a></td><td>{r.product_slug} v{r.major_version}</td><td>{r.edition}</td><td class="nowrap">{r.concurrent_users === 'unlimited' ? 'Unlimited users' : r.concurrent_users ? `${r.concurrent_users} users` : r.seats ? `${r.seats} devices` : '—'}</td><td>{r.term_type}</td><td>{r.expires_at ? fmt(r.expires_at) : 'perpetual'}</td><td><Badge v={r.status} /></td></tr>)}
+        <form method="get" action="/admin/licenses" class="filters"><div class="wide"><label for="q">Licence ID, order reference, customer name or email</label><input id="q" name="q" type="search" value={c.req.query('q') ?? ''} /></div>
+          <div><label for="pr">Product</label><select id="pr" name="product"><option value="">Any</option>{products.map((p) => <option value={p.slug} selected={p.slug === c.req.query('product')}>{p.name}</option>)}</select></div>
+          <div><label for="st">Status</label><select id="st" name="status"><option value="">Any</option>{[['active', 'Active'], ['review', 'Needs review'], ['revoked', 'Revoked']].map(([v, t]) => <option value={v} selected={v === c.req.query('status')}>{t}</option>)}</select></div><button type="submit">Search</button></form>
+        <div class="table-wrap"><table><thead><tr><th>Licence</th><th>Customer</th><th>Limit</th><th>Valid</th><th>Status</th></tr></thead><tbody>
+          {rows.map((r) => <tr><td><a href={`/admin/licenses/${r.license_id}`}>{r.product_name} {r.major_version} {r.edition_name}</a><br /><Id v={r.license_id} label="licence ID" /></td><td><a href={`/admin/customers/${r.customer_id}`}>{r.customer_name}</a></td><td class="nowrap">{limitLabel(r)}</td><td>{r.expires_at ? `${termLabel(r.term_type)}, until ${longDate(r.expires_at)}` : 'Perpetual'}</td><td><Badge v={r.status} />{r.review_required ? <Badge v="review" /> : null}</td></tr>)}
         </tbody></table></div>
+        {rows.length === 100 ? <p class="muted">Showing the newest 100. Search to narrow them down.</p> : null}
       </>
     ),
   });
@@ -854,24 +952,24 @@ adminUi.get('/licenses/:id', async (c) => {
   const replacements = offline ? await sql<{ sku: string; name: string }[]>`
     SELECT o.sku, o.name FROM offers o WHERE o.status <> 'archived' AND o.kind = 'single' AND EXISTS (SELECT 1 FROM offer_entitlement_components x JOIN product_edition_policies ep ON ep.id = x.edition_policy_id
       JOIN product_majors m ON m.id = ep.product_major_id JOIN products p ON p.id = m.product_id WHERE x.offer_id = o.id AND p.slug = ${l.product_slug}) ORDER BY o.name` : [];
-  const F = ({ path, children }: { path: string; children?: Child }) => <form method="post" action={`/admin/licenses/${id}/${path}`} class="card"><Csrf token={c.get('csrf')} />{children}</form>;
+  const F = ({ path, title, open, children }: { path: string; title: string; open?: boolean; children?: Child }) => <details class="card" open={open}><summary>{title}</summary><form method="post" action={`/admin/licenses/${id}/${path}`}><Csrf token={c.get('csrf')} />{children}</form></details>;
   return render(c, {
-    title: id,
+    title: `${l.product_name} ${l.major_version} ${l.edition_name}`,
     body: (
       <>
-        <h1><code>{id}</code> <Badge v={l.status} />{l.review_required ? <> <Badge v="review" /> <span class="muted">{l.review_reason}</span></> : null}</h1>
-        <div class="card"><div class="grid">
-          <div><span class="muted">Customer</span><br /><a href={`/admin/customers/${l.customer_id}`}>{l.customer_display_name}</a></div>
-          <div><span class="muted">Product</span><br />{l.product_name} v{l.major_version} · {l.edition_name}</div>
-          <div><span class="muted">Term</span><br />{l.term_type} · {l.expires_at ? `until ${fmt(l.expires_at)}` : 'perpetual'}</div>
-          {offline ? <div><span class="muted">Users at once</span><br />{l.concurrent_users === 'unlimited' ? 'Unlimited' : l.concurrent_users}</div> : <div><span class="muted">Seats</span><br />{l.seats ?? '—'}</div>}
-          {offline ? <div><span class="muted">Licensed to</span><br />{l.organisation_name}</div> : null}
-          <div><span class="muted">Last issued</span><br />{fmt(l.current_issued_at)} ({l.current_key_ids.join(', ')})</div>
-          {offline ? null : <div><span class="muted">Activation key</span><br />…{l.activationKeyHint ?? '—'}</div>}
-        </div>{l.revoked_reason ? <p>Revoked: {l.revoked_reason} ({fmt(l.revoked_at)})</p> : null}
+        <div class="page-head"><div><h1>{l.product_name} {l.major_version} {l.edition_name} <Badge v={l.status} />{l.review_required ? <> <Badge v="review" /></> : null}</h1>
+          <p>Belongs to <a href={`/admin/customers/${l.customer_id}`}>{l.customer_display_name}</a></p></div>
+          <div class="actions"><a class="button" href={`/admin/licenses/${id}/file`}>Download licence file</a></div></div>
+        {l.review_required ? <div class="flash err" role="status">Needs review: {l.review_reason}</div> : null}
+        <div class="card"><Facts>
+          <Fact label="Licence ID"><Id v={id} label="licence ID" /></Fact>
+          <Fact label="Limit">{limitLabel(l)}</Fact>
+          <Fact label="Valid">{l.expires_at ? `${termLabel(l.term_type)}, until ${longDate(l.expires_at)}` : 'Perpetual'}</Fact>
+          {offline ? <Fact label="Licensed to">{l.organisation_name}</Fact> : <Fact label="Activation key">Ends …{l.activationKeyHint ?? '—'}</Fact>}
+          <Fact label="Last signed">{fmt(l.current_issued_at)}<br /><span class="muted">with {l.current_key_ids.join(', ')}</span></Fact>
+        </Facts>{l.revoked_reason ? <p>Revoked: {l.revoked_reason} ({fmt(l.revoked_at)})</p> : null}
           {l.replaces_license_id ? <p>Replaces <a href={`/admin/licenses/${l.replaces_license_id}`}><code>{l.replaces_license_id}</code></a></p> : null}
           {l.replaced_by_license_id ? <p>Replaced by <a href={`/admin/licenses/${l.replaced_by_license_id}`}><code>{l.replaced_by_license_id}</code></a></p> : null}
-          <p><a class="button secondary" href={`/admin/licenses/${id}/file`}>Download licence file</a></p>
           <p class="muted">{offline ? 'This licence works offline. Revoking it, refunding it or lowering its limit stops new downloads but cannot change a file that is already installed; a fixed-term file stops at its end date.'
             : 'Revocation affects future server interactions (activate/renew); installations that stay offline keep working until they next contact the server.'}</p></div>
         {l.activation_model === 'device_seats' ? (
@@ -882,38 +980,35 @@ adminUi.get('/licenses/:id', async (c) => {
               {l.activations.map((a) => <tr><td><code>{a.id}</code>{a.counted_as_transfer ? <span class="muted"> (transfer)</span> : null}</td><td>…{a.device_suffix}</td><td><Badge v={a.status} /></td><td>{fmt(a.activated_at)}</td><td>{fmt(a.last_validated_at)}</td><td>{a.deactivated_at ? `${fmt(a.deactivated_at)} by ${a.deactivated_by}` : ''}</td>
                 <td>{a.status === 'active' && can(c, 'activations:release') ? <form class="inline" method="post" action={`/admin/activations/${a.id}/release`}><Csrf token={c.get('csrf')} /><input type="hidden" name="licenseId" value={id} /><button class="secondary" type="submit">Release</button></form> : null}</td></tr>)}
             </tbody></table></div>
-            {can(c, 'transfers:write') ? <div class="row">
-              <F path="transfers/grant"><label for="amt">Grant extra transfers</label><input id="amt" name="amount" type="number" min="1" max="100" value="1" /><label for="gr">Reason</label><input id="gr" name="reason" required /><button type="submit">Grant</button></F>
-              <F path="transfers/reset"><label for="rr">Reset transfer window — reason</label><input id="rr" name="reason" required /><button type="submit">Reset</button></F>
-            </div> : null}
-            {can(c, 'entitlements:issue') ? <F path="amend"><label for="seats">Change seats (audited amendment)</label><input id="seats" name="seats" type="number" min="1" value={String(l.seats ?? 1)} /><label for="ar">Reason</label><input id="ar" name="reason" required /><button type="submit">Amend</button></F> : null}
+            {can(c, 'transfers:write') ? <>
+              <F path="transfers/grant" title="Allow extra device transfers"><label for="amt">How many</label><input id="amt" name="amount" type="number" min="1" max="100" value="1" /><label for="gr">Reason</label><input id="gr" name="reason" required /><button type="submit">Grant</button></F>
+              <F path="transfers/reset" title="Start the 12-month transfer count again"><label for="rr">Reason</label><input id="rr" name="reason" required /><button type="submit">Reset</button></F>
+            </> : null}
+            {can(c, 'entitlements:issue') ? <F path="amend" title="Change the number of devices"><label for="seats">Devices</label><input id="seats" name="seats" type="number" min="1" value={String(l.seats ?? 1)} /><label for="ar">Reason</label><input id="ar" name="reason" required /><button type="submit">Amend</button></F> : null}
           </>
         ) : offline ? (l.status === 'active' ? <>
           <h2>Change this licence</h2>
-          <div class="row">
-            {can(c, 'entitlements:issue') && (l.concurrent_users !== 'unlimited' || l.expires_at) ? <F path="amend">
+            {can(c, 'entitlements:issue') && (l.concurrent_users !== 'unlimited' || l.expires_at) ? <F path="amend" title="Change the limit or end date">
               {l.concurrent_users !== 'unlimited' ? <><label for="cu">Users at once</label><input id="cu" name="concurrentUsers" type="number" min="1" placeholder={String(l.concurrent_users)} /></> : null}
               {l.expires_at ? <><label for="ex">Valid until (end of day, UTC)</label><input id="ex" name="expiresAt" type="date" /></> : null}
               <label for="ar">Reason</label><input id="ar" name="reason" required /><p class="muted">Leave a field blank to keep it. The customer is emailed to install the new file.</p><button type="submit">Update licence</button></F> : null}
-            {can(c, 'entitlements:issue') && can(c, 'entitlements:revoke') ? <F path="replace"><label for="ro">Replace with another edition</label>
+            {can(c, 'entitlements:issue') && can(c, 'entitlements:revoke') ? <F path="replace" title="Replace with another edition"><label for="ro">New edition</label>
               <select id="ro" name="offerSku" required><option value="">Choose an offer</option>{replacements.map((o) => <option value={o.sku}>{o.name}</option>)}</select>
               <label for="rq">Quantity</label><input id="rq" name="quantity" type="number" min="1" value="1" /><label for="rr2">Reason</label><input id="rr2" name="reason" required />
               <label for="rcf">Type the licence id to confirm</label><input id="rcf" name="confirm" required /><p class="muted">Issues a new licence and revokes this one. No payment is taken.</p><button type="submit">Issue replacement</button></F> : null}
-          </div></> : null) : <p class="muted">This edition does not track devices.</p>}
-        <h2>Actions</h2>
-        {l.review_required && can(c, 'entitlements:issue') ? <F path="clear-review"><p>Flagged for review: {l.review_reason}</p><label for="crr">Decision / reason</label><input id="crr" name="reason" required /><button type="submit">Mark reviewed (keep active)</button></F> : null}
-        <div class="row">
-          {can(c, 'licenses:issue') ? <F path="reissue"><label for="org">Organisation name (blank keeps)</label><input id="org" name="organisationName" value={l.organisation_name ?? ''} /><label for="rir">Reason</label><input id="rir" name="reason" required /><button type="submit">Re-issue (same licence id)</button></F> : null}
-          {can(c, 'licenses:issue') && !offline ? <F path="rotate-key"><p>Rotate the activation key. The old key stops working; activations are unaffected. The new key is shown once.</p><button type="submit">Rotate activation key</button></F> : null}
+          </> : null) : <p class="muted">This edition does not track devices.</p>}
+        <h2>Other actions</h2>
+        {l.review_required && can(c, 'entitlements:issue') ? <F path="clear-review" title="Finish the review and keep the licence" open><p>Flagged for review: {l.review_reason}</p><label for="crr">Decision / reason</label><input id="crr" name="reason" required /><button type="submit">Mark reviewed (keep active)</button></F> : null}
+          {can(c, 'licenses:issue') ? <F path="reissue" title="Sign again, or correct the organisation name"><label for="org">Organisation name (blank keeps)</label><input id="org" name="organisationName" value={l.organisation_name ?? ''} /><label for="rir">Reason</label><input id="rir" name="reason" required /><button type="submit">Re-issue (same licence id)</button></F> : null}
+          {can(c, 'licenses:issue') && !offline ? <F path="rotate-key" title="Replace the activation key"><p>Rotate the activation key. The old key stops working; activations are unaffected. The new key is shown once.</p><button type="submit">Rotate activation key</button></F> : null}
           {can(c, 'entitlements:revoke') ? (l.status === 'revoked'
-            ? <F path="unrevoke"><label for="ur">Reverse revocation — reason</label><input id="ur" name="reason" required /><label for="uc">Type the licence id to confirm</label><input id="uc" name="confirm" required /><button type="submit">Un-revoke</button></F>
-            : <F path="revoke"><label for="rv">Revoke — reason</label><input id="rv" name="reason" required /><label for="rc">Type the licence id to confirm</label><input id="rc" name="confirm" required /><button class="danger" type="submit">Revoke</button></F>) : null}
-        </div>
+            ? <F path="unrevoke" title="Undo the revocation"><label for="ur">Reason</label><input id="ur" name="reason" required /><label for="uc">Type the licence id to confirm</label><input id="uc" name="confirm" required /><button type="submit">Un-revoke</button></F>
+            : <F path="revoke" title="Revoke this licence"><label for="rv">Reason</label><input id="rv" name="reason" required /><label for="rc">Type the licence id to confirm</label><input id="rc" name="confirm" required /><button class="danger" type="submit">Revoke</button></F>) : null}
         <h2>Issuance history</h2>
-        <div class="table-wrap"><table><thead><tr><th>When</th><th>Artifact</th><th>Keys</th><th>Reason</th><th>Actor</th></tr></thead><tbody>
-          {l.issuances.map((i) => <tr><td>{fmt(i.issued_at)}</td><td>{i.artifact}{i.activation_id ? ` ${i.activation_id}` : ''}</td><td>{i.key_ids.join(', ')}</td><td>{i.reason}</td><td>{i.actor}</td></tr>)}
+        <div class="table-wrap"><table><thead><tr><th>When</th><th>Signed</th><th>Keys</th><th>Reason</th><th>Actor</th></tr></thead><tbody>
+          {l.issuances.map((i) => <tr><td>{fmt(i.issued_at)}</td><td>{words(i.artifact)}{i.activation_id ? ` ${i.activation_id}` : ''}</td><td>{i.key_ids.join(', ')}</td><td>{i.reason}</td><td>{i.actor}</td></tr>)}
         </tbody></table></div>
-        <h2>Policy snapshot</h2><details><summary>Show effective policy frozen at purchase</summary><code>{JSON.stringify(l.snapshot)}</code></details>
+        <details class="card"><summary>Terms frozen when this was bought</summary><pre class="detail-json">{JSON.stringify(l.snapshot, null, 2)}</pre></details>
       </>
     ),
   });
@@ -1083,26 +1178,23 @@ adminUi.get('/keys/export', async (c) => {
 
 adminUi.get('/billing', async (c) => {
   const sql = c.get('deps').sql;
-  const [checkouts, events, jobs, mappings] = await Promise.all([
-    listCheckouts(sql, { limit: 30 }), billing.listStripeEvents(sql, { limit: 30, status: c.req.query('events') || undefined }),
+  const [events, jobs, mappings] = await Promise.all([
+    billing.listStripeEvents(sql, { limit: 30, status: c.req.query('events') || undefined }),
     listJobs(sql, { limit: 30, status: c.req.query('jobs') || undefined }), stripeSync.listMappings(sql, c.get('deps').stripe.livemode),
   ]);
   const rec = can(c, 'webhooks:reconcile');
   return render(c, {
-    title: 'Billing',
+    title: 'Payments',
     body: (
       <>
-        <h1>Billing and integrations</h1>
+        <h1>Payments</h1>
+        <p>To look up one purchase, use <a href="/admin/orders">Orders</a>.</p>
         {rec ? <div class="card"><form class="inline" method="post" action="/admin/billing/reconcile"><Csrf token={c.get('csrf')} /><input type="hidden" name="kind" value="checkouts" /><button type="submit">Reconcile open checkouts</button></form>
           <form class="inline" method="post" action="/admin/billing/reconcile"><Csrf token={c.get('csrf')} /><input type="hidden" name="kind" value="subscriptions" /><button type="submit">Reconcile subscriptions</button></form>
           <form class="inline" method="post" action="/admin/billing/reconcile"><Csrf token={c.get('csrf')} /><input type="hidden" name="kind" value="backfill" /><input type="hidden" name="after" value={c.req.query('after') ?? ''} /><button class="secondary" type="submit">{c.req.query('after') ? 'Continue Stripe backfill' : 'Backfill Stripe events (3 days)'}</button></form></div> : null}
-        <h2>Stripe products (one per offer; prices are sent inline from the database)</h2>
+        <h2>Stripe products</h2>
         <div class="table-wrap"><table><thead><tr><th>SKU</th><th>Offer</th><th>Stripe product</th><th>Sync</th><th>Error</th></tr></thead><tbody>
           {mappings.map((m) => <tr><td>{m.sku}</td><td>{m.offer_name} <Badge v={m.offer_status} /></td><td><code>{m.stripe_product_id ?? '—'}</code></td><td><Badge v={m.sync_state} /></td><td class="muted">{m.last_error ?? ''}</td></tr>)}
-        </tbody></table></div>
-        <h2>Checkouts</h2>
-        <div class="table-wrap"><table><thead><tr><th>Checkout</th><th>SKU</th><th>Email</th><th>Expected</th><th>Status</th><th>Created</th><th>Note</th></tr></thead><tbody>
-          {checkouts.map((x) => <tr><td><code>{x.id}</code></td><td>{x.sku}</td><td>{x.email}</td><td>{money(x.expected_subtotal, x.currency)}</td><td><Badge v={x.status} /></td><td>{fmt(x.created_at)}</td><td class="muted">{x.failure_reason ?? ''}</td></tr>)}
         </tbody></table></div>
         <h2>Stripe events <a href="/admin/billing?events=failed">failed</a> · <a href="/admin/billing?events=dead">dead</a> · <a href="/admin/billing">all</a></h2>
         <div class="table-wrap"><table><thead><tr><th>Event</th><th>Type</th><th>Status</th><th>Attempts</th><th>Outcome / error</th><th>Received</th><th></th></tr></thead><tbody>

@@ -1,3 +1,4 @@
+import { moneyInput, parseMoney } from '../../src/lib/money.ts';
 import { describe, expect, it } from 'vitest';
 import { ipInCidr, isValidCidr } from '../../src/auth/cidr.ts';
 import { base32Decode, base32Encode, totpAt, verifyTotp } from '../../src/auth/totp.ts';
@@ -221,5 +222,15 @@ describe('CSV reader (catalogue import)', () => {
     expect(() => parseCsv('a,a\n1,2\n')).toThrow(/Duplicate CSV column/);
     expect(() => parseCsv('a,b\n1,2,3\n')).toThrow(/Line 2 has 3 fields/);
     expect(() => parseCsv('a\n"open\n')).toThrow(/Unterminated/);
+  });
+});
+
+describe('typed amounts', () => {
+  it('become exact minor units, or nothing', () => {
+    expect(['2499', '2,499.00', '2499.9', '0.05', '1,234,567.89'].map((x) => parseMoney(x, 'aud'))).toEqual([249900, 249900, 249990, 5, 123456789]);
+    expect(parseMoney('249900', 'jpy')).toBe(249900);
+    for (const bad of ['', 'abc', '-5', '1.234', '24,99', '1e5', '$5']) expect(parseMoney(bad, 'aud'), bad).toBeNull();
+    expect(parseMoney('100.50', 'jpy')).toBeNull();
+    expect(parseMoney(moneyInput(109890, 'aud'), 'aud')).toBe(109890);
   });
 });

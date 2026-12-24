@@ -20,7 +20,8 @@ import { StripeClient, StripeError, verifyStripeSignature, WebhookSignatureError
 import { AppError, invalid, notFound } from '../lib/errors.ts';
 import { newId } from '../lib/ids.ts';
 import { money } from '../lib/money.ts';
-import { fromUnixSeconds, rfc3339 } from '../lib/time.ts';
+import { longDate } from '../lib/dates.ts';
+import { fromUnixSeconds } from '../lib/time.ts';
 import { requirePermission, type Actor } from './actor.ts';
 import { clearAlerts, raiseAlert } from './alerts.ts';
 import { audit } from './audit.ts';
@@ -328,7 +329,7 @@ async function holdOrder(tx: Tx, config: Config, actor: Actor, chk: { id: string
 }
 
 function termText(i: { policy: EffectivePolicy; expiresAt: Date | null }) {
-  return i.expiresAt ? `valid until ${rfc3339(i.expiresAt)}` : 'perpetual';
+  return i.expiresAt ? `valid until ${longDate(i.expiresAt)}` : 'perpetual';
 }
 
 interface DeliveredItem { policy: EffectivePolicy; licenseId: string; activationKey: string | null; expiresAt: Date | null; installInstructions: string }
@@ -447,7 +448,7 @@ export async function syncSubscription(sql: Sql, config: Config, stripe: StripeC
       const [c] = await tx<{ billing_email: string }[]>`SELECT billing_email FROM customers WHERE id = ${existing.customer_id}`;
       for (const e of ents) {
         await enqueueEmail(tx, config, { businessKey: `sub_cancelled:${sub.id}:${e.license_id}`, templateKey: 'subscription_cancelled', to: c!.billing_email,
-          vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: e.expires_at ? rfc3339(e.expires_at) : 'n/a' } });
+          vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: e.expires_at ? longDate(e.expires_at) : 'n/a' } });
       }
     }
     await audit(tx, actor, { action: 'subscription.synced', resourceType: 'subscription', resourceId: existing.id, detail: { stripeSubscriptionId: sub.id, changes } });
@@ -520,7 +521,7 @@ export async function handleInvoice(sql: Sql, config: Config, stripe: StripeClie
     if (inv.status !== 'paid') {
       for (const e of ents) {
         await enqueueEmail(tx, config, { businessKey: `invoice_failed:${inv.id}:${inv.attempt_count ?? 0}:${e.license_id}`, templateKey: 'subscription_payment_failed', to: c!.billing_email,
-          vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: e.expires_at ? rfc3339(e.expires_at) : 'n/a' } });
+          vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: e.expires_at ? longDate(e.expires_at) : 'n/a' } });
       }
       return `invoice ${inv.status}: no extension`;
     }
@@ -535,7 +536,7 @@ export async function handleInvoice(sql: Sql, config: Config, stripe: StripeClie
       await tx`UPDATE entitlements SET expires_at = ${target} WHERE id = ${e.id}`;
       await audit(tx, actor, { action: 'entitlement.extended', resourceType: 'entitlement', resourceId: e.id, detail: { invoice: inv.id, from: e.expires_at, to: target } });
       await enqueueEmail(tx, config, { businessKey: `renewed:${inv.id}:${e.license_id}`, templateKey: 'subscription_renewed', to: c!.billing_email,
-        vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: rfc3339(target) } });
+        vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: longDate(target) } });
       extended++;
     }
     // Paid invoice for each renewal charge (the first charge is covered by the purchase invoice).

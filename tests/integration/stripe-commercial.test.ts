@@ -12,6 +12,7 @@ import { DisabledTransport } from '../../src/integrations/mail.ts';
 import { decodeUtf8 } from '../../src/lib/encoding.ts';
 import { listAlerts, resolveAlert } from '../../src/services/alerts.ts';
 import { backfillEvents, reconcileCheckouts, receiveStripeWebhook, replayStripeEvent } from '../../src/services/billing.ts';
+import { getOrder, listUndeliveredOrders } from '../../src/services/orders.ts';
 import { previewImport } from '../../src/services/catalogue-import.ts';
 import * as catalogue from '../../src/services/catalogue.ts';
 import { createCheckout } from '../../src/services/checkout.ts';
@@ -265,6 +266,10 @@ describe('paid but not delivered', () => {
     expect((await row(a.id)).status).toBe('needs_review');
     expect(await licences(email)).toEqual([]);
     expect((await listAlerts(sql)).map((x) => x.kind)).toEqual(['order_not_delivered']);
+    // Support sees where it stopped; the buyer sees it in the portal until it is delivered.
+    expect((await getOrder(sql, a.id)).steps.map((x) => `${x.label} ${x.state}`)).toEqual(['Payment done', 'Licence problem']);
+    expect((await listUndeliveredOrders(sql, email, false)).map((x) => x.id)).toEqual([a.id]);
+    expect(await listUndeliveredOrders(sql, 'someone@else.example', false)).toEqual([]);
     await expect(open('business', email)).rejects.toThrow(/do not pay again/);
     s._line_items[0].quantity = 1;
     const [ev] = await sql<{ id: string }[]>`SELECT id FROM stripe_events WHERE object_id = ${s.id}`;
@@ -273,6 +278,7 @@ describe('paid but not delivered', () => {
     await replayStripeEvent(sql, actor, ev!.id);
     await drainJobs({ sql, config, stripe, mail: new DisabledTransport(), log: () => {} }, 10);
     expect(await row(a.id)).toMatchObject({ status: 'completed', failure_reason: null });
+    expect(await listUndeliveredOrders(sql, email, false)).toEqual([]);
     expect(await licences(email)).toHaveLength(1);
     expect(await listAlerts(sql)).toEqual([]);
   });

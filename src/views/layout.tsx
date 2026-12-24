@@ -2,8 +2,17 @@
 import type { Child, FC } from 'hono/jsx';
 import { SiteFooter } from './footer.tsx';
 import { APP_ASSET_VERSION } from './assets.ts';
+import type { Permission } from '../auth/permissions.ts';
 
-export const Layout: FC<{ title: string; controls?: Child; indexable?: boolean; description?: string; canonical?: string; image?: string; realm: 'admin' | 'customer' | 'public'; who?: string | null; csrf?: string; flash?: { kind: 'ok' | 'err'; text: string } | null; children?: Child }> = (p) => (
+/** Admin pages by task. A link is shown only to administrators who may open the page. */
+const ADMIN_NAV: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, string, Permission?]>]> = [
+  ['Today', [['/admin', 'Overview']]],
+  ['Catalogue', [['/admin/products', 'Products', 'products:read'], ['/admin/offers', 'Offers', 'products:read'], ['/admin/catalogue/imports', 'Import', 'products:write']]],
+  ['Sales', [['/admin/orders', 'Orders', 'checkouts:read'], ['/admin/customers', 'Customers', 'customers:read'], ['/admin/licenses', 'Licences', 'licenses:read']]],
+  ['System', [['/admin/billing', 'Payments', 'webhooks:read'], ['/admin/email', 'Email', 'email:read'], ['/admin/keys', 'Signing keys', 'signing_keys:read_public'], ['/admin/access', 'Access'], ['/admin/audit', 'Audit', 'audit:read']]],
+];
+
+export const Layout: FC<{ title: string; controls?: Child; indexable?: boolean; description?: string; canonical?: string; image?: string; realm: 'admin' | 'customer' | 'public'; who?: string | null; csrf?: string; can?: (permission: Permission) => boolean; flash?: { kind: 'ok' | 'err'; text: string } | null; children?: Child }> = (p) => (
   <html lang="en">
     <head>
       <meta charset="utf-8" />
@@ -23,9 +32,8 @@ export const Layout: FC<{ title: string; controls?: Child; indexable?: boolean; 
         <a class="brand" href={p.realm === 'admin' ? '/admin' : '/'}><img src="/assets/brand.svg" alt="" width="36" height="36" /><span>RePass Cloud<small>{p.realm === 'admin' ? 'Administration' : p.realm === 'customer' ? 'Customer portal' : 'Software & licensing'}</small></span></a>
         {p.realm === 'admin' && p.who ? (
           <nav aria-label="Admin">
-            <a href="/admin">Overview</a><a href="/admin/products">Products</a><a href="/admin/offers">Offers</a><a href="/admin/customers">Customers</a>
-            <a href="/admin/licenses">Licences</a><a href="/admin/keys">Signing keys</a><a href="/admin/billing">Billing</a><a href="/admin/email">Email</a>
-            <a href="/admin/access">Access</a><a href="/admin/audit">Audit</a>
+            {ADMIN_NAV.map(([group, links]) => { const mine = links.filter(([, , need]) => !need || !p.can || p.can(need));
+              return mine.length ? <div class="nav-group"><span>{group}</span>{mine.map(([href, label]) => <a href={href}>{label}</a>)}</div> : null; })}
           </nav>
         ) : null}
         {p.realm === 'customer' && p.who ? (<nav aria-label="Portal"><a href="/portal">My licences</a><a href="/store">Store</a></nav>) : null}
@@ -52,7 +60,7 @@ export const Csrf: FC<{ token: string }> = ({ token }) => <input type="hidden" n
 export const Badge: FC<{ v: string }> = ({ v }) => {
   const ok = ['active', 'synced', 'published', 'completed', 'processed', 'sent', 'delivered', 'done', 'shipped', 'success', 'applied', 'created'];
   const bad = ['revoked', 'failed', 'dead', 'compromised', 'drifted', 'disabled', 'denied', 'failure', 'bounced', 'expired', 'error'];
-  return <span class={`badge ${ok.includes(v) ? 'ok' : bad.includes(v) ? 'bad' : 'warn'}`}>{v}</span>;
+  return <span class={`badge ${ok.includes(v) ? 'ok' : bad.includes(v) ? 'bad' : 'warn'}`}>{v.replace(/_/g, ' ')}</span>;
 };
 
 export const fmt = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC') : '—');
