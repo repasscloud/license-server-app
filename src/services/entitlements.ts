@@ -152,14 +152,15 @@ export async function getLicenseDetail(db: Db, licenseId: string) {
 
 export async function searchLicenses(db: Db, opts: { q?: string; status?: string; productSlug?: string; limit?: number; offset?: number }) {
   const q = opts.q?.trim() || null;
-  return db<{ license_id: string; entitlement_id: string; customer_id: string; customer_name: string; product_slug: string; major_version: number; edition: string; term_type: string; expires_at: Date | null; status: string; created_at: Date; seats: number | null; concurrent_users: number | 'unlimited' | null }[]>`
-    SELECT l.id AS license_id, e.id AS entitlement_id, e.customer_id, c.display_name AS customer_name, p.slug AS product_slug, m.major_version,
-           ed.wire_id AS edition, e.term_type, e.expires_at, e.status, e.created_at, e.seats, s.snapshot->'concurrentUsers' AS concurrent_users
+  return db<{ license_id: string; entitlement_id: string; customer_id: string; customer_name: string; product_slug: string; product_name: string; major_version: number; edition: string; edition_name: string; review_required: boolean; term_type: string; expires_at: Date | null; status: string; created_at: Date; seats: number | null; concurrent_users: number | 'unlimited' | null }[]>`
+    SELECT l.id AS license_id, e.id AS entitlement_id, e.customer_id, c.display_name AS customer_name, p.slug AS product_slug, p.name AS product_name, m.major_version,
+           ed.wire_id AS edition, ep.display_name AS edition_name, e.review_required, e.term_type, e.expires_at, e.status, e.created_at, e.seats, s.snapshot->'concurrentUsers' AS concurrent_users
     FROM licenses l JOIN entitlements e ON e.id = l.entitlement_id JOIN entitlement_policy_snapshots s ON s.id = e.policy_snapshot_id JOIN customers c ON c.id = e.customer_id
     JOIN product_majors m ON m.id = e.product_major_id JOIN products p ON p.id = m.product_id
     JOIN product_edition_policies ep ON ep.id = e.edition_policy_id JOIN edition_definitions ed ON ed.id = ep.edition_id
-    WHERE (${q}::text IS NULL OR l.id = ${q} OR e.id = ${q} OR e.customer_id = ${q} OR c.billing_email = lower(${q ?? ''}) OR c.display_name ILIKE '%' || ${q ?? ''} || '%')
-      AND (${opts.status ?? null}::text IS NULL OR e.status = ${opts.status ?? null})
+    WHERE (${q}::text IS NULL OR l.id = ${q} OR e.id = ${q} OR e.customer_id = ${q} OR c.billing_email = lower(${q ?? ''}) OR c.display_name ILIKE '%' || ${q ?? ''} || '%'
+        OR e.purchase_line_id IN (SELECT pl.id FROM purchase_lines pl JOIN purchases pu ON pu.id = pl.purchase_id WHERE pu.checkout_id = ${q}))
+      AND (${opts.status ?? null}::text IS NULL OR e.status = ${opts.status ?? null} OR (${opts.status ?? null} = 'review' AND e.review_required AND e.status = 'active'))
       AND (${opts.productSlug ?? null}::text IS NULL OR p.slug = ${opts.productSlug ?? null})
     ORDER BY e.created_at DESC LIMIT ${Math.min(opts.limit ?? 50, 200)} OFFSET ${opts.offset ?? 0}`;
 }

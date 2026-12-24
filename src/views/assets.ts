@@ -1,3 +1,4 @@
+import { CONSOLE_CSS, CONSOLE_JS } from './console-assets.ts';
 import { STORE_CSS, STORE_JS } from './store-assets.ts';
 import { THEME_CSS } from './theme.ts';
 
@@ -27,7 +28,7 @@ button,.button{display:inline-flex;align-items:center;justify-content:center;gap
 .top .account-controls{display:flex;align-items:center;gap:16px;margin-left:auto;min-width:0}.top .account-controls .who{margin:0;line-height:1.4;order:0;flex-basis:auto}.account-controls .signout-form{display:flex;align-items:center;margin:0}.account-controls button{margin:0!important;height:44px;min-height:44px;white-space:nowrap}.account-controls .theme-toggle{margin-left:0!important;order:0}.billing-actions{display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin:20px 0 28px}.billing-actions form{margin:0}.billing-actions .billing-button{margin:0;padding:12px 22px;min-height:50px;gap:16px;border-radius:8px;font-size:1rem;font-weight:650}
 @media(max-width:900px){.top .account-controls{order:2}.footer-content{gap:28px;grid-template-columns:1.2fr 1fr}.footer-payments{grid-column:1/-1}}
 @media(max-width:640px){.top .account-controls{flex-basis:100%;flex-wrap:wrap;justify-content:flex-start;gap:12px}.top .account-controls .who{flex-basis:100%;overflow-wrap:anywhere}.site-footer{padding:36px 18px 24px}.footer-content{grid-template-columns:1fr;gap:28px}.footer-payments{grid-column:auto}.footer-bottom{align-items:flex-start;flex-direction:column;gap:16px}.billing-actions{align-items:flex-start;gap:10px;flex-direction:column}}
-${STORE_CSS}
+${STORE_CSS}${CONSOLE_CSS}
 `;
 
 export const APP_JS = `(() => {
@@ -84,7 +85,7 @@ export const APP_JS = `(() => {
         catch { const range = document.createRange(); range.selectNodeContents(source); const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range); status.textContent = 'Text selected. Use your keyboard to copy.'; }
       });
     }
-${STORE_JS}  });
+${CONSOLE_JS}${STORE_JS}  });
 })();
 `;
 

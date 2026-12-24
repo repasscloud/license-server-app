@@ -59,6 +59,8 @@ const ADMIN_OPS: Op[] = [
   { tag: 'Licensing', method: 'post', path: `${A}/licenses/{id}/transfers/reset`, summary: 'Reset the transfer window', scope: 'transfers:write', example: { reason: 'annual review' } },
   { tag: 'Licensing', method: 'post', path: `${A}/activations/{id}/release`, summary: 'Release a device seat (device learns on next renew)', scope: 'activations:release' },
   { tag: 'Billing', method: 'get', path: `${A}/checkouts`, summary: 'Checkouts (?status)', scope: 'checkouts:read' },
+  { tag: 'Billing', method: 'get', path: `${A}/orders`, summary: 'Orders (?q: reference, email, licence or Stripe ID; ?status)', scope: 'checkouts:read' },
+  { tag: 'Billing', method: 'get', path: `${A}/orders/{id}`, summary: 'One order: how far it got, licences, emails, invoices, alerts and Stripe events', scope: 'checkouts:read' },
   { tag: 'Billing', method: 'get', path: `${A}/subscriptions`, summary: 'Subscriptions', scope: 'subscriptions:read' },
   { tag: 'Billing', method: 'post', path: `${A}/subscriptions/{stripeSubscriptionId}/reconcile`, summary: 'Re-sync one subscription from Stripe', scope: 'subscriptions:manage' },
   { tag: 'Billing', method: 'get', path: `${A}/webhooks/stripe/events`, summary: 'Stripe event inbox (?status=failed|dead)', scope: 'webhooks:read' },

@@ -12,9 +12,10 @@ import { DisabledTransport } from '../../src/integrations/mail.ts';
 import { decodeUtf8 } from '../../src/lib/encoding.ts';
 import { listAlerts, resolveAlert } from '../../src/services/alerts.ts';
 import { backfillEvents, reconcileCheckouts, receiveStripeWebhook, replayStripeEvent } from '../../src/services/billing.ts';
+import { getOrder, listOrders, listUndeliveredOrders } from '../../src/services/orders.ts';
 import { previewImport } from '../../src/services/catalogue-import.ts';
 import * as catalogue from '../../src/services/catalogue.ts';
-import { createCheckout } from '../../src/services/checkout.ts';
+import { createCheckout, getCheckoutStatus } from '../../src/services/checkout.ts';
 import { getInvoice, listInvoices, renderInvoicePdf } from '../../src/services/invoices.ts';
 import { ensureStripeProduct, ensureStripeTaxRate } from '../../src/services/stripe-sync.ts';
 import { freshDatabase } from '../helpers/db.ts';
@@ -265,6 +266,10 @@ describe('paid but not delivered', () => {
     expect((await row(a.id)).status).toBe('needs_review');
     expect(await licences(email)).toEqual([]);
     expect((await listAlerts(sql)).map((x) => x.kind)).toEqual(['order_not_delivered']);
+    // Support sees where it stopped; the buyer sees it in the portal until it is delivered.
+    expect((await getOrder(sql, a.id)).steps.map((x) => `${x.label} ${x.state}`)).toEqual(['Payment done', 'Licence problem']);
+    expect((await listUndeliveredOrders(sql, email, false)).map((x) => x.id)).toEqual([a.id]);
+    expect(await listUndeliveredOrders(sql, 'someone@else.example', false)).toEqual([]);
     await expect(open('business', email)).rejects.toThrow(/do not pay again/);
     s._line_items[0].quantity = 1;
     const [ev] = await sql<{ id: string }[]>`SELECT id FROM stripe_events WHERE object_id = ${s.id}`;
@@ -273,6 +278,7 @@ describe('paid but not delivered', () => {
     await replayStripeEvent(sql, actor, ev!.id);
     await drainJobs({ sql, config, stripe, mail: new DisabledTransport(), log: () => {} }, 10);
     expect(await row(a.id)).toMatchObject({ status: 'completed', failure_reason: null });
+    expect(await listUndeliveredOrders(sql, email, false)).toEqual([]);
     expect(await licences(email)).toHaveLength(1);
     expect(await listAlerts(sql)).toEqual([]);
   });
@@ -356,6 +362,8 @@ describe('refunds and disputes', () => {
     await refund(inv._payment_intent, inv.amount_paid);
     expect((await sql<{ status: string }[]>`SELECT p.status FROM purchases p JOIN customers c ON c.id = p.customer_id WHERE c.billing_email = ${email}`)[0]!.status).toBe('refunded');
     expect((await licences(email))[0]!.status).toBe('revoked');
+    const [order] = await listOrders(sql, { q: email });
+    expect((await getOrder(sql, order!.id)).events.map((e) => e.type)).toContain('charge.refunded');
   });
 
   it("other projects' payments in the same Stripe account are ignored quietly", async () => {
@@ -384,6 +392,9 @@ describe('refunds and disputes', () => {
     const [sum] = await sql<{ total: number; tax: number }[]>`SELECT sum(i.total)::int AS total, sum(i.tax)::int AS tax FROM customer_invoices i JOIN customers c ON c.id = i.customer_id WHERE c.billing_email = ${email} AND i.kind = 'refund'`;
     expect(sum).toEqual({ total: 274890, tax: 24990 });
     expect((await licences(email))[0]!.status).toBe('revoked');
+    const [paid] = await listOrders(sql, { q: email });
+    expect(paid!.status).toBe('refunded');
+    expect((await getOrder(sql, paid!.id)).steps.map((s) => s.detail).slice(0, 2)).toEqual(['Confirmed, then refunded in full.', 'Delivered, now revoked.']);
   });
 
   it('a failed refund or a dispute on an order that was never delivered is raised too', async () => {
@@ -395,9 +406,16 @@ describe('refunds and disputes', () => {
     fake.disputes.set('dp_2', { id: 'dp_2', charge: `ch_for_${pi}`, payment_intent: pi, status: 'needs_response', reason: 'general', evidence_details: null });
     expect((await hook('charge.dispute.created', { id: 'dp_2' })).outcome).toMatch(/undelivered order/);
     await refund(pi, fake.charges.get(`ch_for_${pi}`)!.amount);
+    // Support and the buyer see a refund, not a failed payment.
+    const [order] = await listOrders(sql, { q: a.id, status: 'refunded' });
+    expect(order!.status).toBe('refunded');
+    expect((await getOrder(sql, a.id)).steps).toEqual([{ label: 'Payment', state: 'stopped', detail: expect.stringMatching(/refunded in full\. No licence/) }]);
+    expect((await getCheckoutStatus(sql, a.id)).status).toBe('refunded');
+    expect(await listOrders(sql, { q: a.id, status: 'failed' })).toEqual([]);
     fake.refunds.set('re_2', { id: 're_2', status: 'failed', payment_intent: pi });
     await hook('refund.failed', { id: 're_2' });
     expect((await listAlerts(sql)).map((x) => x.kind).sort()).toEqual(['dispute_opened', 'refund_failed']);
+    expect((await getOrder(sql, a.id)).alerts.map((x) => x.id)).toHaveLength(3); // held, disputed, refund returned
   });
 
   it('a dispute is raised with its deadline and closed with it; a failed refund is raised', async () => {
@@ -410,11 +428,15 @@ describe('refunds and disputes', () => {
     const [alert] = await listAlerts(sql);
     expect(alert).toMatchObject({ kind: 'dispute_opened', summary: expect.stringContaining('product not received') });
     expect(alert!.due_at!.getTime()).toBe(due * 1000);
+    const [order] = await listOrders(sql, { q: email, status: 'disputed' });
+    const seen = async () => { const o = await getOrder(sql, order!.id); return { payment: o.steps[0]!.state, alerts: o.alerts.map((x) => !!x.resolved_at), events: o.events.map((e) => e.type) }; };
+    expect(await seen()).toEqual({ payment: 'problem', alerts: [false], events: ['checkout.session.completed', 'charge.dispute.created'] });
     d.status = 'won';
     await hook('charge.dispute.closed', d);
     expect(await listAlerts(sql)).toEqual([]);
     fake.refunds.set('re_1', { id: 're_1', status: 'failed', payment_intent: session.payment_intent });
     await hook('refund.failed', { id: 're_1' });
     expect((await listAlerts(sql)).map((x) => x.kind)).toEqual(['refund_failed']);
+    expect(await seen()).toEqual({ payment: 'done', alerts: [false, true], events: ['checkout.session.completed', 'charge.dispute.created', 'charge.dispute.closed', 'refund.failed'] });
   });
 });

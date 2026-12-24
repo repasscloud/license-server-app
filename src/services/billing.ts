@@ -20,7 +20,8 @@ import { StripeClient, StripeError, verifyStripeSignature, WebhookSignatureError
 import { AppError, invalid, notFound } from '../lib/errors.ts';
 import { newId } from '../lib/ids.ts';
 import { money } from '../lib/money.ts';
-import { fromUnixSeconds, rfc3339 } from '../lib/time.ts';
+import { longDate } from '../lib/dates.ts';
+import { fromUnixSeconds } from '../lib/time.ts';
 import { requirePermission, type Actor } from './actor.ts';
 import { clearAlerts, raiseAlert } from './alerts.ts';
 import { audit } from './audit.ts';
@@ -328,7 +329,7 @@ async function holdOrder(tx: Tx, config: Config, actor: Actor, chk: { id: string
 }
 
 function termText(i: { policy: EffectivePolicy; expiresAt: Date | null }) {
-  return i.expiresAt ? `valid until ${rfc3339(i.expiresAt)}` : 'perpetual';
+  return i.expiresAt ? `valid until ${longDate(i.expiresAt)}` : 'perpetual';
 }
 
 interface DeliveredItem { policy: EffectivePolicy; licenseId: string; activationKey: string | null; expiresAt: Date | null; installInstructions: string }
@@ -447,7 +448,7 @@ export async function syncSubscription(sql: Sql, config: Config, stripe: StripeC
       const [c] = await tx<{ billing_email: string }[]>`SELECT billing_email FROM customers WHERE id = ${existing.customer_id}`;
       for (const e of ents) {
         await enqueueEmail(tx, config, { businessKey: `sub_cancelled:${sub.id}:${e.license_id}`, templateKey: 'subscription_cancelled', to: c!.billing_email,
-          vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: e.expires_at ? rfc3339(e.expires_at) : 'n/a' } });
+          vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: e.expires_at ? longDate(e.expires_at) : 'n/a' } });
       }
     }
     await audit(tx, actor, { action: 'subscription.synced', resourceType: 'subscription', resourceId: existing.id, detail: { stripeSubscriptionId: sub.id, changes } });
@@ -520,7 +521,7 @@ export async function handleInvoice(sql: Sql, config: Config, stripe: StripeClie
     if (inv.status !== 'paid') {
       for (const e of ents) {
         await enqueueEmail(tx, config, { businessKey: `invoice_failed:${inv.id}:${inv.attempt_count ?? 0}:${e.license_id}`, templateKey: 'subscription_payment_failed', to: c!.billing_email,
-          vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: e.expires_at ? rfc3339(e.expires_at) : 'n/a' } });
+          vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: e.expires_at ? longDate(e.expires_at) : 'n/a' } });
       }
       return `invoice ${inv.status}: no extension`;
     }
@@ -535,7 +536,7 @@ export async function handleInvoice(sql: Sql, config: Config, stripe: StripeClie
       await tx`UPDATE entitlements SET expires_at = ${target} WHERE id = ${e.id}`;
       await audit(tx, actor, { action: 'entitlement.extended', resourceType: 'entitlement', resourceId: e.id, detail: { invoice: inv.id, from: e.expires_at, to: target } });
       await enqueueEmail(tx, config, { businessKey: `renewed:${inv.id}:${e.license_id}`, templateKey: 'subscription_renewed', to: c!.billing_email,
-        vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: rfc3339(target) } });
+        vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: longDate(target) } });
       extended++;
     }
     // Paid invoice for each renewal charge (the first charge is covered by the purchase invoice).
@@ -644,6 +645,15 @@ async function undeliveredOrder(tx: Tx, paymentIntentId: string | null, stripeIn
   return chk;
 }
 
+/** The order behind a refund or dispute, also noted on the Stripe event being processed. */
+async function linkOrder(tx: Tx, actor: Actor, rows: PaidLicence[], held?: { id: string }): Promise<string | null> {
+  const [p] = held || !rows.length ? [] : await tx<{ checkout_id: string | null }[]>`
+    SELECT p.checkout_id FROM entitlements e JOIN purchase_lines pl ON pl.id = e.purchase_line_id JOIN purchases p ON p.id = pl.purchase_id WHERE e.id = ${rows[0]!.id}`;
+  const id = held?.id ?? p?.checkout_id ?? null;
+  if (id && actor.id) await tx`UPDATE stripe_events SET checkout_id = ${id} WHERE id = ${actor.id}`;
+  return id;
+}
+
 async function handleRefund(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, charge: { id?: string }): Promise<string> {
   const current = await stripe.request<StripeCharge>('GET', `/v1/charges/${charge.id}`);
   const full = current.refunded || current.amount_refunded >= current.amount;
@@ -653,6 +663,7 @@ async function handleRefund(sql: Sql, config: Config, stripe: StripeClient, acto
       // An order that was held, or refunded before we processed it: never deliver it afterwards.
       const chk = await undeliveredOrder(tx, current.payment_intent, stripeInvoiceId, current.metadata?.repass_checkout_id);
       if (!chk) return 'ignored: not a payment to this server';
+      await linkOrder(tx, actor, [], chk);
       // Remembered so that a later failure of this refund is recognised as ours.
       await tx`UPDATE checkouts SET stripe_payment_ref = coalesce(stripe_payment_ref, ${current.payment_intent}) WHERE id = ${chk.id}`;
       if (!full) return `partial refund of undelivered order ${chk.id}`;
@@ -660,6 +671,7 @@ async function handleRefund(sql: Sql, config: Config, stripe: StripeClient, acto
       await clearAlerts(tx, actor, chk.id, 'refunded in Stripe');
       return `undelivered order ${chk.id} refunded`;
     }
+    await linkOrder(tx, actor, rows);
     if (purchaseId) await tx`UPDATE purchases SET status = ${full ? 'refunded' : 'partially_refunded'}, amount_refunded = ${current.amount_refunded} WHERE id = ${purchaseId}`;
     const note = await issueRefundRecord(tx, config, { purchaseId, stripeInvoiceId, chargeId: current.id, refundedTotal: current.amount_refunded, now: new Date() });
     // The refund email already says which licence ends, so a second one would only repeat it.
@@ -684,8 +696,10 @@ async function handleRefundFailed(sql: Sql, config: Config, stripe: StripeClient
   const r = await stripe.request<{ id: string; status: string; payment_intent: string | null }>('GET', `/v1/refunds/${refundId}`);
   return sql.begin(async (tx) => {
     const { rows, stripeInvoiceId } = await findPayment(tx, stripe, r.payment_intent);
-    if (!rows.length && !(await undeliveredOrder(tx, r.payment_intent, stripeInvoiceId))) return 'ignored: not a payment to this server';
-    await raiseAlert(tx, config, actor, { kind: 'refund_failed', subjectType: 'refund', subjectId: r.id, livemode: stripe.livemode,
+    const held = rows.length ? undefined : await undeliveredOrder(tx, r.payment_intent, stripeInvoiceId);
+    if (!rows.length && !held) return 'ignored: not a payment to this server';
+    const checkoutId = await linkOrder(tx, actor, rows, held);
+    await raiseAlert(tx, config, actor, { kind: 'refund_failed', subjectType: 'refund', subjectId: r.id, checkoutId, livemode: stripe.livemode,
       summary: 'A refund did not reach the customer', action: `Stripe could not complete refund ${r.id} for payment ${r.payment_intent}. Arrange another way to pay the customer back, then resolve this alert.` });
     return 'refund failed: operator alerted';
   });
@@ -697,13 +711,16 @@ async function handleDispute(sql: Sql, config: Config, stripe: StripeClient, act
     const { purchaseId, stripeInvoiceId, rows } = await findPayment(tx, stripe, current.payment_intent);
     const held = rows.length ? undefined : await undeliveredOrder(tx, current.payment_intent, stripeInvoiceId);
     if (!rows.length && !held) return 'ignored: not a payment to this server';
+    const checkoutId = await linkOrder(tx, actor, rows, held);
     if (type === 'charge.dispute.closed') {
       // Never auto-unrevoke: a won dispute is flagged so support can reverse deliberately.
       for (const r of rows) await tx`UPDATE entitlements SET review_required = true, review_reason = ${`dispute ${current.id} closed: ${current.status}`} WHERE id = ${r.id}`;
+      // The money came back to us, so the payment stands again.
+      if (purchaseId && ['won', 'warning_closed'].includes(current.status)) await tx`UPDATE purchases SET status = CASE WHEN amount_refunded > 0 THEN 'partially_refunded' ELSE 'completed' END WHERE id = ${purchaseId} AND status = 'disputed'`;
       await clearAlerts(tx, actor, current.id, `closed: ${current.status}`);
       return `dispute closed (${current.status}); flagged for review`;
     }
-    await raiseAlert(tx, config, actor, { kind: 'dispute_opened', subjectType: 'dispute', subjectId: current.id, livemode: stripe.livemode,
+    await raiseAlert(tx, config, actor, { kind: 'dispute_opened', subjectType: 'dispute', subjectId: current.id, checkoutId, livemode: stripe.livemode,
       summary: `A customer disputed a payment (${current.reason.replace(/_/g, ' ')})`, dueAt: fromUnixSeconds(current.evidence_details?.due_by ?? null),
       action: `Answer dispute ${current.id} in the Stripe dashboard, or accept it. ${held ? `Order ${held.id} was not delivered.` : `Licences affected: ${rows.map((r) => r.license_id).join(', ')}.`}` });
     if (purchaseId) await tx`UPDATE purchases SET status = 'disputed' WHERE id = ${purchaseId}`;

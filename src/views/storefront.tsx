@@ -132,13 +132,14 @@ const STATES: Record<string, { title: string; text: string; tone: 'ok' | 'wait' 
   awaiting_payment: { tone: 'wait', title: 'Your payment is still processing', text: 'Some payment methods take a few days. We will email your licence when the money arrives. Please do not pay again.' },
   needs_review: { tone: 'wait', title: 'We are checking your order', text: 'We received your payment, but could not deliver the licence automatically. We have been alerted and will email you. Please do not pay again.' },
   failed: { tone: 'bad', title: 'The payment did not go through', text: 'No licence was issued. You can try again, or ask us for help.' },
+  refunded: { tone: 'wait', title: 'This order was refunded', text: 'We returned your payment in full. Your bank can take a few days to show it.' },
   expired: { tone: 'bad', title: 'This checkout has expired', text: 'Nothing was charged. Start again when you are ready.' },
 };
 export const OrderStatus = ({ order, again }: { order: OrderView; again: string }) => {
   const s = STATES[order.status] ?? STATES.creating!, title = order.free && order.status === 'open' ? 'Confirming your order' : s.title;
   return <section class={`outcome ${s.tone}`} data-order={s.waiting ? `/checkout/${order.id}/status.json` : undefined} data-status={order.status}><h1>{title}</h1>
     <p>{s.text}</p><dl class="order-facts"><div><dt>Order</dt><dd>{order.offerName}</dd></div><div><dt>Reference</dt><dd><code>{order.id}</code></dd></div></dl>
-    <div class="actions">{order.status === 'completed' ? <a class="button" href="/portal">View my licences</a> : s.tone === 'bad' ? <a class="button" href={again}>Try again</a> : <a class={`button${s.waiting ? '' : ' secondary'}`} href={`/checkout/${order.id}/return`}>Check again</a>}<a class="button secondary" href={SUPPORT_URL}>Contact support</a></div>
+    <div class="actions">{order.status === 'completed' ? <a class="button" href="/portal">View my licences</a> : s.tone === 'bad' ? <a class="button" href={again}>Try again</a> : order.status === 'refunded' ? <a class="button secondary" href="/store">Browse software</a> : <a class={`button${s.waiting ? '' : ' secondary'}`} href={`/checkout/${order.id}/return`}>Check again</a>}<a class="button secondary" href={SUPPORT_URL}>Contact support</a></div>
     <p class="hint">Quote the reference if you contact us.</p></section>;
 };
 export const OrderCancelled = ({ order, again }: { order: OrderView; again: string }) => <section class="outcome"><h1>You left checkout</h1>

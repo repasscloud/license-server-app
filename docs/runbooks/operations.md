@@ -6,6 +6,20 @@
 - `rp GET /system/health | jq .` (see [terminal-admin-api.md](terminal-admin-api.md)).
 - Cloudflare dashboard → Worker → **Logs** / Metrics: look for `outcome = exceededCpu`, `exception`, and the `cpuTime` distribution.
 
+## Finding an order
+
+Ask the buyer for the reference on their order page (`chk_…`). In **Admin > Orders**, search for it, or for their email, a licence ID or a Stripe ID. **Where it got to** lists payment, licence and email in order; start at the first one that isn't done.
+
+| It says | Do |
+| --- | --- |
+| Payment waiting | If the buyer has a receipt, run **Reconcile open checkouts** on the Payments page |
+| Payment waiting for the bank | Wait. Ask the buyer not to order again |
+| Licence problem | The order was paid but held. Fix the cause and replay the Stripe event, or refund it in Stripe |
+| Email problem | Retry it on the Email page. The buyer can already sign in and download |
+| Payment problem, disputed | Answer or accept the dispute in Stripe before the deadline in the alert on the same page |
+
+The page never shows licence contents, activation keys or sign-in links. The API equivalent is `GET /api/admin/v1/orders/{id}` (scope `checkouts:read`). Each admin page needs the same read permission as its API; a role without it gets a "no access" page.
+
 ## Stripe webhooks and reconciliation
 
 | Symptom | Action |

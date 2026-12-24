@@ -72,7 +72,7 @@ beforeAll(async () => {
   env = httpEnv(url, { ...base, STRIPE_API_BASE: stripe.url, MAILERSEND_API_BASE: mail.url, MAIL_TRANSPORT: 'mailersend', MAILERSEND_API_TOKEN: 'mlsn.test', MAILERSEND_WEBHOOK_SECRET: 'mswhsec_test' });
   config = loadConfig(env);
   admin = new Client(env);
-  ({ token } = await bootstrapAdminToken(sql, config, ['products:read', 'products:write', 'prices:read', 'prices:write', 'stripe:sync', 'customers:read', 'customers:write', 'entitlements:read', 'entitlements:issue', 'entitlements:revoke', 'licenses:read', 'licenses:issue']));
+  ({ token } = await bootstrapAdminToken(sql, config, ['checkouts:read', 'products:read', 'products:write', 'prices:read', 'prices:write', 'stripe:sync', 'customers:read', 'customers:write', 'entitlements:read', 'entitlements:issue', 'entitlements:revoke', 'licenses:read', 'licenses:issue']));
 });
 afterAll(async () => { await stripe?.stop(); await mail?.stop(); await drop?.(); });
 
@@ -166,13 +166,26 @@ describe('buying', () => {
     const csrf2 = await portal.csrfFrom(link.pathname + link.search);
     await portal.request('/portal/auth/verify', { method: 'POST', form: { _csrf: csrf2, token: link.searchParams.get('token')! } });
     const page = await (await portal.request('/portal')).text();
-    expect(page).toContain('up to 25 people signed in at once');
+    expect(page).toContain('Up to 25 people signed in at once');
     expect(page).toContain('Save the downloaded file as licence.json');
     expect(page).not.toMatch(/rotate activation key|Current key ends/i);
     const file = await portal.request(`/portal/licenses/${b.licenseId}/file`);
     expect(file.headers.get('content-disposition')).toBe('attachment; filename="licence.json"');
     expect(((await file.json()) as any).format).toBe('repass-seats-v1');
     expect((await new Client(env).request(`/portal/licenses/${b.licenseId}/file`)).status).toBe(303);
+  });
+
+  it('support can follow an order by reference, email, licence or Stripe ID, without seeing the licence itself', async () => {
+    const [o] = await sql<{ id: string; stripe_checkout_session_id: string }[]>`SELECT id, stripe_checkout_session_id FROM checkouts WHERE email = 'it@school.example' ORDER BY created_at LIMIT 1`;
+    const r = await ok('GET', `/orders/${o!.id}`);
+    expect(r.steps.map((x: any) => `${x.label} ${x.state}`)).toEqual(['Payment done', 'Licence done', 'Email done']);
+    expect(r.licences).toHaveLength(1);
+    expect(r.invoices).toHaveLength(1);
+    expect(r.events.length).toBeGreaterThan(0);
+    for (const q of [o!.id, 'IT@school.example', r.licences[0].license_id, o!.stripe_checkout_session_id]) expect((await ok('GET', `/orders?q=${encodeURIComponent(q)}`)).data.map((x: any) => x.id), q).toContain(o!.id);
+    expect((await ok('GET', `/licenses?q=${o!.id}`)).data.map((x: any) => x.license_id)).toEqual([r.licences[0].license_id]);
+    expect(JSON.stringify(r)).not.toMatch(/signature|payload|ciphertext|token=/i);
+    expect((await api('GET', '/orders/chk_missing')).status).toBe(404);
   });
 
   it('5 users x 2 is one 10-user licence, in the name typed for this purchase', async () => {

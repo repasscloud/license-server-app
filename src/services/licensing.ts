@@ -11,6 +11,7 @@ import { EffectivePolicySchema, validatePolicy, type EffectivePolicy } from '../
 import { getProtocol, type LicenseProtocol } from '../domain/protocols.ts';
 import { ClaimsError } from '../domain/v1-claims.ts';
 import { decodeUtf8, encodeUtf8 } from '../lib/encoding.ts';
+import { longDate } from '../lib/dates.ts';
 import { AppError, conflict, invalid, notFound } from '../lib/errors.ts';
 import { newId, randomBytes } from '../lib/ids.ts';
 import { addInterval } from '../lib/time.ts';
@@ -437,7 +438,7 @@ export async function amendEntitlement(sql: Sql, config: Config, actor: Actor, l
              review_reason = CASE WHEN ${!!input.clearReview} THEN NULL ELSE review_reason END
              WHERE id = ${ctx.entitlementId}`;
     await audit(tx, actor, { action: 'entitlement.amended', resourceType: 'entitlement', resourceId: ctx.entitlementId, detail: { licenseId, seats: input.seats, concurrentUsers: input.concurrentUsers, transferAllowance: input.transferAllowance, expiresAt: input.expiresAt, clearReview: !!input.clearReview, reason: input.reason } });
-    const changes = [input.concurrentUsers !== undefined ? `up to ${input.concurrentUsers} users at once` : null, input.expiresAt ? `valid until ${input.expiresAt.toISOString().slice(0, 10)}` : null].filter(Boolean);
+    const changes = [input.concurrentUsers !== undefined ? `up to ${input.concurrentUsers} users at once` : null, input.expiresAt ? `valid until ${longDate(input.expiresAt)}` : null].filter(Boolean);
     if (changes.length && !protocolOf(policy).activation) await notifyLicenceUpdated(tx, config, ctx, changes.join(', '));
     return { licenseId, seats: policy.seats, concurrentUsers: policy.concurrentUsers ?? null, transferAllowance: policy.transferAllowance };
   });

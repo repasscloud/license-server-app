@@ -17,6 +17,7 @@ import * as billing from '../services/billing.ts';
 import * as catalogue from '../services/catalogue.ts';
 import * as catalogueImport from '../services/catalogue-import.ts';
 import { listCheckouts } from '../services/checkout.ts';
+import { getOrder, listOrders } from '../services/orders.ts';
 import * as customers from '../services/customers.ts';
 import * as email from '../services/email.ts';
 import { getLicenseDetail, grantEntitlements, previewOfferLicences, replaceLicense, searchLicenses } from '../services/entitlements.ts';
@@ -217,6 +218,8 @@ adminApi.post('/activations/:id/release', mutation(200, (c) => licensing.release
 
 // --- billing ---------------------------------------------------------------------------------
 adminApi.get('/checkouts', async (c) => (need(c, 'checkouts:read'), c.json(list(await listCheckouts(c.get('deps').sql, { status: q(c, 'status'), limit: page(c).limit }), c))));
+adminApi.get('/orders', async (c) => (need(c, 'checkouts:read'), c.json(list(await listOrders(c.get('deps').sql, { q: q(c, 'q'), status: q(c, 'status'), ...page(c) }), c))));
+adminApi.get('/orders/:id', async (c) => (need(c, 'checkouts:read'), c.json(await getOrder(c.get('deps').sql, c.req.param('id')))));
 adminApi.get('/subscriptions', async (c) => {
   need(c, 'subscriptions:read');
   return c.json({ data: await c.get('deps').sql`SELECT s.*, c.display_name FROM subscriptions s JOIN customers c ON c.id = s.customer_id ORDER BY s.updated_at DESC LIMIT ${page(c).limit}` });
