@@ -56,7 +56,7 @@ Reproduce with `npm run secrets:scan && npm run lint && npm run typecheck && npm
 | Administrator login and portal with permissions | **Done** (email link + TOTP enrolment, step-up, all sections render, UI mutations audited) |
 | Scoped admin REST API with PATs and service accounts, no browser | **Done** (scopes ∩ role, revoke/expire/CIDR/rotate/idempotency tests; documented curl+jq+Keychain flow executed) |
 | Licensing, activation, seat/transfer, renewal, revocation, bundle and Stripe cases | **Done** (§15.2 acceptance list fully covered) |
-| Migrations, tests, OpenAPI, CI, Cloudflare config, ops docs, onboarding, security runbooks | **Done.** CI has never run on GitHub (it is defined, not executed). |
+| Migrations, tests, OpenAPI, CI, Cloudflare config, ops docs, onboarding, security runbooks | **Done.** CI runs on GitHub for pushes to `main`/`dev` and for pull requests, as four parallel jobs. |
 | No mock routes, inert buttons, hardcoded production secrets, retired formats or hidden paid dependencies | **Done.** Test doubles live only under `tests/`; dev mail capture is labelled and refused in staging/production. |
 
 ## Known limitations and deliberate non-features
@@ -72,7 +72,6 @@ Reproduce with `npm run secrets:scan && npm run lint && npm run typecheck && npm
 - **Renewing an expired subscription returns `subscription_expired`** rather than re-signing an invalid file (ADR-0001 §4).
 - **Admin notifications** (email to operators about dead jobs and similar) are not implemented. Operational state is visible in the admin overview and `/system/health`.
 - **Legal and tax:** no GST, privacy or consumer-law compliance is claimed. Stripe Tax configuration and legal review are owner actions.
-- The CI action `actions/setup-node@v5` is referenced by tag; pin it to a SHA (marked TODO).
 
 ## Owner actions required (in order)
 
@@ -87,6 +86,6 @@ Reproduce with `npm run secrets:scan && npm run lint && npm run typecheck && npm
 7. Stripe: test-mode webhook endpoint (events listed in the deployment runbook, API version `2026-09-30.endive`), Customer Portal, Stripe Tax if used. Run a **real test-mode purchase end to end** to close the "not verified" rows above.
 8. MailerSend: verify the domain, create a scoped token, and optionally the delivery webhook. Send a real test email (portal login) to close the email row.
 9. Watch Workers Logs `cpuTime` / `exceededCpu` for a week and decide on Workers Paid only if needed.
-10. Pin the CI `setup-node` action to a SHA, enable branch protection, and add reviewers to the `production` environment.
+10. Enable branch protection, and add reviewers to the `production` environment.
 
 The repository's untracked legacy `.env` / `.env.prod` files contain real legacy credentials. They are git-ignored and `wrangler dev` is configured not to load them. Rotate any credentials in them that are still live, and delete the files when convenient (owner decision).

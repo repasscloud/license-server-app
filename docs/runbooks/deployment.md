@@ -122,7 +122,7 @@ In **Signing keys**: generate `repass-ed25519-<year>` and `repass-mldsa65-<year>
 
 - **Secrets** for the manual **Deploy** workflow: `CLOUDFLARE_API_TOKEN` (scoped: Workers Scripts:Edit and Workers Routes:Edit for the zone, and Hyperdrive:Read if you prefer), `CLOUDFLARE_ACCOUNT_ID`, and `DATABASE_URL_MIGRATOR` (owner URL, used only when *run_migrations* is ticked).
 - **Environments** `staging` and `production`. Require reviewers on `production`.
-- CI (`.github/workflows/ci.yml`) never deploys. Pin the `actions/setup-node` reference to a commit SHA (marked TODO).
+- CI (`.github/workflows/ci.yml`) never deploys.
 
 ## 8. Release and rollback
 
