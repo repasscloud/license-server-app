@@ -4348,7 +4348,7 @@
         "tags": [
           "Billing"
         ],
-        "summary": "Reconcile checkouts/subscriptions or backfill events from the Stripe Events API",
+        "summary": "Reconcile checkouts/subscriptions or backfill events from the Stripe Events API (send the returned `next` as `after` to continue)",
         "description": "Requires scope `webhooks:reconcile`.",
         "security": [
           {

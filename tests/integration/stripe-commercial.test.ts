@@ -11,7 +11,8 @@ import { drainJobs } from '../../src/jobs/runner.ts';
 import { DisabledTransport } from '../../src/integrations/mail.ts';
 import { decodeUtf8 } from '../../src/lib/encoding.ts';
 import { listAlerts, resolveAlert } from '../../src/services/alerts.ts';
-import { reconcileCheckouts, receiveStripeWebhook, replayStripeEvent } from '../../src/services/billing.ts';
+import { backfillEvents, reconcileCheckouts, receiveStripeWebhook, replayStripeEvent } from '../../src/services/billing.ts';
+import { previewImport } from '../../src/services/catalogue-import.ts';
 import * as catalogue from '../../src/services/catalogue.ts';
 import { createCheckout } from '../../src/services/checkout.ts';
 import { getInvoice, listInvoices, renderInvoicePdf } from '../../src/services/invoices.ts';
@@ -125,6 +126,13 @@ describe('test and live', () => {
     expect((await sql`SELECT livemode FROM stripe_product_mappings WHERE offer_id = ${offers.business!} ORDER BY 1`).map((r) => r.livemode)).toEqual([false, true]);
     expect(await ensureStripeTaxRate(sql, stripe, 'GST', 1000)).not.toBe(await ensureStripeTaxRate(sql, live, 'GST', 1000));
     expect(await ensureStripeProduct(sql, stripe, offers.business!)).toBeTruthy();
+    // Importing the live product for an offer that was rehearsed in test mode is not a conflict.
+    const csv = (id: string) => `product_id,name,_meta:sku,_ls:import,_ls:product,_ls:major,_ls:edition,_ls:billing,_ls:price:aud\n${id},business,business,yes,custodia,1,business,one_time,249900\n`;
+    const errors = async (s: StripeClient, id: string) => (await previewImport(sql, s, actor, { csv: csv(id), fileName: 'x.csv' })).plan.rows[0]!.errors.join('; ');
+    const product = async (livemode: boolean) => (await sql<{ p: string }[]>`SELECT stripe_product_id AS p FROM stripe_product_mappings WHERE offer_id = ${offers.business!} AND livemode = ${livemode}`)[0]!.p;
+    expect(await errors(live, await product(true))).not.toMatch(/is linked to Stripe product/);
+    expect(await errors(stripe, await product(false))).not.toMatch(/is linked to Stripe product/);
+    expect(await errors(live, fakeLive.createProductDirect('Other'))).toMatch(/is linked to Stripe product/);
     // Work left over from the other mode is not looked up with this mode's key.
     await sql`UPDATE checkouts SET created_at = now() - interval '1 hour' WHERE id = ${real.id}`;
     const seen = fake.requests.length;
@@ -288,6 +296,16 @@ describe('paid but not delivered', () => {
     await run();
     expect(await licences(email)).toHaveLength(1);
     expect(await listAlerts(sql)).toEqual([]);
+  });
+
+  it('a backfill carries on where the last one stopped, so old events are reached', async () => {
+    fake.events = Array.from({ length: 620 }, (_, i) => ({ id: `evt_old_${String(620 - i).padStart(4, '0')}`, type: 'charge.refunded', created: 1, livemode: false, api_version: null, data: { object: { id: 'ch_other_project' } } }));
+    const first = await backfillEvents(sql, stripe, actor, 0);
+    expect(first).toEqual({ fetched: 500, stored: 500, next: 'evt_old_0121' });
+    expect(await backfillEvents(sql, stripe, actor, 0, first.next)).toEqual({ fetched: 120, stored: 120, next: null });
+    await expect(backfillEvents(sql, stripe, actor, 0, 'x&limit=1')).rejects.toThrow(/event id/);
+    fake.events = [];
+    await sql`DELETE FROM outbox_jobs WHERE payload->>'eventId' LIKE 'evt_old_%'`;
   });
 
   it('notices that Stripe is not calling the webhook', async () => {

@@ -64,6 +64,8 @@ export class FakeStripe {
   charges = new Map<string, Record<string, any>>();
   disputes = new Map<string, Record<string, any>>();
   refunds = new Map<string, Record<string, any>>();
+  /** What the Events API lists, newest first. */
+  events: Array<Record<string, any>> = [];
   idem = new Map<string, unknown>();
   failures: Array<{ match: RegExp; status: number; times: number }> = [];
   /** Products Stripe Search has not indexed yet (search is eventually consistent). */
@@ -232,7 +234,10 @@ export class FakeStripe {
       return { object: 'list', data: inv ? [{ invoice: inv.id }] : [] };
     }
     if (method === 'POST' && path === '/v1/billing_portal/sessions') return { id: sid('bps'), url: `https://billing.stripe.com/p/session/${p.customer}` };
-    if (method === 'GET' && path === '/v1/events') return { object: 'list', data: [] };
+    if (method === 'GET' && path === '/v1/events') {
+      const from = p.starting_after ? this.events.findIndex((e) => e.id === p.starting_after) + 1 : 0, limit = Number(p.limit ?? 10);
+      return { object: 'list', data: this.events.slice(from, from + limit), has_more: this.events.length > from + limit };
+    }
     return null;
   }
 

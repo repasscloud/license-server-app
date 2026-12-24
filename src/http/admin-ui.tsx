@@ -1095,7 +1095,7 @@ adminUi.get('/billing', async (c) => {
         <h1>Billing and integrations</h1>
         {rec ? <div class="card"><form class="inline" method="post" action="/admin/billing/reconcile"><Csrf token={c.get('csrf')} /><input type="hidden" name="kind" value="checkouts" /><button type="submit">Reconcile open checkouts</button></form>
           <form class="inline" method="post" action="/admin/billing/reconcile"><Csrf token={c.get('csrf')} /><input type="hidden" name="kind" value="subscriptions" /><button type="submit">Reconcile subscriptions</button></form>
-          <form class="inline" method="post" action="/admin/billing/reconcile"><Csrf token={c.get('csrf')} /><input type="hidden" name="kind" value="backfill" /><button class="secondary" type="submit">Backfill Stripe events (3 days)</button></form></div> : null}
+          <form class="inline" method="post" action="/admin/billing/reconcile"><Csrf token={c.get('csrf')} /><input type="hidden" name="kind" value="backfill" /><input type="hidden" name="after" value={c.req.query('after') ?? ''} /><button class="secondary" type="submit">{c.req.query('after') ? 'Continue Stripe backfill' : 'Backfill Stripe events (3 days)'}</button></form></div> : null}
         <h2>Stripe products (one per offer; prices are sent inline from the database)</h2>
         <div class="table-wrap"><table><thead><tr><th>SKU</th><th>Offer</th><th>Stripe product</th><th>Sync</th><th>Error</th></tr></thead><tbody>
           {mappings.map((m) => <tr><td>{m.sku}</td><td>{m.offer_name} <Badge v={m.offer_status} /></td><td><code>{m.stripe_product_id ?? '—'}</code></td><td><Badge v={m.sync_state} /></td><td class="muted">{m.last_error ?? ''}</td></tr>)}
@@ -1126,7 +1126,11 @@ adminUi.post('/billing/reconcile', action(async (c, f) => {
   let msg: string;
   if (f.kind === 'checkouts') msg = (await billing.reconcileCheckouts(sql, config, stripe, 10)).join(' | ') || 'Nothing to reconcile';
   else if (f.kind === 'subscriptions') msg = (await billing.reconcileSubscriptions(sql, config, stripe, 10)).join(' | ') || 'No live subscriptions';
-  else msg = JSON.stringify(await billing.backfillEvents(sql, stripe, a, Math.floor(Date.now() / 1000) - 3 * 86400));
+  else {
+    const r = await billing.backfillEvents(sql, stripe, a, Math.floor(Date.now() / 1000) - 3 * 86400, f.after);
+    msg = `Read ${r.fetched} Stripe events; ${r.stored} were new.${r.next ? ' There are more: press Continue Stripe backfill.' : ''}`;
+    if (r.next) return back(c, `/admin/billing?after=${r.next}`, msg);
+  }
   return back(c, '/admin/billing', msg.slice(0, 280));
 }));
 adminUi.post('/billing/events/:id/replay', action(async (c) => (await billing.replayStripeEvent(c.get('deps').sql, c.get('actor'), c.req.param('id')!), back(c, '/admin/billing', 'Event queued for replay'))));

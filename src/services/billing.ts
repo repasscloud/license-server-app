@@ -17,7 +17,7 @@ import type { Config } from '../config.ts';
 import type { Db, Sql, Tx } from '../db/client.ts';
 import { EffectivePolicySchema, type EffectivePolicy } from '../domain/policy.ts';
 import { StripeClient, StripeError, verifyStripeSignature, WebhookSignatureError, type VerifiedStripeEvent } from '../integrations/stripe.ts';
-import { AppError, notFound } from '../lib/errors.ts';
+import { AppError, invalid, notFound } from '../lib/errors.ts';
 import { newId } from '../lib/ids.ts';
 import { money } from '../lib/money.ts';
 import { fromUnixSeconds, rfc3339 } from '../lib/time.ts';
@@ -753,12 +753,16 @@ export async function reconcileSubscriptions(sql: Sql, config: Config, stripe: S
   return out;
 }
 
-/** Pull recent events from the Stripe Events API (authenticated by our key) to backfill gaps. */
-export async function backfillEvents(sql: Sql, stripe: StripeClient, actor: Actor, sinceSeconds: number): Promise<{ fetched: number; stored: number; more: boolean }> {
+/**
+ * Pull recent events from the Stripe Events API (authenticated by our key) to backfill gaps.
+ * One call reads up to 500; pass the returned `next` as `after` to carry on from there.
+ */
+export async function backfillEvents(sql: Sql, stripe: StripeClient, actor: Actor, sinceSeconds: number, startAfter?: string | null): Promise<{ fetched: number; stored: number; next: string | null }> {
   requirePermission(actor, 'webhooks:reconcile');
   let fetched = 0;
   let stored = 0;
-  let after: string | undefined;
+  let after = startAfter || undefined;
+  if (after && !/^evt_\w+$/.test(after)) throw invalid('after must be a Stripe event id (evt_…)');
   let more = true;
   // Newest first, 100 a page. Other projects share the account, so one page may hold none of ours.
   for (let page = 0; more && page < 5; page++) {
@@ -768,8 +772,8 @@ export async function backfillEvents(sql: Sql, stripe: StripeClient, actor: Acto
     after = list.data?.at(-1)?.id;
     more = Boolean(list.has_more && after);
   }
-  await audit(sql, actor, { action: 'stripe.events_backfilled', detail: { since: sinceSeconds, fetched, stored, more } });
-  return { fetched, stored, more };
+  await audit(sql, actor, { action: 'stripe.events_backfilled', detail: { since: sinceSeconds, after: startAfter ?? null, fetched, stored, next: more ? after! : null } });
+  return { fetched, stored, next: more ? after! : null };
 }
 
 export async function replayStripeEvent(sql: Sql, actor: Actor, eventId: string) {

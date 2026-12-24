@@ -65,7 +65,7 @@ const ADMIN_OPS: Op[] = [
   { tag: 'Billing', method: 'post', path: `${A}/webhooks/stripe/events/{id}/replay`, summary: 'Replay a stored Stripe event', scope: 'webhooks:reconcile' },
   { tag: 'Billing', method: 'get', path: `${A}/alerts`, summary: 'Problems an operator must act on (?all=true includes resolved ones)', scope: 'webhooks:read' },
   { tag: 'Billing', method: 'post', path: `${A}/alerts/{id}/resolve`, summary: 'Mark an alert as dealt with', scope: 'webhooks:reconcile', example: { resolution: 'Refunded in Stripe' } },
-  { tag: 'Billing', method: 'post', path: `${A}/webhooks/reconcile`, summary: 'Reconcile checkouts/subscriptions or backfill events from the Stripe Events API', scope: 'webhooks:reconcile', example: { kind: 'backfill', sinceSeconds: 1760140800 } },
+  { tag: 'Billing', method: 'post', path: `${A}/webhooks/reconcile`, summary: 'Reconcile checkouts/subscriptions or backfill events from the Stripe Events API (send the returned `next` as `after` to continue)', scope: 'webhooks:reconcile', example: { kind: 'backfill', sinceSeconds: 1760140800 } },
   { tag: 'Billing', method: 'get', path: `${A}/jobs`, summary: 'Background jobs (?status=dead)', scope: 'webhooks:read' },
   { tag: 'Billing', method: 'post', path: `${A}/jobs/{id}/retry`, summary: 'Retry a dead job', scope: 'webhooks:reconcile' },
   { tag: 'Signing keys', method: 'get', path: `${A}/signing-keys`, summary: 'Key metadata and PUBLIC keys (private keys are never returned)', scope: 'signing_keys:read_public' },

@@ -230,11 +230,11 @@ adminApi.get('/webhooks/stripe/events', async (c) => (need(c, 'webhooks:read'), 
 adminApi.post('/webhooks/stripe/events/:id/replay', mutation(202, (c) => billing.replayStripeEvent(c.get('deps').sql, actor(c), c.req.param('id')!)));
 adminApi.post('/webhooks/reconcile', mutation(200, async (c, b) => {
   need(c, 'webhooks:reconcile');
-  const input = z.object({ kind: z.enum(['checkouts', 'subscriptions', 'backfill']), sinceSeconds: z.number().int().optional() }).strict().parse(b);
+  const input = z.object({ kind: z.enum(['checkouts', 'subscriptions', 'backfill']), sinceSeconds: z.number().int().optional(), after: z.string().optional() }).strict().parse(b);
   const { sql, config, stripe } = c.get('deps');
   if (input.kind === 'checkouts') return { results: await billing.reconcileCheckouts(sql, config, stripe, 10) };
   if (input.kind === 'subscriptions') return { results: await billing.reconcileSubscriptions(sql, config, stripe, 10) };
-  return billing.backfillEvents(sql, stripe, actor(c), input.sinceSeconds ?? Math.floor(Date.now() / 1000) - 3 * 86400);
+  return billing.backfillEvents(sql, stripe, actor(c), input.sinceSeconds ?? Math.floor(Date.now() / 1000) - 3 * 86400, input.after);
 }));
 adminApi.get('/alerts', async (c) => (need(c, 'webhooks:read'), c.json({ data: await alerts.listAlerts(c.get('deps').sql, { includeResolved: q(c, 'all') === 'true', limit: page(c).limit }) })));
 adminApi.post('/alerts/:id/resolve', mutation(200, (c, b) => alerts.resolveAlert(c.get('deps').sql, actor(c), c.req.param('id')!, b.resolution)));

@@ -32,7 +32,7 @@ The Stripe webhook signing secret rotates in the Stripe dashboard (roll secret),
 | `dispute_opened` | Answer or accept it in Stripe before the due date. |
 | `refund_failed` | The bank returned a refund. Pay the customer back another way. |
 
-A backfill answers `"more": true` when there are further events: run it again with the same start time.
+One backfill reads up to 500 events, newest first. If the answer has a `next` value, run it again with the same `sinceSeconds` and `"after": "<next>"` until `next` is null. The admin page offers **Continue Stripe backfill**.
 
 ## Email (MailerSend)
 
