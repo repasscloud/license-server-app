@@ -10,12 +10,13 @@ import type { Db } from '../db/client.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import type { Actor } from '../services/actor.ts';
 import { createBillingPortalSession } from '../services/billing.ts';
-import { storefront } from './storefront.tsx';
+import { selectionUrl, storefront } from './storefront.tsx';
 import { createCheckout, getCheckoutStatus } from '../services/checkout.ts';
 import { addMember, listCustomerEntitlements, removeMember } from '../services/customers.ts';
 import { consumeLoginLink, logout, requestLogin } from '../services/human-auth.ts';
 import { getInvoice, invoiceNumber, listInvoices, renderInvoicePdf } from '../services/invoices.ts';
 import * as licensing from '../services/licensing.ts';
+import { OrderCancelled, OrderStatus, Problem } from '../views/storefront.tsx';
 import { BillingAction } from '../views/billing.tsx';
 import { Badge, Csrf, fmt, Layout, money } from '../views/layout.tsx';
 import { type AppEnv, type Ctx, kickEmailDispatch, logError, pdfResponse, toAppError } from './context.ts';
@@ -281,7 +282,7 @@ storeUi.post('/checkout', async (c) => {
   } catch (e) {
     const ae = toAppError(e);
     if (ae.status >= 500) logError(c, e);
-    return pub(c, 'Checkout unavailable', <p><a href="/store">Back to store</a></p>, { kind: 'err', text: ae.message }, ae.status);
+    return pub(c, 'Checkout not started', <Problem title="We could not start your order" text={ae.message} again={await selectionUrl(c, { sku: f.sku, currency: f.currency, quantity: Number(f.quantity) }).catch(() => '/store')} />, null, ae.status);
   }
 });
 
@@ -290,25 +291,22 @@ storeUi.post('/checkout', async (c) => {
 storeUi.get('/checkout/:id/return', async (c) => {
   try {
     const s = await getCheckoutStatus(c.get('deps').sql, c.req.param('id'));
-    const msg: Record<string, string> = {
-      completed: 'Payment confirmed. Your licence details have been emailed and are available in the customer portal.',
-      open: 'We are waiting for confirmation from Stripe. This usually takes a few seconds — refresh this page.',
-      awaiting_payment: 'Your payment is processing (some payment methods take longer). We will email you when it completes.',
-      failed: 'The payment could not be completed. You have not been charged for a licence; please try again or contact support.',
-      needs_review: 'We received your payment, but could not deliver the licence automatically. We have been alerted and will email you. Please do not pay again.',
-      expired: 'This checkout expired. Please start again from the store.',
-      creating: 'Checkout is being prepared. Refresh in a moment.',
-    };
-    return pub(c, 'Order status', (
-      <div class="card"><h1>Order status: <Badge v={s.status} /></h1><p>{s.offerName}</p><p>{msg[s.status] ?? s.status}</p>
-        {s.status === 'completed' ? <p><a class="button" href="/portal">Go to the customer portal</a></p> : <p><a class="button secondary" href={`/checkout/${s.id}/return`}>Refresh</a></p>}</div>
-    ));
+    return pub(c, 'Your order', <OrderStatus order={s} again={await selectionUrl(c, s)} />);
   } catch {
-    return pub(c, 'Not found', <p>Unknown checkout.</p>, null, 404);
+    return pub(c, 'Order not found', <Problem title="We cannot find that order" text="Check the link, or sign in to see licences you have bought." again="/store" />, null, 404);
   }
 });
 
-storeUi.get('/checkout/:id/cancelled', (c) => pub(c, 'Checkout cancelled', <div class="card"><h1>Checkout cancelled</h1><p>No payment was taken. <a href="/store">Return to the store</a>.</p></div>));
+storeUi.get('/checkout/:id/cancelled', async (c) => {
+  try {
+    const s = await getCheckoutStatus(c.get('deps').sql, c.req.param('id'));
+    // Paid in another tab, or already closed: say what is true instead of "nothing was charged".
+    if (s.status !== 'open') return c.redirect(`/checkout/${s.id}/return`, 303);
+    return pub(c, 'Checkout cancelled', <OrderCancelled order={s} again={await selectionUrl(c, s)} />);
+  } catch {
+    return pub(c, 'Order not found', <Problem title="We cannot find that order" text="Check the link, or sign in to see licences you have bought." again="/store" />, null, 404);
+  }
+});
 storeUi.get('/checkout/:id/status.json', async (c) => {
   try {
     const s = await getCheckoutStatus(c.get('deps').sql, c.req.param('id'));
