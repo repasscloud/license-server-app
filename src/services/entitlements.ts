@@ -93,6 +93,8 @@ export async function replaceLicense(sql: Sql, config: Config, actor: Actor, lic
     if (!old) throw notFound('Licence');
     if (protocolOf(old.policy).activation) throw invalid('Only server licences are replaced this way. Amend a device licence instead.');
     if (old.status !== 'active') throw conflict('This licence is revoked');
+    const [earlier] = await tx<{ id: string }[]>`SELECT l.id FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE e.replaces_license_id = ${licenseId}`;
+    if (earlier) throw conflict(`This licence was already replaced once, by ${earlier.id}. Revoke this one, restore ${earlier.id} and change that instead.`);
     const targets = await tx<{ slug: string }[]>`
       SELECT p.slug FROM offers o JOIN offer_entitlement_components c ON c.offer_id = o.id JOIN product_edition_policies ep ON ep.id = c.edition_policy_id
       JOIN product_majors m ON m.id = ep.product_major_id JOIN products p ON p.id = m.product_id WHERE o.sku = ${input.offerSku}`;

@@ -347,14 +347,29 @@ export async function revokeInTx(tx: Tx, actor: Actor, licenseId: string, input:
   return { licenseId, status: 'revoked', changed: true };
 }
 
+/** Every licence linked to this one by replacements, earlier and later, including itself. */
+async function replacementChain(tx: Tx, licenseId: string) {
+  return tx<{ entitlement_id: string; license_id: string; status: string }[]>`
+    WITH RECURSIVE links AS (
+      SELECT l.id AS license_id, e.id AS entitlement_id, e.replaces_license_id, e.status FROM licenses l JOIN entitlements e ON e.id = l.entitlement_id
+    ), chain AS (
+      SELECT * FROM links WHERE license_id = ${licenseId}
+      UNION SELECT k.* FROM chain c JOIN links k ON k.replaces_license_id = c.license_id OR k.license_id = c.replaces_license_id)
+    SELECT entitlement_id, license_id, status FROM chain`;
+}
+
 export async function unrevokeEntitlement(sql: Sql, actor: Actor, licenseId: string, reason: string) {
   requireHighRisk(actor, 'entitlements:revoke');
   if (!reason?.trim()) throw invalid('A reason is required');
   return sql.begin(async (tx) => {
+    // Only one licence of a replacement chain (A replaced by B replaced by C) may be active, whichever
+    // end is restored. Lock the chain in a fixed order, then look again in case it grew meanwhile.
+    const chain = await replacementChain(tx, licenseId);
+    await tx`SELECT id FROM entitlements WHERE id = ANY(${textArray(tx, chain.map((x) => x.entitlement_id))}::text[]) ORDER BY id FOR UPDATE`;
     const ctx = await lockLicense(tx, licenseId);
     if (ctx.status !== 'revoked') throw conflict('Licence is not revoked');
-    const [next] = await tx<{ id: string }[]>`SELECT l.id FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE e.replaces_license_id = ${licenseId} AND e.status = 'active'`;
-    if (next) throw conflict(`This licence was replaced by ${next.id}. Revoke that one first.`);
+    const active = (await replacementChain(tx, licenseId)).find((x) => x.status === 'active');
+    if (active) throw conflict(`Licence ${active.license_id} from the same replacement history is active. Revoke that one first.`);
     await tx`INSERT INTO revocations (entitlement_id, action, reason, source, source_ref, actor) VALUES (${ctx.entitlementId}, 'unrevoke', ${reason}, 'admin', ${newId('req')}, ${actor.label})`;
     await tx`UPDATE entitlements SET status = 'active', revoked_at = NULL, revoked_reason = NULL WHERE id = ${ctx.entitlementId}`;
     await audit(tx, actor, { action: 'entitlement.unrevoked', resourceType: 'entitlement', resourceId: ctx.entitlementId, detail: { licenseId, reason } });

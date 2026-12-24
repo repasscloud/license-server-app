@@ -236,4 +236,19 @@ describe('after the sale', () => {
     expect(e).toMatchObject({ status: 'active', review_required: true });
     expect(e!.review_reason).toContain(b.licenseId);
   });
+
+  it('at most one licence in a replacement history can be active, whichever is restored', async () => {
+    const a = (await buy('custodia1-small-business', 'chain@firm.example', 'Chain Pty Ltd')).licenseId;
+    const next = async (id: string, offerSku: string) => (await ok('POST', `/licenses/${id}/replace`, { offerSku, reason: 'upgrade agreed', confirm: id })).licenseId as string;
+    const flip = (id: string, to: 'revoke' | 'unrevoke') => api('POST', `/licenses/${id}/${to}`, { reason: 'reversing an upgrade', confirm: id });
+    const b = await next(a, 'custodia1-business');
+    const c = await next(b, 'custodia1-enterprise');
+    for (const id of [a, b]) expect((await flip(id, 'unrevoke')).body.error.message).toContain(c);
+    expect((await flip(c, 'revoke')).status).toBe(200);
+    expect((await flip(a, 'unrevoke')).status).toBe(200);
+    for (const id of [b, c]) expect((await flip(id, 'unrevoke')).body.error.message).toContain(a);
+    const again = await api('POST', `/licenses/${a}/replace`, { offerSku: 'custodia1-business', reason: 'second try', confirm: a });
+    expect(again.status).toBe(409);
+    expect(again.body.error.message).toContain(b);
+  });
 });
