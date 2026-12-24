@@ -16,7 +16,7 @@ beforeAll(async () => {
   const offer = await catalogue.createOffer(sql, actor, { sku: 'curated-community', name: 'Community registration', kind: 'single', billing: 'free', components: [{ editionPolicyId: policyId, termType: 'perpetual' }] });
   offerId = String((offer as Record<string, unknown>).id);
   await catalogue.createPriceSet(sql, actor, offerId, { prices: catalogue.STORE_CURRENCIES.map(currency => ({ currency, unitAmount: 0 })) });
-  await catalogue.setOfferStatus(sql, actor, offerId, 'active');
+  await catalogue.setOfferStatus(sql, actor, offerId, 'active', false);
 });
 afterAll(async () => { await drop?.(); });
 

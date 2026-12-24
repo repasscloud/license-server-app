@@ -13,7 +13,7 @@ export const webhooks = new Hono<AppEnv>();
 
 webhooks.post('/stripe', async (c) => {
   const deps = c.get('deps');
-  if (!deps.config.has('STRIPE_WEBHOOK_SECRET')) return c.json({ error: 'not_configured' }, 503);
+  if (!deps.config.has('STRIPE_WEBHOOK_SECRET') || deps.config.stripeProblem) return c.json({ error: 'not_configured' }, 503);
   let raw: string;
   try {
     raw = await readText(c, 512 * 1024);

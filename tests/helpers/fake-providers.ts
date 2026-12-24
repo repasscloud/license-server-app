@@ -63,6 +63,7 @@ export class FakeStripe {
   invoices = new Map<string, Record<string, any>>();
   charges = new Map<string, Record<string, any>>();
   disputes = new Map<string, Record<string, any>>();
+  refunds = new Map<string, Record<string, any>>();
   idem = new Map<string, unknown>();
   failures: Array<{ match: RegExp; status: number; times: number }> = [];
   /** Products Stripe Search has not indexed yet (search is eventually consistent). */
@@ -70,6 +71,8 @@ export class FakeStripe {
   /** Artificial latency per request (ms), to widen race windows in concurrency tests. */
   delayMs = 0;
 
+  /** The one key this account accepts. Test and live mode are separate accounts: use two doubles. */
+  secretKey = 'sk_test_fake';
   readonly webhookSecret: string;
   readonly apiVersion: string;
   constructor(webhookSecret: string, apiVersion = '2026-09-30.endive') {
@@ -104,7 +107,7 @@ export class FakeStripe {
     const key = (req.headers['idempotency-key'] as string) ?? null;
     if (this.delayMs) await new Promise((r) => setTimeout(r, this.delayMs));
     this.requests.push({ method: req.method!, path: u.pathname, params, idempotencyKey: key, stripeVersion: (req.headers['stripe-version'] as string) ?? null });
-    if (req.headers.authorization !== 'Bearer sk_test_fake') return this.send(res, 401, { error: { type: 'invalid_request_error', message: 'Invalid API Key' } });
+    if (req.headers.authorization !== `Bearer ${this.secretKey}`) return this.send(res, 401, { error: { type: 'invalid_request_error', message: 'Invalid API Key' } });
     const f = this.failures.find((x) => x.times > 0 && x.match.test(`${req.method} ${u.pathname}`));
     if (f) {
       f.times--;
@@ -112,6 +115,7 @@ export class FakeStripe {
     }
     if (req.method === 'POST' && key && this.idem.has(`${u.pathname}|${key}`)) return this.send(res, 200, this.idem.get(`${u.pathname}|${key}`));
     const result = this.route(req.method!, u.pathname, params);
+    if (result === 'not_open') return this.send(res, 400, { error: { type: 'invalid_request_error', message: 'Only Checkout Sessions with a status in ["open"] can be expired.' } });
     if (!result) return this.send(res, 404, { error: { type: 'invalid_request_error', message: `No such route ${req.method} ${u.pathname}` } });
     if (req.method === 'POST' && key) this.idem.set(`${u.pathname}|${key}`, result);
     return this.send(res, 200, result);
@@ -202,6 +206,14 @@ export class FakeStripe {
       this.sessions.set(id, o);
       return o;
     }
+    if (method === 'POST' && (m = path.match(/^\/v1\/checkout\/sessions\/([^/]+)\/expire$/))) {
+      const s = this.sessions.get(m[1]!);
+      if (!s) return null;
+      if (s.status !== 'open') return 'not_open';
+      s.status = 'expired';
+      return this.publicSession(m[1]!);
+    }
+    if (method === 'GET' && (m = path.match(/^\/v1\/refunds\/([^/]+)$/))) return this.refunds.get(m[1]!) ?? null;
     if (method === 'GET' && (m = path.match(/^\/v1\/checkout\/sessions\/([^/]+)$/))) {
       const s = this.sessions.get(m[1]!);
       if (!s) return null;
@@ -255,7 +267,7 @@ export class FakeStripe {
     s.customer_details = { email: opts.email ?? s.customer_email, name: opts.name ?? 'Jane Citizen', business_name: opts.businessName ?? null, address: { country: 'AU' }, tax_ids: [] };
     if (s.mode === 'payment' && s.amount_total > 0) {
       s.payment_intent = sid('pi');
-      this.charges.set(`ch_for_${s.payment_intent}`, { id: `ch_for_${s.payment_intent}`, payment_intent: s.payment_intent, amount: s.amount_total, amount_refunded: 0, refunded: false });
+      this.charges.set(`ch_for_${s.payment_intent}`, { id: `ch_for_${s.payment_intent}`, payment_intent: s.payment_intent, amount: s.amount_total, amount_refunded: 0, refunded: false, metadata: s._params.payment_intent_data?.metadata ?? {} });
     }
     if (s.mode === 'subscription') {
       const now = Math.floor(Date.now() / 1000);

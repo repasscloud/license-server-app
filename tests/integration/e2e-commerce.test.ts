@@ -708,7 +708,7 @@ describe('admin API tokens: scopes, revocation, idempotency, audit', () => {
 describe('store: one customer per email, flat tax, prices registered from Stripe', () => {
   const EMAIL = 'office@school.example';
   const custRows = (email: string) => sql<{ id: string; organisation_name: string | null; country: string | null; tax_id: string | null; stripe_customer_id: string | null }[]>`
-    SELECT id, organisation_name, country, tax_id, stripe_customer_id FROM customers WHERE billing_email = ${email}`;
+    SELECT c.id, c.organisation_name, c.country, c.tax_id, s.stripe_customer_id FROM customers c LEFT JOIN stripe_customers s ON s.customer_id = c.id AND NOT s.livemode WHERE c.billing_email = ${email}`;
   const sessionParams = () => stripe.requests.filter((r) => r.path === '/v1/checkout/sessions').at(-1)!.params as any;
 
   it('prices every currency in the database, with a flat tax per currency', async () => {
@@ -721,7 +721,7 @@ describe('store: one customer per email, flat tax, prices registered from Stripe
     // Fully priced but never created in Stripe (database first): activatable; its Stripe product
     // is created at the first checkout.
     await ok('POST', `/offers/${ids.offer_edu}/status`, { status: 'active' });
-    expect((await sql`SELECT stripe_product_id FROM stripe_product_mappings WHERE offer_id = ${ids.offer_edu!}`)[0]!.stripe_product_id).toBeNull();
+    expect((await sql`SELECT m.stripe_product_id FROM offers o LEFT JOIN stripe_product_mappings m ON m.offer_id = o.id WHERE o.id = ${ids.offer_edu!}`)[0]!.stripe_product_id).toBeNull();
   });
 
   it('shows every currency from the database, with tax added on top', async () => {

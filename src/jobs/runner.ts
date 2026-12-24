@@ -7,7 +7,8 @@ import type { Config } from '../config.ts';
 import type { Sql } from '../db/client.ts';
 import type { MailTransport } from '../integrations/mail.ts';
 import type { StripeClient } from '../integrations/stripe.ts';
-import { processStripeEvent, reconcileCheckouts, reconcileSubscriptions, RetryLater } from '../services/billing.ts';
+import { raiseAlert } from '../services/alerts.ts';
+import { processStripeEvent, stripeActor, reconcileCheckouts, reconcileSubscriptions, RetryLater } from '../services/billing.ts';
 import { dispatchEmails, enqueueEmail } from '../services/email.ts';
 import { claimJobs, completeJob, failJob, type Job } from '../services/jobs.ts';
 import { purgeRateLimitBuckets } from '../services/rate-limit.ts';
@@ -50,6 +51,13 @@ export async function drainJobs(d: JobDeps, limit = 3, kinds?: string[]): Promis
         stats.dead++;
         if (job.kind === 'stripe.process_event') await d.sql`UPDATE stripe_events SET status = 'dead' WHERE id = ${String(job.payload.eventId)}`;
       } else stats.retried++;
+      // Do not wait for the last retry (about a day): a buyer may be without their licence.
+      if (job.kind === 'stripe.process_event' && (r === 'dead' || (job.attempts >= 4 && !(e instanceof RetryLater)))) {
+        await raiseAlert(d.sql, d.config, stripeActor('jobs'), {
+          kind: 'stripe_event_failed', subjectType: 'stripe_event', subjectId: String(job.payload.eventId), livemode: d.stripe.livemode,
+          summary: 'A Stripe event could not be processed', action: `A purchase, renewal or refund may be incomplete. ${r === 'dead' ? 'Fix the cause, then replay the event' : 'It is still being retried'} (Admin > Billing > Stripe events). Reason: ${msg.slice(0, 200)}`,
+        });
+      }
       d.log('job_failed', { jobId: job.id, kind: job.kind, attempts: job.attempts, outcome: r, error: msg.slice(0, 300) });
     }
   }

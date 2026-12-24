@@ -49,7 +49,7 @@ Reproduce with `npm run secrets:scan && npm run lint && npm run typecheck && npm
 | Catalogue CSV import (preview → confirm → apply; Stripe-first linking, PostgreSQL-first with checkout-time Stripe products; conflicts reported, never resolved) | **Implemented and tested against a Stripe test double** (`tests/integration/catalogue-import.test.ts`, including the real `stripe-catalogue/products.csv`). **Not verified** against real Stripe test mode. Stripe Search (used to prevent duplicates) must be available on the account. |
 | Per-product configurable editions, terms and activation policies | **Done**, validated per protocol (ADR-0001; product A–D policy tests) |
 | `repass-*-v1` compatibility; incompatible options gated | **Done**: official vectors, byte-exact Ed25519, real-client verifier; protocol registry refuses incompatible offers |
-| Server-created, DB-priced Stripe Checkout; verified webhooks; subscription extension | **Implemented and tested against a Stripe test double.** **Not verified** against real Stripe test mode (no account access). |
+| Server-created, DB-priced Stripe Checkout; verified webhooks; subscription extension | **Done.** Verified on a local server against real Stripe test mode on 2026-12-24: one-time, trial and subscription purchases, a declined card, an abandoned session, partial and full refunds, and a dispute. Not yet verified: a deployed webhook endpoint, and live mode. |
 | MailerSend email with durable retry and failure visibility | **Implemented and tested against a MailerSend test double** (429/5xx/timeout/suppression). **Not verified** against the real API. |
 | Three algorithms; encrypted keys in PostgreSQL; separate KEK; key/DB migration tested | **Done** (pg_dump/pg_restore, wrong KEK, rewrap, transplant tests) |
 | Customer login and portal, with isolation | **Done** (magic link; cross-customer 404; CSRF/Origin; realm separation tests) |
@@ -65,7 +65,7 @@ Reproduce with `npm run secrets:scan && npm run lint && npm run typecheck && npm
 - **Admin MFA is TOTP.** Passkeys/WebAuthn and dual approval for key operations are not implemented (ADR-0004). Cloudflare Access in front of `/admin*` is recommended.
 - **Prices exist only in PostgreSQL.** Checkout sends the amount inline (`price_data`) against the Stripe Product linked to the offer; no Stripe Price objects are created or synced. Products are normally created in Stripe first (stripe-catalogue script) and linked by `prod_…` ID through the CSV import or the admin portal; an offer never linked gets its product created once at its first checkout. The server never renames or archives Stripe products. An offer sells only when all 11 store currencies (AUD USD EUR GBP CAD NZD SGD HKD JPY CNY CHF) have an active price.
 - **Invoices** are the server's own numbered "Paid" PDFs (purchase and each renewal charge), emailed and downloadable. They use the standard Helvetica font: characters outside Western European Latin (e.g. CJK names) print as "?". Dates are UTC. Numbers come from a sequence and are not guaranteed gap-free. Seller name/ABN come from `INVOICE_SELLER_*` in `wrangler.jsonc`; confirm them, and your GST registration, before live sales.
-- **Stripe API version is pinned to `2026-09-30.endive`** (reviewed against the endive changelog; see ADR-0005). It is still unverified against real Stripe until the test-mode purchase.
+- **Stripe API version is pinned to `2026-09-30.endive`** (reviewed against the endive changelog; see ADR-0005). Verified against real Stripe test mode on 2026-12-24 (API calls; the deployed endpoint still needs the same version).
 - **The MailerSend message-ID location is ambiguous in their docs.** Both documented paths are accepted. Delivery tracking exists only if the webhook secret is configured.
 - **Uncertain email sends** (timeouts) are not resent automatically; an operator resolves them.
 - **Hyperdrive caching must be disabled** on the configuration (deployment runbook). The code cannot enforce this.
@@ -83,7 +83,7 @@ Reproduce with `npm run secrets:scan && npm run lint && npm run typecheck && npm
 4. Deploy to staging, then production via the manual workflow. Confirm custom domain only, `workers.dev` disabled, Preview URLs disabled.
 5. Run `admin:bootstrap` for the first super administrator.
 6. Generate, publish and hand over signing keys. Record trust and mark them eligible once the client release that trusts them is the minimum supported.
-7. Stripe: test-mode webhook endpoint (events listed in the deployment runbook, API version `2026-09-30.endive`), Customer Portal, Stripe Tax if used. Run a **real test-mode purchase end to end** to close the "not verified" rows above.
+7. Stripe: test-mode webhook endpoint (events listed in the deployment runbook, API version `2026-09-30.endive`), Customer Portal, Stripe Tax if used. Then repeat a test-mode purchase on the deployed server.
 8. MailerSend: verify the domain, create a scoped token, and optionally the delivery webhook. Send a real test email (portal login) to close the email row.
 9. Watch Workers Logs `cpuTime` / `exceededCpu` for a week and decide on Workers Paid only if needed.
 10. Enable branch protection, and add reviewers to the `production` environment.

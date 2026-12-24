@@ -10,6 +10,7 @@ import { ALGORITHMS, isSignatureAlgorithm } from '../crypto/algorithms.ts';
 import { AppError } from '../lib/errors.ts';
 import type { Actor } from '../services/actor.ts';
 import { getAuditEvent, listAudit } from '../services/audit.ts';
+import { listAlerts, resolveAlert } from '../services/alerts.ts';
 import * as admins from '../services/admins.ts';
 import * as billing from '../services/billing.ts';
 import * as catalogue from '../services/catalogue.ts';
@@ -221,9 +222,11 @@ adminUi.get('/', async (c) => {
            (SELECT count(*)::int FROM outbox_jobs WHERE status = 'dead') AS dead_jobs,
            (SELECT count(*)::int FROM email_outbox WHERE status IN ('dead', 'uncertain')) AS email_attention,
            (SELECT count(*)::int FROM stripe_events WHERE status IN ('failed', 'dead')) AS stripe_failed,
-           (SELECT count(*)::int FROM stripe_product_mappings WHERE sync_state = 'failed') AS mapping_attention,
+           (SELECT count(*)::int FROM stripe_product_mappings WHERE sync_state = 'failed' AND livemode = ${c.get('deps').stripe.livemode}) AS mapping_attention,
            (SELECT count(*)::int FROM entitlements WHERE review_required) AS review_required`;
-  const missing = c.get('deps').config.missingSecrets();
+  const { config } = c.get('deps');
+  const missing = config.missingSecrets();
+  const alerts = can(c, 'webhooks:read') ? await listAlerts(sql) : [];
   const recent: ReadonlyArray<Awaited<ReturnType<typeof listAudit>>[number]> = can(c, 'audit:read') ? await listAudit(sql, { limit: 15 }) : [];
   return render(c, {
     title: 'Overview',
@@ -231,6 +234,12 @@ adminUi.get('/', async (c) => {
       <>
         <h1>Overview</h1>
         {missing.length ? <div class="flash err" role="alert">Missing configuration (features fail closed): {missing.join(', ')}</div> : null}
+        {config.environment === 'production' && config.stripeMode === 'test' ? <div class="flash err" role="status">Stripe is in test mode: the store is closed to the public and no real payment can be taken.</div> : null}
+        {alerts.length ? <><h2>Action needed</h2>
+          {alerts.map((a) => <div class="card"><h3>{a.summary} {a.livemode ? null : <Badge v="test" />}</h3><p>{a.action}</p>
+            <p class="muted"><code>{a.subject_id}</code> · {fmt(a.created_at)}{a.due_at ? <> · <strong>respond before {fmt(a.due_at)}</strong></> : null}</p>
+            {can(c, 'webhooks:reconcile') ? <form method="post" action={`/admin/alerts/${a.id}/resolve`}><Csrf token={c.get('csrf')} />
+              <div class="row"><div><label for={`res-${a.id}`}>What was done</label><input id={`res-${a.id}`} name="resolution" required minlength={3} maxlength={500} /></div><button class="secondary" type="submit">Mark resolved</button></div></form> : null}</div>)}</> : null}
         <div class="grid">
           {Object.entries(s ?? {}).map(([k, v]) => <div class="card stat"><span class="muted">{k.replace(/_/g, ' ')}</span><b>{v}</b></div>)}
         </div>
@@ -240,6 +249,11 @@ adminUi.get('/', async (c) => {
     ),
   });
 });
+
+adminUi.post('/alerts/:id/resolve', action(async (c, f) => {
+  await resolveAlert(c.get('deps').sql, c.get('actor'), c.req.param('id')!, f.resolution);
+  return back(c, '/admin', 'Alert resolved');
+}));
 
 type AuditRow = Awaited<ReturnType<typeof listAudit>>[number];
 const AuditTable = ({ rows }: { rows: ReadonlyArray<AuditRow> }) => <>
@@ -470,7 +484,8 @@ adminUi.post('/offers', action(async (c, f) => {
 }));
 
 adminUi.get('/offers/:id', async (c) => {
-  const o = (await catalogue.getOffer(c.get('deps').sql, c.req.param('id'))) as unknown as Record<string, unknown> & { id: string; sku: string; name: string; status: string; billing: string; kind: string; components: Record<string, unknown>[]; prices: Record<string, unknown>[]; stripeProduct: Record<string, unknown> | null };
+  const o = (await catalogue.getOffer(c.get('deps').sql, c.req.param('id'))) as unknown as Record<string, unknown> & { id: string; sku: string; name: string; status: string; billing: string; kind: string; components: Record<string, unknown>[]; prices: Record<string, unknown>[]; stripeProducts: Record<string, unknown>[]; stripeProduct: Record<string, unknown> | null };
+  o.stripeProduct = o.stripeProducts.find((m) => m.livemode === c.get('deps').stripe.livemode) ?? null;
   const w = can(c, 'prices:write');
   const preview = await previewOfferLicences(c.get('deps').sql, o.id);
   return render(c, {
@@ -544,7 +559,7 @@ adminUi.post('/offers/:id', action(async (c, f) => {
 }));
 
 adminUi.post('/offers/:id/status', action(async (c, f) => {
-  await catalogue.setOfferStatus(c.get('deps').sql, c.get('actor'), c.req.param('id')!, f.status as 'active');
+  await catalogue.setOfferStatus(c.get('deps').sql, c.get('actor'), c.req.param('id')!, f.status as 'active', c.get('deps').stripe.livemode);
   return back(c, `/admin/offers/${c.req.param('id')}`, `Offer ${f.status}`);
 }));
 adminUi.post('/offers/:id/sync', action(async (c) => {
@@ -737,7 +752,7 @@ adminUi.get('/customers/:id', async (c) => {
     body: (
       <>
         <h1>{cu.organisation_name ?? cu.display_name} <Badge v={cu.status} /></h1>
-        <p class="muted"><code>{cu.id}</code> · {cu.kind} · {cu.billing_email} · Stripe <code>{cu.stripe_customer_id ?? '—'}</code></p>
+        <p class="muted"><code>{cu.id}</code> · {cu.kind} · {cu.billing_email} · Stripe {cu.stripeCustomers.length ? cu.stripeCustomers.map((s) => <><code>{s.stripe_customer_id}</code>{s.livemode ? ' ' : ' (test) '}</>) : '—'}</p>
         <h2>Entitlements</h2>
         <div class="table-wrap"><table><thead><tr><th>Licence</th><th>Product</th><th>Edition</th><th>Term</th><th>Expires</th><th>Seats</th><th>Devices</th><th>Status</th></tr></thead><tbody>
           {ents.map((e) => <tr><td><a href={`/admin/licenses/${e.license_id}`}><code>{e.license_id}</code></a></td><td>{e.product_name} v{e.major_version}</td><td>{e.edition_name}</td><td>{e.term_type}</td><td>{e.expires_at ? fmt(e.expires_at) : 'perpetual'}</td><td>{e.seats ?? '—'}</td><td>{e.activation_model === 'device_seats' ? e.active_activations : '—'}</td><td><Badge v={e.status} />{e.review_required ? <Badge v="review" /> : null}</td></tr>)}
@@ -759,7 +774,7 @@ adminUi.get('/customers/:id', async (c) => {
         <div class="table-wrap"><table><thead><tr><th>Purchase</th><th>Source</th><th>Total</th><th>Status</th><th>When</th></tr></thead><tbody>
           {purchases.map((p) => <tr><td><code>{p.id}</code></td><td>{p.source}</td><td>{p.source === 'admin_grant' ? '—' : money(p.amount_total, p.currency)}</td><td><Badge v={p.status} /></td><td>{fmt(p.created_at)}</td></tr>)}
         </tbody></table></div>
-        <h2>Invoices (paid)</h2>
+        <h2>Invoices and refunds</h2>
         {invoices.length === 0 ? <p class="muted">No invoices yet.</p> : (
           <div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Kind</th><th>Total</th><th>Issued</th><th></th></tr></thead><tbody>
             {invoices.map((i) => <tr><td>{invoiceNumber(c.get('deps').config, i.number, i.livemode)}</td><td>{i.kind}</td><td>{money(i.total, i.currency)}</td><td>{fmt(i.issued_at)}</td><td><a href={`/admin/invoices/${i.id}.pdf`}>PDF</a></td></tr>)}
@@ -1070,7 +1085,7 @@ adminUi.get('/billing', async (c) => {
   const sql = c.get('deps').sql;
   const [checkouts, events, jobs, mappings] = await Promise.all([
     listCheckouts(sql, { limit: 30 }), billing.listStripeEvents(sql, { limit: 30, status: c.req.query('events') || undefined }),
-    listJobs(sql, { limit: 30, status: c.req.query('jobs') || undefined }), stripeSync.listMappings(sql),
+    listJobs(sql, { limit: 30, status: c.req.query('jobs') || undefined }), stripeSync.listMappings(sql, c.get('deps').stripe.livemode),
   ]);
   const rec = can(c, 'webhooks:reconcile');
   return render(c, {

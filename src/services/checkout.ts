@@ -18,6 +18,7 @@ import { loadPolicyRows, needsOrganisation as requiresOrganisation, resolvePurch
 import { normaliseEmail, resolveStoreCustomer } from './customers.ts';
 import { assertIssuable, protocolOf } from './licensing.ts';
 import { usableSigningKeyIds } from './signing-keys.ts';
+import { hadBefore, purchaseConflict } from './purchase-rules.ts';
 import { ensureStripeCustomer, ensureStripeProduct, ensureStripeTaxRate } from './stripe-sync.ts';
 
 export const CreateCheckoutInput = z.object({
@@ -46,6 +47,8 @@ export interface CheckoutSnapshot {
   quantity: number;
   /** Name the buyer typed for this licence (older checkouts: the customer's name is used). */
   organisationName?: string | null;
+  /** The buyer already had this edition, so a subscription starts without its free trial days. */
+  trialUsed?: boolean;
   components: Array<{ componentId: string; policy: ReturnType<typeof computeEffectivePolicy> }>;
 }
 
@@ -65,14 +68,18 @@ function view(r: { id: string; status: string; stripe_checkout_url: string | nul
 
 export async function createCheckout(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, raw: unknown, ctx: { portalUserId?: string | null; customerId?: string | null } = {}, now = new Date()): Promise<CheckoutView> {
   const input = CreateCheckoutInput.parse(raw);
+  if (config.stripeProblem) throw new AppError('provider_unavailable', 'Payment provider is unavailable. Please try again shortly.');
+  if (!config.purchasesOpenTo(input.email)) throw new AppError('precondition_failed', `The store is not open for purchases yet. Contact ${config.supportEmail} to buy a licence.`);
   // Idempotent replay: same key returns the same checkout (and refuses a different request).
-  const [existing] = await sql<{ id: string; status: string; stripe_checkout_url: string | null; quantity: number; currency: string; expected_subtotal: number; snapshot: CheckoutSnapshot; email: string }[]>`
-    SELECT id, status, stripe_checkout_url, quantity, currency, expected_subtotal, snapshot, email FROM checkouts WHERE idempotency_key = ${input.idempotencyKey}`;
+  const [existing] = await sql<{ id: string; status: string; stripe_checkout_url: string | null; quantity: number; currency: string; expected_subtotal: number; snapshot: CheckoutSnapshot; email: string; livemode: boolean; stripe_checkout_session_id: string | null }[]>`
+    SELECT id, status, stripe_checkout_url, quantity, currency, expected_subtotal, snapshot, email, livemode, stripe_checkout_session_id FROM checkouts WHERE idempotency_key = ${input.idempotencyKey}`;
   if (existing) {
     if (existing.snapshot.offer.sku !== input.sku || existing.quantity !== input.quantity || existing.currency !== input.currency || existing.email !== input.email) {
       throw conflict('Idempotency key was already used for a different checkout');
     }
-    if (existing.status !== 'creating' && existing.status !== 'failed') return view(existing);
+    if (existing.livemode !== stripe.livemode) throw conflict('This checkout is no longer valid. Please start again from the store.');
+    // Only a checkout that never reached Stripe is retried: a failed one that did may have been paid.
+    if (existing.stripe_checkout_session_id || (existing.status !== 'creating' && existing.status !== 'failed')) return view(existing);
     return startStripeSession(sql, config, stripe, actor, existing.id, now);
   }
 
@@ -98,17 +105,10 @@ export async function createCheckout(sql: Sql, config: Config, stripe: StripeCli
   const [cust] = await sql<{ kind: string; status: string; display_name: string; organisation_name: string | null }[]>`SELECT kind, status, display_name, organisation_name FROM customers WHERE id = ${customerId}`;
   if (!cust || cust.status !== 'active') throw notFound('Customer');
   if (offer.customer_kind !== 'any' && offer.customer_kind !== cust.kind) throw invalid(`This offer is only available to ${offer.customer_kind} customers`);
-  // Already owned: an active entitlement for the same product major + edition (an expired
-  // subscription or fixed term does not count). Upgrades are a new SKU, usually with a coupon.
-  for (const c of purchasable.components) {
-    const owned = await sql`
-      SELECT 1 FROM entitlements e JOIN product_edition_policies ep ON ep.id = e.edition_policy_id
-      WHERE e.customer_id = ${customerId} AND e.status = 'active' AND e.product_major_id = ${c.policy.major.id}
-        AND ep.edition_id = ${c.policy.edition.editionId} AND (e.expires_at IS NULL OR e.expires_at > ${now})`;
-    if (owned.length) {
-      throw conflict(`${c.policy.product.name} ${c.policy.major.majorVersion} ${c.policy.edition.displayName} is already licensed to this email address. Sign in to the customer portal to manage it, or contact us about upgrading.`);
-    }
-  }
+  // Upgrades are a new SKU, usually with a coupon; an expired subscription may be bought again.
+  const order = { components: purchasable.components, price: { unitAmount: price.unit_amount } };
+  const refusal = await purchaseConflict(sql, customerId, stripe.livemode, order, now);
+  if (refusal) throw conflict(refusal);
   // Quantity-adjusted policies, validated again at purchase time.
   const components = [];
   for (const c of purchasable.components) {
@@ -119,6 +119,7 @@ export async function createCheckout(sql: Sql, config: Config, stripe: StripeCli
     assertIssuable(policy, cust, needsOrganisation ? input.businessName! : null, now);
     components.push({ componentId: c.componentId, policy });
   }
+  await closeEarlierCheckouts(sql, stripe, actor, customerId, components);
   const snapshot: CheckoutSnapshot = {
     version: 1,
     offer: { id: offer.id, sku: offer.sku, name: offer.name, kind: offer.kind, billing: offer.billing },
@@ -126,18 +127,52 @@ export async function createCheckout(sql: Sql, config: Config, stripe: StripeCli
       taxRateBps: price.tax_rate_bps, taxLabel: price.tax_label },
     quantity: input.quantity,
     organisationName: needsOrganisation ? input.businessName! : null,
+    ...(components.some((c) => c.policy.term.trialDays) && await hadBefore(sql, customerId, stripe.livemode, order, now) ? { trialUsed: true } : {}),
     components,
   };
   const id = newId('chk');
   await sql`
     INSERT INTO checkouts (id, idempotency_key, customer_id, portal_user_id, email, offer_id, price_version_id, stripe_price_id, quantity, currency, unit_amount,
-                           expected_subtotal, mode, snapshot, status, expires_at)
+                           expected_subtotal, mode, snapshot, status, expires_at, livemode)
     VALUES (${id}, ${input.idempotencyKey}, ${customerId}, ${ctx.portalUserId ?? null}, ${input.email}, ${offer.id}, ${price.id}, ${null},
             ${input.quantity}, ${price.currency}, ${price.unit_amount}, ${price.unit_amount * input.quantity},
-            ${offer.billing === 'recurring' ? 'subscription' : 'payment'}, ${sql.json(snapshot as never)}, 'creating', ${new Date(now.getTime() + 23 * 3600_000)})
+            ${offer.billing === 'recurring' ? 'subscription' : 'payment'}, ${sql.json(snapshot as never)}, 'creating', ${new Date(now.getTime() + 23 * 3600_000)}, ${stripe.livemode})
     ON CONFLICT (idempotency_key) DO NOTHING`;
   await audit(sql, actor, { action: 'checkout.created', resourceType: 'checkout', resourceId: id, detail: { sku: offer.sku, priceVersionId: price.id, quantity: input.quantity, currency: price.currency } });
   return startStripeSession(sql, config, stripe, actor, id, now);
+}
+
+/**
+ * A buyer has at most one payable checkout per edition, so two open tabs cannot both be paid.
+ * (If two are opened at the same instant, fulfilment still delivers only one: see billing.ts.)
+ */
+async function closeEarlierCheckouts(sql: Sql, stripe: StripeClient, actor: Actor, customerId: string, components: CheckoutSnapshot['components']): Promise<void> {
+  const key = (p: { major: { id: string }; edition: { editionId: string } }) => `${p.major.id}/${p.edition.editionId}`;
+  const wanted = new Set(components.map((c) => key(c.policy)));
+  const rows = await sql<{ id: string; status: string; stripe_checkout_session_id: string; snapshot: CheckoutSnapshot }[]>`
+    SELECT id, status, stripe_checkout_session_id, snapshot FROM checkouts
+    WHERE customer_id = ${customerId} AND livemode = ${stripe.livemode} AND status IN ('open', 'awaiting_payment', 'needs_review') AND stripe_checkout_session_id IS NOT NULL
+    ORDER BY created_at DESC LIMIT 20`;
+  for (const r of rows.filter((x) => x.snapshot.components.some((c) => wanted.has(key(c.policy))))) {
+    if (r.status === 'open') {
+      try {
+        await stripe.request('POST', `/v1/checkout/sessions/${r.stripe_checkout_session_id}/expire`, {}, `repass-expire-${r.id}`);
+        await sql`UPDATE checkouts SET status = 'expired' WHERE id = ${r.id} AND status = 'open'`;
+        await audit(sql, actor, { action: 'checkout.superseded', resourceType: 'checkout', resourceId: r.id });
+        continue;
+      } catch (e) {
+        if (!(e instanceof StripeError)) throw e;
+        if (e.retryable) throw new AppError('provider_unavailable', 'Payment provider is unavailable. Please try again shortly.');
+        // Not open any more: it was paid (we have not heard yet) or it expired by itself.
+        const s = await stripe.request<{ status: string }>('GET', `/v1/checkout/sessions/${r.stripe_checkout_session_id}`).catch(() => null);
+        if (s?.status === 'expired') {
+          await sql`UPDATE checkouts SET status = 'expired' WHERE id = ${r.id} AND status = 'open'`;
+          continue;
+        }
+      }
+    }
+    throw conflict('A payment for this licence is already being processed for this email address. We will email you when it completes; please do not pay again.');
+  }
 }
 
 async function startStripeSession(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, checkoutId: string, now: Date): Promise<CheckoutView> {
@@ -147,7 +182,7 @@ async function startStripeSession(sql: Sql, config: Config, stripe: StripeClient
   const [offer] = await sql<{ allow_promotion_codes: boolean; automatic_tax: boolean; billing_address_collection: string; tax_id_collection: boolean }[]>`
     SELECT allow_promotion_codes, automatic_tax, billing_address_collection, tax_id_collection FROM offers WHERE id = ${c.snapshot.offer.id}`;
   const base = config.publicBaseUrl;
-  const trialDays = Math.max(0, ...c.snapshot.components.map((x) => x.policy.term.trialDays ?? 0));
+  const trialDays = c.snapshot.trialUsed ? 0 : Math.max(0, ...c.snapshot.components.map((x) => x.policy.term.trialDays ?? 0));
   // Our flat tax (if any) is attached to the line item as a Stripe Tax Rate: exclusive, so the
   // customer pays price + tax (e.g. 100 + 10% GST = 110), computed from database values.
   const p = c.snapshot.price;
@@ -180,6 +215,8 @@ async function startStripeSession(sql: Sql, config: Config, stripe: StripeClient
     success_url: `${new URL(`/checkout/${c.id}/return`, base)}?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: new URL(`/checkout/${c.id}/cancelled`, base).toString(),
     metadata: { repass_checkout_id: c.id },
+    // Tells this server's sessions apart in a Stripe account shared with other projects.
+    integration_identifier: 'repass_licences_kqzvhmtw',
     billing_address_collection: offer!.billing_address_collection,
     expires_at: Math.floor(Math.min(c.expires_at.getTime(), now.getTime() + 23.5 * 3600_000) / 1000),
   };

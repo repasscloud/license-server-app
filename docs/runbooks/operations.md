@@ -14,10 +14,25 @@
 | Customer paid, no licence | `POST /webhooks/reconcile {"kind":"checkouts"}`. This re-fetches open checkouts from Stripe and fulfils completed ones. |
 | Missed events (outage, misconfigured endpoint) | `POST /webhooks/reconcile {"kind":"backfill","sinceSeconds":<unix>}`. This pulls from the Stripe Events API (authenticated by our API key) and stores unseen events. |
 | Subscription out of sync | `POST /subscriptions/{sub_…}/reconcile`, or `{"kind":"subscriptions"}`. Also runs daily. |
-| Checkout `failed` with "quarantined" | Stripe's line item, price, quantity or currency did not match the stored snapshot. Investigate before granting anything. Use an admin grant if it is legitimate. |
+| Checkout `needs_review` | It was paid but not delivered. See **Operator alerts** below. |
 | Entitlement `review_required` | A partial refund, a dispute (policy `review`) or a dispute closure. Decide whether to revoke or keep. To keep it, use **Mark reviewed** on the licence page, or `POST /licenses/{id}/amend {"clearReview":true,"reason":"…"}`. |
 
 The Stripe webhook signing secret rotates in the Stripe dashboard (roll secret), then `wrangler secret put STRIPE_WEBHOOK_SECRET`. Stripe signs with both old and new secrets during the roll window. The verifier accepts any `v1` signature that matches the configured secret.
+
+## Operator alerts
+
+**Action needed** on `/admin` (or `GET /alerts`) lists what a person must deal with. Each alert is also emailed once to `OPERATOR_ALERT_EMAIL`. Most close themselves when the cause is gone; otherwise resolve them with a note saying what was done.
+
+| Alert | What to do |
+| --- | --- |
+| `duplicate_payment` | The customer paid twice for the same thing. Refund the payment named in the alert in Stripe. A full refund closes it. |
+| `order_not_delivered` | Paid, but the order doesn't match what we offered. Either fix the cause and **Replay** the event, or refund it in Stripe. The customer has been told not to pay again. |
+| `stripe_event_failed` | An event failed four times. Read the error, fix the cause and replay it. |
+| `webhooks_not_arriving` | A paid order was only found by the reconciliation job. Check the endpoint's URL, events and signing secret in Stripe, then run a backfill. |
+| `dispute_opened` | Answer or accept it in Stripe before the due date. |
+| `refund_failed` | The bank returned a refund. Pay the customer back another way. |
+
+A backfill answers `"more": true` when there are further events: run it again with the same start time.
 
 ## Email (MailerSend)
 
@@ -56,7 +71,7 @@ To rotate the MailerSend token: create a new scoped token, `wrangler secret put 
 
 ## Audit review
 
-Review weekly: `api_token.ip_denied`, `admin.mfa_failed`, `machine.* outcome=failure` spikes (key guessing), `entitlement.revoked`, `signing_key.*`, `admin.*`, and `stripe.refund_unmapped`.
+Review weekly: `api_token.ip_denied`, `admin.mfa_failed`, `machine.* outcome=failure` spikes (key guessing), `entitlement.revoked`, `signing_key.*`, `admin.*`, and `alert.*`.
 
 ## Privacy and retention
 

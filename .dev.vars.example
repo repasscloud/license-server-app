@@ -12,6 +12,7 @@ AUTH_PEPPER=
 API_TOKEN_PEPPER=
 
 # Stripe TEST mode only for local development.
+# STRIPE_MODE=test is set in wrangler.jsonc and must match the key.
 STRIPE_SECRET_KEY=sk_test_...
 STRIPE_WEBHOOK_SECRET=whsec_...   # from `stripe listen --forward-to localhost:8787/webhooks/stripe`
 

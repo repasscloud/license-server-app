@@ -205,7 +205,7 @@ describe('Stripe-first: products created in Stripe, then imported', () => {
     await catalogue.updateMajor(sql, superActor(), m!.id, { status: 'active' });
     // A sold licence must be signable, so an offer cannot go on sale without a trusted key.
     expect(row(await previewOk(csv([acmeEnt])), 2).errors[0]).toMatch(/_ls:activate = yes needs a signing key that acme v1 trusts/);
-    await expect(catalogue.setOfferStatus(sql, superActor(), (await sql<{ id: string }[]>`SELECT id FROM offers WHERE sku = 'acme1-ent'`)[0]!.id, 'active')).rejects.toThrow(/no signing key/);
+    await expect(catalogue.setOfferStatus(sql, superActor(), (await sql<{ id: string }[]>`SELECT id FROM offers WHERE sku = 'acme1-ent'`)[0]!.id, 'active', false)).rejects.toThrow(/no signing key/);
     await trustVectorKey(sql, config, superActor(), m!.id, '1.0.0');
     const imp = await previewOk(csv([acmeEnt]));
     expect(row(imp, 2)).toMatchObject({ action: 'update', changes: ['activate offer'] });
@@ -337,7 +337,7 @@ describe('PostgreSQL-first: products not in Stripe yet, created at first checkou
   }
   const offerIdOf = async (sku: string) => (await sql<{ id: string }[]>`SELECT id FROM offers WHERE sku = ${sku}`)[0]!.id;
   const mappingOf = async (sku: string) => (await sql<{ stripe_product_id: string | null; last_error: string | null }[]>`
-    SELECT pm.stripe_product_id, pm.last_error FROM offers o JOIN stripe_product_mappings pm ON pm.offer_id = o.id WHERE o.sku = ${sku}`)[0]!;
+    SELECT pm.stripe_product_id, pm.last_error FROM offers o LEFT JOIN stripe_product_mappings pm ON pm.offer_id = o.id WHERE o.sku = ${sku}`)[0]!;
   const productOfSession = (loc: string) => stripe.sessions.get(loc.split('/').pop()!)!._line_items[0].price.product as string;
 
   beforeAll(async () => {
