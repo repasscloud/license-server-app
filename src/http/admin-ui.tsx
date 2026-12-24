@@ -754,7 +754,7 @@ adminUi.get('/orders', async (c) => {
           <div><label for="st">Status</label><select id="st" name="status"><option value="">Any</option>{ORDER_STATUSES.map((s) => <option value={s} selected={s === c.req.query('status')}>{words(s)}</option>)}</select></div><button type="submit">Search</button></form>
         <div class="table-wrap"><table><thead><tr><th>Order</th><th>Buyer</th><th>Before tax</th><th>Status</th><th>Placed</th></tr></thead><tbody>
           {rows.map((o) => <tr><td><a href={`/admin/orders/${o.id}`}>{o.offer_name}</a>{o.quantity > 1 ? ` × ${o.quantity}` : ''}<br /><Id v={o.id} label="order reference" /></td><td>{o.email}</td><td class="nowrap">{money(o.expected_subtotal, o.currency)}</td>
-            <td><Badge v={o.purchase_status && o.purchase_status !== 'completed' ? o.purchase_status : o.status} />{o.livemode ? null : <Badge v="test" />}</td><td class="nowrap">{fmt(o.created_at)}</td></tr>)}
+            <td><Badge v={o.status} />{o.livemode ? null : <Badge v="test" />}</td><td class="nowrap">{fmt(o.created_at)}</td></tr>)}
         </tbody></table></div>
         {rows.length === 100 ? <p class="muted">Showing the newest 100. Search to narrow them down.</p> : null}
       </>

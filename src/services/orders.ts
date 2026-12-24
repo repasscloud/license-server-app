@@ -4,7 +4,7 @@
 import type { Db } from '../db/client.ts';
 import { notFound } from '../lib/errors.ts';
 
-export const ORDER_STATUSES = ['creating', 'open', 'awaiting_payment', 'needs_review', 'completed', 'expired', 'failed'] as const;
+export const ORDER_STATUSES = ['creating', 'open', 'awaiting_payment', 'needs_review', 'completed', 'partially_refunded', 'refunded', 'expired', 'failed'] as const;
 
 export interface OrderRow {
   id: string; email: string; sku: string; offer_name: string; quantity: number; currency: string; expected_subtotal: number;
@@ -15,15 +15,17 @@ export interface OrderRow {
 /** Search by order reference, purchase, licence, Stripe ID or the buyer's email. */
 export async function listOrders(db: Db, opts: { q?: string; status?: string; limit?: number; offset?: number } = {}): Promise<OrderRow[]> {
   const q = opts.q?.trim() || null;
+  // A refunded order keeps the status it had before; what happened last matters more to support.
+  const status = db`CASE WHEN c.refunded_at IS NOT NULL THEN 'refunded' WHEN p.status IN ('refunded', 'partially_refunded') THEN p.status ELSE c.status END`;
   return db<OrderRow[]>`
     SELECT c.id, c.email, c.snapshot->'offer'->>'sku' AS sku, c.snapshot->'offer'->>'name' AS offer_name, c.quantity, c.currency, c.expected_subtotal,
-           c.status, c.failure_reason, c.livemode, c.created_at, c.completed_at, c.refunded_at, c.stripe_checkout_session_id,
+           ${status} AS status, c.failure_reason, c.livemode, c.created_at, c.completed_at, c.refunded_at, c.stripe_checkout_session_id,
            p.id AS purchase_id, coalesce(p.customer_id, c.customer_id) AS customer_id, p.status AS purchase_status
     FROM checkouts c LEFT JOIN purchases p ON p.checkout_id = c.id
     WHERE (${q}::text IS NULL OR c.id = ${q} OR p.id = ${q} OR c.email = lower(${q ?? ''}) OR c.stripe_checkout_session_id = ${q} OR c.stripe_payment_ref = ${q}
            OR p.stripe_payment_intent_id = ${q} OR p.stripe_invoice_id = ${q}
            OR EXISTS (SELECT 1 FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id JOIN licenses l ON l.entitlement_id = e.id WHERE pl.purchase_id = p.id AND l.id = ${q}))
-      AND (${opts.status ?? null}::text IS NULL OR c.status = ${opts.status ?? null})
+      AND (${opts.status ?? null}::text IS NULL OR ${status} = ${opts.status ?? null})
     ORDER BY c.created_at DESC LIMIT ${Math.min(opts.limit ?? 50, 200)} OFFSET ${opts.offset ?? 0}`;
 }
 
@@ -34,6 +36,9 @@ export interface OrderStep { label: string; state: 'done' | 'waiting' | 'problem
 
 /** Where an order got to, in the order things happen. The first step that isn't done is where to look. */
 export function orderSteps(o: Pick<OrderRow, 'status' | 'failure_reason' | 'purchase_id'>, licences: OrderLicence[], emails: OrderEmail[]): OrderStep[] {
+  if (o.status === 'refunded' && !o.purchase_id) {
+    return [{ label: 'Payment', state: 'stopped', detail: 'The buyer paid, and the payment was refunded in full. No licence was delivered.' }];
+  }
   if (o.status === 'expired' || o.status === 'failed') {
     return [{ label: 'Payment', state: 'stopped', detail: `${o.status === 'expired' ? 'The buyer did not finish paying.' : 'Payment did not go through.'} ${o.failure_reason ?? 'The buyer can order again.'}` }];
   }
@@ -41,13 +46,15 @@ export function orderSteps(o: Pick<OrderRow, 'status' | 'failure_reason' | 'purc
     return [{ label: 'Payment', state: 'waiting', detail: 'No payment has been confirmed. If the buyer says they paid, use “Reconcile open checkouts” on the Payments page.' }];
   }
   if (o.status === 'awaiting_payment') return [{ label: 'Payment', state: 'waiting', detail: 'The bank has not confirmed the payment yet. Ask the buyer not to order again.' }];
-  const paid: OrderStep = { label: 'Payment', state: 'done', detail: 'Confirmed.' };
+  const paid: OrderStep = { label: 'Payment', state: 'done', detail: o.status === 'refunded' ? 'Confirmed, then refunded in full.' : o.status === 'partially_refunded' ? 'Confirmed, then refunded in part.' : 'Confirmed.' };
   if (o.status === 'needs_review' || !o.purchase_id) {
     return [paid, { label: 'Licence', state: 'problem', detail: `Paid but held: ${o.failure_reason ?? 'no purchase was recorded'}. Deliver it or refund it.` }];
   }
   const unsigned = licences.filter((l) => !l.current_issued_at).length;
+  const ended = [...new Set(licences.filter((l) => l.status !== 'active').map((l) => l.status))];
   const licence: OrderStep = licences.length === 0 ? { label: 'Licence', state: 'problem', detail: 'The purchase has no licence.' }
     : unsigned ? { label: 'Licence', state: 'problem', detail: `${unsigned} of ${licences.length} not signed yet.` }
+      : ended.length ? { label: 'Licence', state: 'stopped', detail: `Delivered, now ${ended.join(' and ')}.` }
       : { label: 'Licence', state: 'done', detail: `${licences.length} signed and ready to download.` };
   const mail = emails.find((e) => e.template_key === 'purchase_confirmation');
   const sent = !!mail && ['sent', 'delivered'].includes(mail.status);

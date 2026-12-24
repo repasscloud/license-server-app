@@ -259,11 +259,11 @@ async function startStripeSession(sql: Sql, config: Config, stripe: StripeClient
 
 /** Customer-facing status. Never fulfils: fulfilment is webhook/reconciliation driven. */
 export async function getCheckoutStatus(db: Db, checkoutId: string) {
-  const [c] = await db<{ id: string; status: string; snapshot: CheckoutSnapshot; completed_at: Date | null; quantity: number; currency: string }[]>`
-    SELECT id, status, snapshot, completed_at, quantity, currency FROM checkouts WHERE id = ${checkoutId}`;
+  const [c] = await db<{ id: string; status: string; snapshot: CheckoutSnapshot; completed_at: Date | null; refunded_at: Date | null; quantity: number; currency: string }[]>`
+    SELECT id, status, snapshot, completed_at, refunded_at, quantity, currency FROM checkouts WHERE id = ${checkoutId}`;
   if (!c) throw notFound('Checkout');
-  const [p] = await db<{ id: string }[]>`SELECT id FROM purchases WHERE checkout_id = ${checkoutId}`;
-  return { id: c.id, status: c.status, offerName: c.snapshot.offer.name, purchaseId: p?.id ?? null, completedAt: c.completed_at,
+  const [p] = await db<{ id: string; status: string }[]>`SELECT id, status FROM purchases WHERE checkout_id = ${checkoutId}`;
+  return { id: c.id, status: c.refunded_at || p?.status === 'refunded' ? 'refunded' : c.status, offerName: c.snapshot.offer.name, purchaseId: p?.id ?? null, completedAt: c.completed_at,
     sku: c.snapshot.offer.sku, quantity: c.quantity, currency: c.currency, free: c.snapshot.price.unitAmount === 0 };
 }
 

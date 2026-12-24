@@ -12,10 +12,10 @@ import { DisabledTransport } from '../../src/integrations/mail.ts';
 import { decodeUtf8 } from '../../src/lib/encoding.ts';
 import { listAlerts, resolveAlert } from '../../src/services/alerts.ts';
 import { backfillEvents, reconcileCheckouts, receiveStripeWebhook, replayStripeEvent } from '../../src/services/billing.ts';
-import { getOrder, listUndeliveredOrders } from '../../src/services/orders.ts';
+import { getOrder, listOrders, listUndeliveredOrders } from '../../src/services/orders.ts';
 import { previewImport } from '../../src/services/catalogue-import.ts';
 import * as catalogue from '../../src/services/catalogue.ts';
-import { createCheckout } from '../../src/services/checkout.ts';
+import { createCheckout, getCheckoutStatus } from '../../src/services/checkout.ts';
 import { getInvoice, listInvoices, renderInvoicePdf } from '../../src/services/invoices.ts';
 import { ensureStripeProduct, ensureStripeTaxRate } from '../../src/services/stripe-sync.ts';
 import { freshDatabase } from '../helpers/db.ts';
@@ -390,6 +390,9 @@ describe('refunds and disputes', () => {
     const [sum] = await sql<{ total: number; tax: number }[]>`SELECT sum(i.total)::int AS total, sum(i.tax)::int AS tax FROM customer_invoices i JOIN customers c ON c.id = i.customer_id WHERE c.billing_email = ${email} AND i.kind = 'refund'`;
     expect(sum).toEqual({ total: 274890, tax: 24990 });
     expect((await licences(email))[0]!.status).toBe('revoked');
+    const [paid] = await listOrders(sql, { q: email });
+    expect(paid!.status).toBe('refunded');
+    expect((await getOrder(sql, paid!.id)).steps.map((s) => s.detail).slice(0, 2)).toEqual(['Confirmed, then refunded in full.', 'Delivered, now revoked.']);
   });
 
   it('a failed refund or a dispute on an order that was never delivered is raised too', async () => {
@@ -401,6 +404,12 @@ describe('refunds and disputes', () => {
     fake.disputes.set('dp_2', { id: 'dp_2', charge: `ch_for_${pi}`, payment_intent: pi, status: 'needs_response', reason: 'general', evidence_details: null });
     expect((await hook('charge.dispute.created', { id: 'dp_2' })).outcome).toMatch(/undelivered order/);
     await refund(pi, fake.charges.get(`ch_for_${pi}`)!.amount);
+    // Support and the buyer see a refund, not a failed payment.
+    const [order] = await listOrders(sql, { q: a.id, status: 'refunded' });
+    expect(order!.status).toBe('refunded');
+    expect((await getOrder(sql, a.id)).steps).toEqual([{ label: 'Payment', state: 'stopped', detail: expect.stringMatching(/refunded in full\. No licence/) }]);
+    expect((await getCheckoutStatus(sql, a.id)).status).toBe('refunded');
+    expect(await listOrders(sql, { q: a.id, status: 'failed' })).toEqual([]);
     fake.refunds.set('re_2', { id: 're_2', status: 'failed', payment_intent: pi });
     await hook('refund.failed', { id: 're_2' });
     expect((await listAlerts(sql)).map((x) => x.kind).sort()).toEqual(['dispute_opened', 'refund_failed']);
