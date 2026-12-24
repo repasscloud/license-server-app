@@ -8,7 +8,7 @@ import { buildEnvelope, type Envelope } from '../crypto/envelope.ts';
 import { hmac, sha256Hex } from '../crypto/hashing.ts';
 import { textArray, toBytes, type Db, type Sql, type Tx } from '../db/client.ts';
 import { EffectivePolicySchema, type EffectivePolicy } from '../domain/policy.ts';
-import { getProtocol } from '../domain/protocols.ts';
+import { getProtocol, type LicenseProtocol } from '../domain/protocols.ts';
 import { decodeUtf8, encodeUtf8 } from '../lib/encoding.ts';
 import { AppError, conflict, invalid, notFound } from '../lib/errors.ts';
 import { newId, randomBytes } from '../lib/ids.ts';
@@ -97,11 +97,17 @@ function ownerNames(policy: EffectivePolicy, customer: { kind: string; display_n
 export interface CreatedEntitlement {
   entitlementId: string;
   licenseId: string;
-  activationKeyId: string;
-  activationKey: string;
+  /** Null for offline licences: there is nothing to activate. */
+  activationKey: string | null;
 }
 
-/** Create entitlement + policy snapshot + licence + activation key, inside the caller's tx. */
+export function protocolOf(policy: EffectivePolicy): LicenseProtocol {
+  const protocol = getProtocol(policy.protocolId);
+  if (!protocol) throw new AppError('internal', `protocol ${policy.protocolId} not implemented`);
+  return protocol;
+}
+
+/** Create entitlement + policy snapshot + licence (+ activation key when the protocol has one), inside the caller's tx. */
 export async function createEntitlement(tx: Tx, config: Config, actor: Actor, e: NewEntitlement): Promise<CreatedEntitlement> {
   const policy = EffectivePolicySchema.parse(e.policy);
   const [customer] = await tx<{ kind: string; display_name: string; organisation_name: string | null }[]>`
@@ -120,12 +126,12 @@ export async function createEntitlement(tx: Tx, config: Config, actor: Actor, e:
             ${names.organisationName}, ${names.customerName})`;
   const licenseId = newId('lic');
   await tx`INSERT INTO licenses (id, entitlement_id) VALUES (${licenseId}, ${entitlementId})`;
-  const ak = await storeNewActivationKey(tx, config, licenseId, actor.label);
+  const ak = protocolOf(policy).activation ? await storeNewActivationKey(tx, config, licenseId, actor.label) : null;
   await audit(tx, actor, {
     action: 'entitlement.created', resourceType: 'entitlement', resourceId: entitlementId,
-    detail: { licenseId, customerId: e.customerId, product: policy.product.slug, major: policy.major.majorVersion, edition: policy.edition.wireId, term: policy.term.type, expiresAt, seats: policy.seats, reason: e.snapshotReason },
+    detail: { licenseId, customerId: e.customerId, product: policy.product.slug, major: policy.major.majorVersion, edition: policy.edition.wireId, term: policy.term.type, expiresAt, seats: policy.seats, concurrentUsers: policy.concurrentUsers, reason: e.snapshotReason },
   });
-  return { entitlementId, licenseId, activationKeyId: ak.id, activationKey: ak.key };
+  return { entitlementId, licenseId, activationKey: ak?.key ?? null };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -211,8 +217,7 @@ export async function signLicense(tx: Tx, config: Config, ctx: LicenseContext, a
   if (ctx.expiresAt && ctx.expiresAt.getTime() <= now.getTime() + 1000) {
     throw new LicensingRefusal('subscription_expired', 'This subscription has expired. Renew it to continue using paid features.');
   }
-  const protocol = getProtocol(ctx.policy.protocolId);
-  if (!protocol) throw new AppError('internal', `protocol ${ctx.policy.protocolId} not implemented`);
+  const protocol = protocolOf(ctx.policy);
   const claims = protocol.buildLicenseClaims({
     licenseId: ctx.licenseId,
     customerId: ctx.customerId,
@@ -224,8 +229,9 @@ export async function signLicense(tx: Tx, config: Config, ctx: LicenseContext, a
     issuedAt: now,
     expiresAt: ctx.expiresAt,
     maxActivations: ctx.policy.activationModel === 'device_seats' ? ctx.seats : null,
+    maxConcurrentUsers: ctx.policy.concurrentUsers ?? null,
   });
-  const signers = await loadSigners(tx, config.signingKeks, ctx.productMajorId, protocol.maxSignatures);
+  const signers = await loadSigners(tx, config.signingKeks, ctx.productMajorId, protocol);
   const { envelope, payloadBytes } = await buildEnvelope(protocol.licenseFormat, claims, signers, protocol.maxSignatures);
   const keyIds = signers.map((s) => s.keyId);
   const issuedAt = new Date(Math.floor(now.getTime() / 1000) * 1000);
@@ -254,7 +260,7 @@ async function currentKeysStillEligible(db: Db, ctx: LicenseContext): Promise<bo
   // Same rules as loadSigners(): a key whose trust interval no longer covers the minimum
   // supported release forces a re-sign even while its compatibility row is still marked eligible.
   const sigIds = ctx.currentEnvelope!.signatures.map((s) => s.keyId).sort();
-  const usable = (await usableSigningKeyIds(db, ctx.productMajorId)).sort();
+  const usable = (await usableSigningKeyIds(db, ctx.productMajorId, protocolOf(ctx.policy))).sort();
   return usable.join(',') === sigIds.join(',');
 }
 
@@ -266,9 +272,10 @@ export async function signActivationCertificate(
   actor: Actor,
   now: Date,
 ): Promise<Envelope> {
-  const protocol = getProtocol(ctx.policy.protocolId)!;
+  const protocol = protocolOf(ctx.policy);
+  if (!protocol.activation) throw new AppError('internal', `${protocol.id} has no activation certificates`);
   const lifetime = ctx.policy.certificateLifetimeSeconds;
-  const claims = protocol.buildActivationClaims({
+  const claims = protocol.activation.buildClaims({
     activationId: activation.id,
     licenseId: ctx.licenseId,
     productId: ctx.productSlug,
@@ -277,8 +284,8 @@ export async function signActivationCertificate(
     issuedAt: now,
     expiresAt: lifetime ? new Date(Math.floor(now.getTime() / 1000) * 1000 + lifetime * 1000) : null,
   });
-  const signers = await loadSigners(tx, config.signingKeks, ctx.productMajorId, protocol.maxSignatures);
-  const { envelope, payloadBytes } = await buildEnvelope(protocol.activationFormat, claims, signers, protocol.maxSignatures);
+  const signers = await loadSigners(tx, config.signingKeks, ctx.productMajorId, protocol);
+  const { envelope, payloadBytes } = await buildEnvelope(protocol.activation.format, claims, signers, protocol.maxSignatures);
   const keyIds = signers.map((s) => s.keyId);
   await tx`INSERT INTO license_issuances (license_id, artifact, activation_id, issued_at, payload_sha256, key_ids, reason, actor)
            VALUES (${ctx.licenseId}, 'activation', ${activation.id}, ${new Date(Math.floor(now.getTime() / 1000) * 1000)}, ${await sha256Hex(payloadBytes)}, ${textArray(tx, keyIds)}, 'activation', ${actor.label})`;
@@ -380,7 +387,8 @@ export async function amendEntitlement(sql: Sql, actor: Actor, licenseId: string
 export async function rotateActivationKey(sql: Sql, config: Config, actor: Actor, licenseId: string): Promise<{ licenseId: string; activationKey: string; keyHint: string }> {
   if (actor.type !== 'customer') requirePermission(actor, 'licenses:issue');
   return sql.begin(async (tx) => {
-    await lockLicense(tx, licenseId);
+    const ctx = await lockLicense(tx, licenseId);
+    if (!protocolOf(ctx.policy).activation) throw conflict('This licence works offline and has no activation key');
     await tx`UPDATE activation_keys SET status = 'rotated', rotated_at = now(), reveal_ciphertext = NULL WHERE license_id = ${licenseId} AND status = 'active'`;
     const ak = await storeNewActivationKey(tx, config, licenseId, actor.label);
     // The new key is returned now; the reveal slot is cleared so it is shown exactly once.

@@ -8,10 +8,11 @@
 
 import { z } from 'zod';
 import { getProtocol } from './protocols.ts';
+import { SEATS_UNLIMITED_EDITION } from './seats-claims.ts';
 
 export const TermType = z.enum(['perpetual', 'subscription', 'fixed_term']);
 export const IntervalUnit = z.enum(['day', 'week', 'month', 'year']);
-export const ActivationModel = z.enum(['none', 'device_seats']);
+export const ActivationModel = z.enum(['none', 'device_seats', 'concurrent_users']);
 export const RevocationAction = z.enum(['revoke', 'review', 'none']);
 
 export const EffectivePolicySchema = z
@@ -37,6 +38,8 @@ export const EffectivePolicySchema = z
       graceDays: z.number().int().min(0).max(90),
     }),
     seats: z.number().int().positive().nullable(),
+    /** People using a self-hosted server at once. Snapshots from before server licences have no value: null. */
+    concurrentUsers: z.union([z.number().int().positive(), z.literal('unlimited')]).nullable().default(null),
     transferAllowance: z.number().int().min(0).nullable(),
     certificateLifetimeSeconds: z.number().int().positive().nullable(),
     activationKeyEmail: z.boolean(),
@@ -62,7 +65,7 @@ export interface PolicyRows {
     edition_id: string;
     wire_id: string;
     display_name: string;
-    activation_model: 'none' | 'device_seats';
+    activation_model: z.infer<typeof ActivationModel>;
     ownership: 'individual' | 'organisation' | 'institution';
     transfer_allowance: number | null;
     certificate_lifetime_seconds: number | null;
@@ -74,6 +77,9 @@ export interface PolicyRows {
     term_interval: 'day' | 'week' | 'month' | 'year' | null;
     term_interval_count: number | null;
     seats_per_unit: number | null;
+    concurrent_users_per_unit: number | null;
+    unlimited_users: boolean;
+    /** Quantity multiplies device seats or concurrent users. */
     quantity_scales_seats: boolean;
     trial_days: number | null;
     grace_days: number;
@@ -98,6 +104,10 @@ export function computeEffectivePolicy(rows: PolicyRows, quantity: number, overr
     seats = c.quantity_scales_seats ? perUnit * quantity : perUnit;
   }
   if (overrides.seats !== undefined) seats = overrides.seats;
+  // Computed for every model, so a user limit on a device edition is reported instead of dropped.
+  let concurrentUsers: number | 'unlimited' | null = null;
+  if (c.unlimited_users) concurrentUsers = 'unlimited';
+  else if (c.concurrent_users_per_unit !== null) concurrentUsers = c.quantity_scales_seats ? c.concurrent_users_per_unit * quantity : c.concurrent_users_per_unit;
   let transferAllowance: number | null = null;
   if (deviceSeats) transferAllowance = c.transfer_allowance ?? ep.transfer_allowance ?? major.default_transfer_allowance;
   if (overrides.transferAllowance !== undefined) transferAllowance = overrides.transferAllowance;
@@ -119,6 +129,7 @@ export function computeEffectivePolicy(rows: PolicyRows, quantity: number, overr
       graceDays: c.grace_days,
     },
     seats,
+    concurrentUsers,
     transferAllowance,
     certificateLifetimeSeconds: ep.certificate_lifetime_seconds,
     activationKeyEmail: major.activation_key_email,
@@ -143,10 +154,28 @@ export function validatePolicy(p: EffectivePolicy): PolicyProblem[] {
   if (p.activationModel === 'device_seats' && (p.seats === null || p.seats < 1)) {
     problems.push({ rule: 'seats.required', message: 'Device-seat policies require at least one seat' });
   }
-  if (p.activationModel === 'none' && p.seats !== null) {
+  if (p.activationModel !== 'device_seats' && p.seats !== null) {
     problems.push({ rule: 'seats.forbidden', message: 'Seats are only meaningful with device-seat activation' });
   }
+  if (p.activationModel === 'concurrent_users' && p.concurrentUsers === null) {
+    problems.push({ rule: 'users.required', message: 'Set the number of concurrent users, or mark the component as unlimited' });
+  }
+  if (p.activationModel !== 'concurrent_users' && p.concurrentUsers !== null) {
+    problems.push({ rule: 'users.forbidden', message: 'Concurrent users only apply to concurrent-user editions' });
+  }
   return problems;
+}
+
+/** A minimal valid component, used to check an edition policy before any offer sells it. */
+export function probeComponent(model: z.infer<typeof ActivationModel>, wireId: string): PolicyRows['component'] {
+  const users = model === 'concurrent_users';
+  const trial = users && wireId === 'trial';
+  return {
+    id: 'probe', term_type: trial ? 'fixed_term' : 'perpetual', term_interval: trial ? 'day' : null, term_interval_count: trial ? 1 : null,
+    seats_per_unit: model === 'device_seats' ? 1 : null,
+    concurrent_users_per_unit: users && wireId !== SEATS_UNLIMITED_EDITION ? 1 : null, unlimited_users: users && wireId === SEATS_UNLIMITED_EDITION,
+    quantity_scales_seats: false, trial_days: null, grace_days: 0, transfer_allowance: null, refund_action: 'revoke', dispute_action: 'review',
+  };
 }
 
 /** Offer-level validation that spans components and prices. */
@@ -167,7 +196,7 @@ export function validateOfferShape(input: {
   if (input.billing === 'recurring' && !hasSubscription) out.push({ rule: 'offer.billing.recurring', message: 'Recurring billing requires at least one subscription component' });
   if (input.billing !== 'recurring' && hasSubscription) out.push({ rule: 'offer.billing.subscription', message: 'Subscription components require recurring billing' });
   if (input.maxQuantity > 1 && components.some((c) => !c.quantityScalesSeats)) {
-    out.push({ rule: 'offer.quantity', message: 'Quantities above 1 are only allowed when every component scales seats by quantity' });
+    out.push({ rule: 'offer.quantity', message: 'Quantities above 1 are only allowed when every component scales its seats or users by quantity' });
   }
   for (const c of components) for (const p of validatePolicy(c.policy)) out.push({ rule: p.rule, message: `${c.policy.product.slug} v${c.policy.major.majorVersion} ${c.policy.edition.wireId}: ${p.message}` });
   return out;

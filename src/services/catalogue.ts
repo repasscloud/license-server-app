@@ -4,7 +4,7 @@
 
 import { z } from 'zod';
 import type { Db, Sql, Tx } from '../db/client.ts';
-import { computeEffectivePolicy, validateOfferShape, validatePolicy, validatePrice, type EffectivePolicy, type PolicyProblem, type PolicyRows } from '../domain/policy.ts';
+import { ActivationModel, computeEffectivePolicy, probeComponent, validateOfferShape, validatePolicy, validatePrice, type EffectivePolicy, type PolicyProblem, type PolicyRows } from '../domain/policy.ts';
 import { getProtocol, implementedProtocolIds } from '../domain/protocols.ts';
 import { AppError, conflict, invalid, notFound } from '../lib/errors.ts';
 import { newId } from '../lib/ids.ts';
@@ -162,7 +162,12 @@ export async function updateMajor(sql: Sql, actor: Actor, id: string, raw: unkno
     if (!m) throw notFound('Product major');
     if (input.protocolId && input.protocolId !== m.protocol_id) {
       if (m.status !== 'draft') throw conflict('The wire protocol of a major cannot change after it is activated; create a new major');
-      if (!getProtocol(input.protocolId)) throw invalid(`Protocol ${input.protocolId} is not implemented`);
+      const next = getProtocol(input.protocolId);
+      if (!next) throw invalid(`Protocol ${input.protocolId} is not implemented`);
+      const eligible = await tx<{ id: string; algorithm: string }[]>`
+        SELECT k.id, k.algorithm FROM key_compatibilities c JOIN signing_keys k ON k.id = c.signing_key_id WHERE c.product_major_id = ${id} AND c.eligible`;
+      const unusable = eligible.filter((k) => !(next.signatureAlgorithms as readonly string[]).includes(k.algorithm));
+      if (unusable.length) throw conflict(`${next.id} clients cannot verify ${unusable.map((k) => `${k.id} (${k.algorithm})`).join(', ')}; make the key ineligible for this major first`);
     }
     await tx`UPDATE product_majors SET
       status = coalesce(${input.status ?? null}, status),
@@ -222,7 +227,7 @@ export const EditionPolicyInput = z.object({
   productMajorId: z.string().min(1),
   editionId: z.string().min(1),
   displayName: text(100).min(1),
-  activationModel: z.enum(['none', 'device_seats']),
+  activationModel: ActivationModel,
   ownership: z.enum(['individual', 'organisation', 'institution']).default('individual'),
   transferAllowance: z.number().int().min(0).max(1000).nullable().default(null),
   certificateLifetimeSeconds: z.number().int().min(3600).max(10 * 365 * 86400).nullable().default(null),
@@ -252,11 +257,11 @@ export async function upsertEditionPolicy(sql: Sql, actor: Actor, raw: unknown) 
       await tx`INSERT INTO product_edition_policies (id, product_major_id, edition_id, display_name, activation_model, ownership, transfer_allowance, certificate_lifetime_seconds, offline_policy, status)
                VALUES (${id}, ${input.productMajorId}, ${input.editionId}, ${input.displayName}, ${input.activationModel}, ${input.ownership}, ${input.transferAllowance}, ${input.certificateLifetimeSeconds}, ${input.offlinePolicy}, ${input.status})`;
     }
-    // Validate the edition against its protocol with a perpetual probe component, then
+    // Validate the edition against its protocol with a minimal probe component, then
     // re-validate every offer component that uses it. Existing entitlements are unaffected
     // (they carry immutable snapshots).
     const probe = await loadPolicyRows(tx, id, null);
-    const probeProblems = validatePolicy(computeEffectivePolicy({ ...probe, component: { ...probe.component, term_type: 'perpetual' } }, 1));
+    const probeProblems = validatePolicy(computeEffectivePolicy(probe, 1));
     if (probeProblems.length) throw problemsError(probeProblems);
     const comps = await tx<{ id: string; offer_id: string; sku: string; status: string }[]>`
       SELECT c.id, c.offer_id, o.sku, o.status FROM offer_entitlement_components c JOIN offers o ON o.id = c.offer_id
@@ -285,11 +290,7 @@ export async function loadPolicyRows(db: Db, editionPolicyId: string, componentI
     JOIN products p ON p.id = m.product_id
     WHERE ep.id = ${editionPolicyId}`;
   if (!r) throw notFound('Edition policy');
-  let component: PolicyRows['component'] = {
-    id: 'probe', term_type: 'perpetual', term_interval: null, term_interval_count: null,
-    seats_per_unit: r.activation_model === 'device_seats' ? 1 : null, quantity_scales_seats: false,
-    trial_days: null, grace_days: 0, transfer_allowance: null, refund_action: 'revoke', dispute_action: 'review',
-  };
+  let component = probeComponent(r.activation_model as PolicyRows['editionPolicy']['activation_model'], r.wire_id as string);
   let offer: PolicyRows['offer'] = null;
   if (componentId) {
     const [c] = await db<(PolicyRows['component'] & { offer_id: string; sku: string })[]>`
@@ -306,7 +307,7 @@ export async function loadPolicyRows(db: Db, editionPolicyId: string, componentI
     },
     editionPolicy: {
       id: r.ep_id as string, edition_id: r.edition_id as string, wire_id: r.wire_id as string, display_name: r.display_name as string,
-      activation_model: r.activation_model as 'none' | 'device_seats', ownership: r.ownership as 'individual' | 'organisation' | 'institution',
+      activation_model: r.activation_model as PolicyRows['editionPolicy']['activation_model'], ownership: r.ownership as 'individual' | 'organisation' | 'institution',
       transfer_allowance: r.ep_transfer as number | null, certificate_lifetime_seconds: r.certificate_lifetime_seconds as number | null,
       offline_policy: r.offline_policy as 'indefinite' | 'periodic_check',
     },
@@ -324,14 +325,23 @@ export const ComponentInput = z.object({
   termType: z.enum(['perpetual', 'subscription', 'fixed_term']),
   termInterval: z.enum(['day', 'week', 'month', 'year']).nullable().default(null),
   termIntervalCount: z.number().int().min(1).max(120).nullable().default(null),
+  /** Devices per unit (device_seats editions). */
   seatsPerUnit: z.number().int().min(1).max(100000).nullable().default(null),
+  /** People using a self-hosted server at once, per unit (concurrent_users editions). */
+  concurrentUsersPerUnit: z.number().int().min(1).max(100000).nullable().default(null),
+  /** Unlimited is always explicit; it is never inferred from a missing number. */
+  unlimitedUsers: z.boolean().default(false),
+  /** Multiply the seats or users by the quantity bought: 5 users x 2 = one 10-user licence. */
   quantityScalesSeats: z.boolean().default(false),
   trialDays: z.number().int().min(1).max(730).nullable().default(null),
   graceDays: z.number().int().min(0).max(90).default(0),
   transferAllowance: z.number().int().min(0).max(1000).nullable().default(null),
   refundAction: z.enum(['revoke', 'review', 'none']).default('revoke'),
   disputeAction: z.enum(['revoke', 'review', 'none']).default('review'),
-}).strict();
+}).strict().refine((c) => [c.seatsPerUnit !== null, c.concurrentUsersPerUnit !== null, c.unlimitedUsers].filter(Boolean).length <= 1,
+  { message: 'Set only one of seatsPerUnit, concurrentUsersPerUnit and unlimitedUsers' })
+  .refine((c) => !c.quantityScalesSeats || c.seatsPerUnit !== null || c.concurrentUsersPerUnit !== null,
+    { message: 'quantityScalesSeats needs seatsPerUnit or concurrentUsersPerUnit' });
 
 export const CreateOfferInput = z.object({
   sku: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/),
@@ -395,9 +405,9 @@ export async function createOffer(sql: Sql, actor: Actor, raw: unknown) {
       const ep = await tx`SELECT 1 FROM product_edition_policies WHERE id = ${c.editionPolicyId} AND status = 'active'`;
       if (!ep.length) throw notFound(`Active edition policy ${c.editionPolicyId}`);
       await tx`INSERT INTO offer_entitlement_components (id, offer_id, edition_policy_id, position, term_type, term_interval, term_interval_count, seats_per_unit,
-                         quantity_scales_seats, trial_days, grace_days, transfer_allowance, refund_action, dispute_action)
+                         concurrent_users_per_unit, unlimited_users, quantity_scales_seats, trial_days, grace_days, transfer_allowance, refund_action, dispute_action)
                VALUES (${newId('ocp')}, ${id}, ${c.editionPolicyId}, ${pos++}, ${c.termType}, ${c.termInterval}, ${c.termIntervalCount}, ${c.seatsPerUnit},
-                       ${c.quantityScalesSeats}, ${c.trialDays}, ${c.graceDays}, ${c.transferAllowance}, ${c.refundAction}, ${c.disputeAction})`;
+                       ${c.concurrentUsersPerUnit}, ${c.unlimitedUsers}, ${c.quantityScalesSeats}, ${c.trialDays}, ${c.graceDays}, ${c.transferAllowance}, ${c.refundAction}, ${c.disputeAction})`;
     }
     await validateOrganisationDetails(tx, id, input.organisationDetails);
     const problems = await validateOfferComponents(tx, id, input);

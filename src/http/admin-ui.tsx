@@ -777,7 +777,7 @@ adminUi.post('/customers/:id/grant', action(async (c, f) => {
     title: 'Entitlements granted',
     body: (
       <div class="card"><h1>Entitlements granted</h1><p>Activation keys are shown <b>once</b>. Deliver them through a secure channel; they can be rotated later but not recovered.</p>
-        <table><thead><tr><th>Licence</th><th>Activation key</th></tr></thead><tbody>{r.entitlements.map((e) => <tr><td><a href={`/admin/licenses/${e.licenseId}`}><code>{e.licenseId}</code></a></td><td><code class="secret">{e.activationKey}</code></td></tr>)}</tbody></table>
+        <table><thead><tr><th>Licence</th><th>Activation key</th></tr></thead><tbody>{r.entitlements.map((e) => <tr><td><a href={`/admin/licenses/${e.licenseId}`}><code>{e.licenseId}</code></a></td><td>{e.activationKey === null ? 'Not needed (offline licence file)' : <code class="secret">{e.activationKey}</code>}</td></tr>)}</tbody></table>
         <p><a href={`/admin/customers/${c.req.param('id')}`}>Back to customer</a></p></div>
     ),
   });
