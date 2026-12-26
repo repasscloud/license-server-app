@@ -71,9 +71,10 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
         <div><label for="td">Days to pay (0: with each order)</label><input id="td" name="termsDays" type="number" min={0} max={365} value={String(a.termsDays)} required list="usual-terms" /><datalist id="usual-terms"><option value="0" /><option value="14" /><option value="30" /></datalist></div>
         <div><label for="cl">Credit limit, {a.currency.toUpperCase()} (empty: no account)</label><input id="cl" name="creditLimit" inputmode="decimal" value={a.creditLimit === null ? '' : moneyInput(a.creditLimit, a.currency)} /></div></div>
         <p class="muted">With an account, licences are issued before payment, up to the limit. Without one, an invoiced licence is issued when you record its payment. Changes apply to new orders.</p><button type="submit">Save terms</button></form> : null}
-      {a.returns.length ? <><h2>Returns to decide</h2>{a.returns.map((r) => <form class="card" method="post" action={`/admin/partner-returns/${r.id}`}><Csrf token={csrf} /><input type="hidden" name="partnerId" value={id} />
+      {a.returns.length ? <><h2>Returns</h2>{a.returns.map((r) => <form class="card" method="post" action={`/admin/partner-returns/${r.id}`}><Csrf token={csrf} /><input type="hidden" name="partnerId" value={id} />
         <p><strong>{r.product} for {r.organisation_name}</strong>, asked {fmt(r.requested_at)} by {r.requested_by}</p><p>Reason: {r.reason}</p><p>If you approve: {outcomeText(r, r.currency, true)} The licence ends at once.</p>
-        {edit ? <><label for={`no-${r.id}`}>Note (sent to them if you decline)</label><input id={`no-${r.id}`} name="note" required maxlength={500} /><button name="decision" value="approve" type="submit">Approve</button> <button class="secondary" name="decision" value="decline" type="submit">Decline</button></> : null}</form>)}</> : null}
+        {r.status === 'customer' ? <p class="muted">The customer moved this licence and must agree first. Nothing to do yet.</p> : r.customer_agreed_at ? <p>The customer agreed on {fmt(r.customer_agreed_at)}.</p> : null}
+        {edit && r.status === 'requested' ? <><label for={`no-${r.id}`}>Note (sent to them if you decline)</label><input id={`no-${r.id}`} name="note" required maxlength={500} /><button name="decision" value="approve" type="submit">Approve</button> <button class="secondary" name="decision" value="decline" type="submit">Decline</button></> : null}</form>)}</> : null}
       {a.credit < 0 ? <p>They spent <strong>{money(-a.credit, a.currency)}</strong> of credit that was later taken back. It comes off their next credit.</p> : null}
       {a.otherCredit.map((o) => <p>They also have <strong>{money(o.balance, o.currency)}</strong> of credit. To pay it out, set their currency back to {o.currency.toUpperCase()} first.</p>)}
       {a.credit > 0 ? <><h2>Account credit</h2><p>They have <strong>{money(a.credit, a.currency)}</strong> to spend. Their next order uses it first.</p>
@@ -139,7 +140,7 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
   }));
   ui.post('/partner-returns/:id', action(async (c, f) => {
     const r = await decideReturn(db(c), c.get('deps').config, c.get('actor'), c.req.param('id')!, { decision: f.decision, note: f.note ?? '' });
-    return back(c, `/admin/partners/${f.partnerId}`, r.status === 'done' ? 'Return approved' : 'Return declined');
+    return back(c, `/admin/partners/${f.partnerId}`, r.status === 'done' ? 'Return approved' : r.status === 'customer' ? 'The licence has moved, so we asked the customer to agree first' : 'Return declined');
   }));
   ui.post('/partners/:id/credit-payments', action(async (c, f) => {
     const id = c.req.param('id')!, live = c.get('deps').stripe.livemode, { currency } = await accounts.staffAccount(db(c), c.get('actor'), id, live);

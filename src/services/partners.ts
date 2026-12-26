@@ -92,7 +92,7 @@ export async function updatePartner(sql: Sql, actor: Actor, partnerId: string, r
     if (!p) throw notFound('Partner');
     // Limits and invoices are amounts in the old currency, and only resellers have them.
     const change = (input.currency ?? p.currency) !== p.currency || (p.kind === 'reseller' && (input.kind ?? p.kind) !== 'reseller'); // going back to reselling is always possible
-    if (change && (await tx`SELECT 1 FROM partner_returns WHERE partner_id = ${partnerId} AND status = 'requested'`).length) throw conflict('Decide the return that this partner is waiting for first');
+    if (change && (await tx`SELECT 1 FROM partner_returns WHERE partner_id = ${partnerId} AND status IN ('requested', 'customer')`).length) throw conflict('Decide the return that this partner is waiting for first');
     if (change && (p.terms_days > 0 || (await tx`SELECT 1 FROM partner_order_balances WHERE partner_id = ${partnerId} AND owed > 0`).length || (await tx`SELECT 1 FROM partner_credit WHERE partner_id = ${partnerId} AND currency = ${p.currency} AND balance <> 0`).length)) throw conflict('Set this partner back to paying with each order, settle its invoices and pay out its credit before you change its kind or currency');
     await tx`UPDATE partners SET kind = ${input.kind ?? p.kind}, support_email = ${input.supportEmail ?? p.support_email}, currency = ${input.currency ?? p.currency} WHERE customer_id = ${partnerId}`;
     if (p.kind === 'reseller' && (input.kind ?? p.kind) !== 'reseller') await returnRenewals(tx, actor, partnerId);

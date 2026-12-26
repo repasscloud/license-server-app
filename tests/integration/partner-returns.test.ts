@@ -115,7 +115,9 @@ describe('within 7 days', () => {
   it('not while the customer has left, or the payment is disputed', async () => {
     const o = await order();
     await sql`UPDATE partner_relationships SET status = 'ended', ended_at = now() WHERE partner_id = ${id}`;
-    await expect(giveBack(o)).rejects.toThrow(/no longer works with you/);
+    await sql`UPDATE customers SET status = 'disabled' WHERE id = ${health}`;
+    await expect(giveBack(o)).rejects.toThrow(/cannot be asked/);
+    await sql`UPDATE customers SET status = 'active' WHERE id = ${health}`;
     await sql`UPDATE partner_relationships SET status = 'active', ended_at = NULL WHERE partner_id = ${id}`;
     await sql`UPDATE purchases SET status = 'disputed' WHERE id = (SELECT purchase_id FROM partner_orders WHERE id = ${o})`;
     await expect(giveBack(o)).rejects.toThrow(/cannot be returned/);
@@ -261,7 +263,7 @@ describe('pages', () => {
     await submit(c, `${p}/${late}`, `${p}/${late}/return`, { reason: 'Late', removed: 'on' });
     const s = await signInStaff(env, sql, config), page = `/admin/partners/${id}`;
     const html = await (await s.request(page)).text();
-    expect(html).toMatch(/Returns to decide[\s\S]*Late[\s\S]*comes off what they owe/);
+    expect(html).toMatch(/Returns<\/h2>[\s\S]*Late[\s\S]*comes off what they owe/);
     const r = /partner-returns\/(prr_[^/"]+)/.exec(html)![1]!;
     expect(await submit(s, page, `/admin/partner-returns/${r}`, { partnerId: id, decision: 'approve', note: 'Fine' })).toMatch(/Return approved/);
     expect((await get(late)).state).toBe('refunded');
@@ -430,13 +432,12 @@ describe('money that moves twice', () => {
     const [e] = await sql`SELECT e.supplied_by, e.support_by, e.renewal_by FROM entitlements e JOIN purchase_lines pl ON pl.id = e.purchase_line_id JOIN partner_orders o ON o.purchase_id = pl.purchase_id WHERE o.id = ${o}`;
     expect(e).toEqual({ supplied_by: id, support_by: id, renewal_by: null });
   });
-  it('a late return cannot be approved once the customer chose someone else to help', async () => {
+  it('a late return needs the customer once it chose someone else to help', async () => {
     const { o } = await byCard(); await giveBack(o, at(8));
     const l = (await get(o)).licence_ids[0]!;
     await sql`UPDATE entitlements SET support_by = NULL WHERE id = (SELECT entitlement_id FROM licenses WHERE id = ${l})`;
-    await expect(decide(o, 'approve')).rejects.toThrow(/someone else looks after/);
+    expect(await decide(o, 'approve')).toEqual({ status: 'customer' });
     expect(await licence(o)).toBe('active');
-    await decide(o, 'decline');
   });
   it('staff still see the account of a partner that stopped reselling', async () => {
     await accounts.setTerms(sql, admin, id, { termsDays: 0, creditLimit: null });
@@ -446,7 +447,7 @@ describe('money that moves twice', () => {
     await sql`INSERT INTO partner_agreement_acceptances (partner_id, agreement_id, accepted_by, accepted_email, accepted_name) VALUES (${id}, current_partner_agreement('sales'), ${kim.id}, ${kim.label}, 'Kim')`;
     await giveBack(o, at(8));
     const s = await signInStaff(env, sql, config), page = `/admin/partners/${id}`, html = await (await s.request(page)).text(), r = (await get(o)).return!.id;
-    expect(html).toContain('Returns to decide'); expect(html).not.toContain('Save terms');
+    expect(html).toContain('Returns</h2>'); expect(html).not.toContain('Save terms');
     expect(await submit(s, page, `/admin/partner-returns/${r}`, { partnerId: id, decision: 'approve', note: 'Fine' })).toMatch(/Return approved/);
     expect(await (await s.request(page)).text()).toContain('Pay it to their bank instead');
     const never = await approvedPartner(sql, 'Never Sold', kim, 'referral');

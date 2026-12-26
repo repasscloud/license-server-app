@@ -61,6 +61,12 @@ cost a customer a licence.
    enough credit. Staff refund it, or collect the missing amount and record it. Each step is in `audit_events` as
    `partner.credit_reserved`, `credit_released`, `credit_consumed`, `held_payment`, `held_collected` or `held_refunded`.
 
+12. **Money belongs to whoever made the sale; the licence is managed by the customer's current partner.** The seller can ask to return a
+   licence for its current term even after the customer moved it or left. Then `partner_returns` waits in status `customer`: a manager
+   of the customer must agree, with an authenticator code, within 14 days. The usual rules follow: at once if the seller asked within 7
+   days, otherwise staff decide. Declined or unanswered, nothing changes. The current partner is told each time, without the seller's
+   name or any price. The refund or credit goes to the seller. A later term is another sale, so the seller cannot return it.
+
 ## Consequences
 
 - Existing licences need no backfill: no supplier means direct, which is true of all of them.
