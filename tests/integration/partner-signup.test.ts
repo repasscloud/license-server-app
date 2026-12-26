@@ -133,6 +133,11 @@ describe('staff', () => {
     expect((await (await api.request(`/api/admin/v1/partners/${id}`, { token })).json() as { status: string }).status).toBe('applied');
     const res = await api.request(`/api/admin/v1/partners/${id}/decision`, { method: 'POST', token, json: { decision: 'approve', reason: 'Checked' }, headers: { 'idempotency-key': 'approve-api-co' } });
     expect(res.status, await res.clone().text()).toBe(200);
+    // A token that may only manage partners still learns that its change was made.
+    const { token: manage } = await bootstrapAdminToken(sql, config, ['partners:manage']);
+    const patched = await api.request(`/api/admin/v1/partners/${id}`, { method: 'PATCH', token: manage, json: { supportEmail: 'New@api.example' } });
+    expect(patched.status, await patched.clone().text()).toBe(200);
+    expect(await patched.json()).toMatchObject({ partnerId: id, kind: 'reseller', supportEmail: 'new@api.example' });
     const { token: weak } = await bootstrapAdminToken(sql, config, ['customers:read']);
     expect((await api.request('/api/admin/v1/partners', { token: weak })).status).toBe(403);
   });

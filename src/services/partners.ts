@@ -80,14 +80,15 @@ export async function decidePartner(sql: Sql, config: Config, actor: Actor, part
 
 export const PartnerUpdate = z.object({ kind: kind.optional(), supportEmail: email.optional() }).strict();
 /** Staff may correct the support address or move a partner to another kind, which has its own agreement to accept. */
-export async function updatePartner(sql: Sql, actor: Actor, partnerId: string, raw: unknown): Promise<void> {
+export async function updatePartner(sql: Sql, actor: Actor, partnerId: string, raw: unknown): Promise<{ partnerId: string; kind: string; supportEmail: string | null }> {
   requireHighRisk(actor, 'partners:manage');
   const input = PartnerUpdate.parse(raw);
-  await sql.begin(async (tx) => {
+  return sql.begin(async (tx) => {
     const [p] = await tx<{ kind: string; support_email: string | null }[]>`SELECT kind, support_email FROM partners WHERE customer_id = ${partnerId} FOR UPDATE`;
     if (!p) throw notFound('Partner');
     await tx`UPDATE partners SET kind = ${input.kind ?? p.kind}, support_email = ${input.supportEmail ?? p.support_email} WHERE customer_id = ${partnerId}`;
     await audit(tx, actor, { action: 'partner.updated', resourceType: 'partner', resourceId: partnerId, detail: { kindFrom: p.kind, kindTo: input.kind ?? p.kind, supportEmailChanged: !!input.supportEmail && input.supportEmail !== p.support_email } });
+    return { partnerId, kind: input.kind ?? p.kind, supportEmail: input.supportEmail ?? p.support_email };
   });
 }
 

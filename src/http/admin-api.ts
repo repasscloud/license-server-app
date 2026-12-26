@@ -191,7 +191,7 @@ adminApi.post('/portal-users/:userId/reset-mfa', mutation(200, async (c, b) => (
 // --- partners --------------------------------------------------------------------------------
 adminApi.get('/partners', async (c) => c.json({ data: await partners.listPartners(c.get('deps').sql, actor(c)) }));
 adminApi.get('/partners/:id', async (c) => c.json(await partners.getPartner(c.get('deps').sql, actor(c), c.req.param('id'))));
-adminApi.patch('/partners/:id', mutation(200, async (c, b) => (await partners.updatePartner(c.get('deps').sql, actor(c), c.req.param('id')!, b), partners.getPartner(c.get('deps').sql, actor(c), c.req.param('id')!))));
+adminApi.patch('/partners/:id', mutation(200, (c, b) => partners.updatePartner(c.get('deps').sql, actor(c), c.req.param('id')!, b)));
 adminApi.post('/partners/:id/decision', mutation(200, (c, b) => partners.decidePartner(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!, b)));
 adminApi.get('/partner-agreements', async (c) => c.json({ data: await partners.listAgreements(c.get('deps').sql, actor(c)) }));
 adminApi.put('/partner-agreements/:kind/draft', mutation(200, (c, b) => partners.saveAgreementDraft(c.get('deps').sql, actor(c), c.req.param('kind')!, b)));
