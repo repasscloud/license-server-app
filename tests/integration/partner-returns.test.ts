@@ -261,7 +261,7 @@ describe('pages', () => {
     await submit(c, `${p}/${late}`, `${p}/${late}/return`, { reason: 'Late', removed: 'on' });
     const s = await signInStaff(env, sql, config), page = `/admin/partners/${id}`;
     const html = await (await s.request(page)).text();
-    expect(html).toMatch(/Returns to decide[\s\S]*Late/);
+    expect(html).toMatch(/Returns to decide[\s\S]*Late[\s\S]*comes off what they owe/);
     const r = /partner-returns\/(prr_[^/"]+)/.exec(html)![1]!;
     expect(await submit(s, page, `/admin/partner-returns/${r}`, { partnerId: id, decision: 'approve', note: 'Fine' })).toMatch(/Return approved/);
     expect((await get(late)).state).toBe('refunded');

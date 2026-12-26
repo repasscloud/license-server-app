@@ -39,12 +39,14 @@ function split(o: LockedOrder, inTime: boolean, cost: number): Split {
   return { refund: 0, off: o.owed, credit: paid - kept, cost: kept };
 }
 
-export function outcomeText(s: Split, currency: string): string {
+/** Written to the reseller, or about it for staff. */
+export function outcomeText(s: Split, currency: string, staff = false): string {
+  const your = staff ? 'their' : 'your', you = staff ? 'they' : 'you';
   const m = (n: number) => money(n, currency);
   return [
-    ...(s.refund ? [`${m(s.refund)} goes back to your card, usually within 10 business days.`] : []),
-    ...(s.off ? [`${m(s.off)} comes off what you owe.`] : []),
-    ...(s.credit ? [`${m(s.credit)} is added to your account credit.`] : []),
+    ...(s.refund ? [`${m(s.refund)} goes back to ${your} card, usually within 10 business days.`] : []),
+    ...(s.off ? [`${m(s.off)} comes off what ${you} owe.`] : []),
+    ...(s.credit ? [`${m(s.credit)} is added to ${your} account credit.`] : []),
     ...(s.cost ? [`We keep the card processing cost of ${m(s.cost)}.`] : []),
   ].join(' ');
 }

@@ -72,6 +72,16 @@ Everything is on the partner's page (**Partners**, then the reseller), and in th
 - **Overdue:** an overdue invoice stops new invoiced orders, but not card orders. Suspend the reseller to stop both. A suspended reseller still sees
   what it owes.
 
+## Returns from resellers
+
+- **Within 7 days of delivery** the reseller logs it and it is settled at once: the card is refunded, or the amount comes off what they owe.
+  Money that was already paid by bank, or from credit, becomes account credit in full.
+- **After 7 days** you get an alert. Approve or decline it on the partner's page. Approving turns what they paid into account credit, less the fee
+  Stripe charged for that payment.
+- Either way the licence ends. An offline licence file keeps working until it is removed, so the reseller confirms that it was.
+- **Credit** is used first on their next order. To send it to their bank instead, make the transfer, then record it under **Account credit**.
+- **A card refund that Stripe keeps refusing** raises "A background job gave up (partner.refund_card)". Fix the cause, then retry the job.
+
 ## Email (MailerSend)
 
 | Status | Meaning | Action |
