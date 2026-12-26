@@ -47,6 +47,10 @@ cost a customer a licence.
    `renewal_by` start with the supplier and move by two separate customer decisions, each recorded in `licence_handovers`. A
    partner reaches the licences it supports now, plus any the customer granted. Ending a relationship hands both duties to
    RePass Cloud and revokes grants, but never touches a licence, an order or what is owed.
+10. **Commission is read from the payment, never stored as a balance.** A code on the order freezes the partner and its rate in the
+   checkout. When the order is paid, `partner_commissions` records it once. The view `partner_commission_values` works out what it
+   is worth now, so a refund or dispute counts however late it comes. `commission_payments` is an append-only list of what staff paid.
+   Only the first payment of an order earns commission: renewals, and orders that start with a free trial, earn none.
 
 ## Consequences
 

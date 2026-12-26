@@ -29,7 +29,7 @@ export const PartnerHome = ({ w, customers, invitations, csrf }: { w: { id: stri
   const manage = w.role === 'owner' || w.role === 'admin';
   const orders = w.kind === 'reseller' && w.role !== 'member';
   return <>
-    <div class="page-head"><div><h1>{w.name}</h1><p class="muted">{KIND_TEXT[w.kind]} · {orders ? <><a href={`/portal/partner/${w.id}/orders`}>Orders</a> · </> : null}<a href={`/portal/partner/${w.id}/prices`}>{w.kind === 'reseller' ? 'Your prices' : 'Your commission'}</a> · <a href={`/portal/partner/${w.id}/agreement`}>Agreement</a></p></div>{orders && customers.length ? <a class="button" href={`/portal/partner/${w.id}/orders/new`}>New order</a> : null}</div>
+    <div class="page-head"><div><h1>{w.name}</h1><p class="muted">{KIND_TEXT[w.kind]} · {w.kind !== 'reseller' && w.role !== 'member' ? <><a href={`/portal/partner/${w.id}/commissions`}>Commission</a> · </> : null}{orders ? <><a href={`/portal/partner/${w.id}/orders`}>Orders</a> · </> : null}<a href={`/portal/partner/${w.id}/prices`}>{w.kind === 'reseller' ? 'Your prices' : 'Your rates'}</a> · <a href={`/portal/partner/${w.id}/agreement`}>Agreement</a></p></div>{orders && customers.length ? <a class="button" href={`/portal/partner/${w.id}/orders/new`}>New order</a> : null}</div>
     <section class="card"><h2>Customers</h2>
       {customers.length ? <div class="table-wrap"><table><thead><tr><th>Customer</th><th>Licences you can see</th><th>Since</th></tr></thead><tbody>
         {customers.map((c) => <tr><td><a href={`/portal/partner/${w.id}/customers/${c.customer_id}`}>{c.name}</a>{c.waiting ? <span class="muted"> · request waiting</span> : null}</td><td>{c.licences}</td><td class="nowrap">{longDate(c.since)}</td></tr>)}

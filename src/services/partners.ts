@@ -101,10 +101,13 @@ export async function updatePartner(sql: Sql, actor: Actor, partnerId: string, r
 
 export async function listPartners(db: Db, actor: Actor, livemode: boolean) {
   requirePermission(actor, 'partners:read');
-  return [...await db<{ customer_id: string; name: string; kind: PartnerKind; status: Status; created_at: Date; customers: number; accepted: boolean; currency: string; owed: number; overdue: number }[]>`
+  return [...await db<{ customer_id: string; name: string; kind: PartnerKind; status: Status; created_at: Date; customers: number; accepted: boolean; currency: string; owed: number; overdue: number; commission: { currency: string; owed: number }[] }[]>`
     SELECT p.customer_id, coalesce(c.organisation_name, c.display_name) AS name, p.kind, p.status, p.created_at, p.currency,
       (SELECT coalesce(sum(owed), 0)::bigint FROM partner_order_balances WHERE partner_id = p.customer_id AND livemode = ${livemode}) AS owed,
       (SELECT coalesce(sum(owed), 0)::bigint FROM partner_order_balances WHERE partner_id = p.customer_id AND livemode = ${livemode} AND due_at < now()) AS overdue,
+      (SELECT coalesce(jsonb_agg(jsonb_build_object('currency', y.currency, 'owed', y.owed) ORDER BY y.currency), '[]') FROM (SELECT currency, sum(amount)::bigint AS owed FROM (
+        SELECT currency, amount FROM partner_commission_values WHERE partner_id = p.customer_id AND livemode = ${livemode} AND earned_at <= now()
+        UNION ALL SELECT currency, -amount FROM commission_payments WHERE partner_id = p.customer_id AND livemode = ${livemode}) z GROUP BY currency HAVING sum(amount) > 0) y) AS commission,
       (SELECT count(*)::int FROM partner_relationships r WHERE r.partner_id = p.customer_id AND r.status = 'active') AS customers,
       EXISTS (SELECT 1 FROM partner_agreement_acceptances x WHERE x.partner_id = p.customer_id AND x.agreement_id = current_partner_agreement(p.kind)) AS accepted
     FROM partners p JOIN customers c ON c.id = p.customer_id ORDER BY p.status = 'applied' DESC, lower(coalesce(c.organisation_name, c.display_name))`];

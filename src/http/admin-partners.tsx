@@ -9,6 +9,8 @@ import { listProducts } from '../services/catalogue.ts';
 import { listRates, percent, RATE_RANGE, setPartnerRate } from '../services/partner-rates.ts';
 import { decideReturn, outcomeText } from '../services/partner-returns.ts';
 import { staffOrders, staffUnpaidOrders } from '../services/partner-orders.ts';
+import { correctCommissionPayment, payCommission, staffCommissions } from '../services/commissions.ts';
+import { Sales, Totals } from '../views/commissions.tsx';
 import { partnerLicences } from '../services/handover.ts';
 import { toCsv } from '../lib/csv.ts';
 import * as accounts from '../services/partner-accounts.ts';
@@ -40,8 +42,8 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
     return render(c, { title: 'Partners', body: <>
       <div class="page-head"><h1>Partners</h1><p><a class="button secondary" href="/admin/partners/rates">Rates</a> <a class="button secondary" href="/admin/partners/agreements">Agreements</a></p></div>
       {c.get('deps').config.partnersEnabled ? null : <p class="card">The partner programme is switched off here. Partners cannot apply or sign in to a workspace until <code>PARTNERS_ENABLED</code> is <code>true</code>.</p>}
-      {rows.length ? <div class="table-wrap"><table><thead><tr><th>Partner</th><th>Kind</th><th>Status</th><th>Agreement</th><th>Customers</th><th>Owes</th><th>Applied</th></tr></thead><tbody>
-        {rows.map((r) => <tr><td><a href={`/admin/partners/${r.customer_id}`}>{r.name}</a></td><td>{KIND_TEXT[r.kind]}</td><td><Badge v={r.status} /></td><td>{r.status !== 'approved' ? '—' : r.accepted ? 'Accepted' : 'Waiting for them'}</td><td>{r.customers}</td><td class="nowrap">{r.owed ? money(r.owed, r.currency) : '—'}{r.overdue ? <><br /><strong class="danger-text">{money(r.overdue, r.currency)} overdue</strong></> : null}</td><td class="nowrap">{fmt(r.created_at)}</td></tr>)}
+      {rows.length ? <div class="table-wrap"><table><thead><tr><th>Partner</th><th>Kind</th><th>Status</th><th>Agreement</th><th>Customers</th><th>Owes</th><th>Commission to pay</th><th>Applied</th></tr></thead><tbody>
+        {rows.map((r) => <tr><td><a href={`/admin/partners/${r.customer_id}`}>{r.name}</a></td><td>{KIND_TEXT[r.kind]}</td><td><Badge v={r.status} /></td><td>{r.status !== 'approved' ? '—' : r.accepted ? 'Accepted' : 'Waiting for them'}</td><td>{r.customers}</td><td class="nowrap">{r.owed ? money(r.owed, r.currency) : '—'}{r.overdue ? <><br /><strong class="danger-text">{money(r.overdue, r.currency)} overdue</strong></> : null}</td><td class="nowrap">{r.commission.length ? r.commission.map((y) => money(y.owed, y.currency)).join(', ') : '—'}</td><td class="nowrap">{fmt(r.created_at)}</td></tr>)}
       </tbody></table></div> : <p>No applications yet.</p>}</> });
   });
 
@@ -84,11 +86,34 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
           <td>{e.kind !== 'payment' ? null : e.corrected ? 'Taken back' : edit ? <details><summary>Take back</summary><form method="post" action={`/admin/partner-payments/${e.id}/correct`}><Csrf token={csrf} /><input type="hidden" name="partnerId" value={id} /><label for={`wh-${e.id}`}>Why</label><input id={`wh-${e.id}`} name="reason" required minlength={3} maxlength={200} /><button class="danger" type="submit">Take back</button></form></details> : null}</td></tr>)}
       </tbody></table></div></> : null}</>;
   };
+  /** Referral and sales partners, and anyone that still has commission from before. */
+  const commission = async (c: Ctx, id: string, kind: PartnerKind) => {
+    const s = await staffCommissions(db(c), c.get('actor'), id, c.get('deps').stripe.livemode);
+    if (kind === 'reseller' && !s.totals.length) return null;
+    const edit = can(c, 'partners:manage'), csrf = c.get('csrf');
+    return <><h2>Commission</h2><Totals totals={s.totals} />
+      {edit ? s.totals.filter((t) => t.owed > 0).map((t) => <form class="card" method="post" action={`/admin/partners/${id}/commission-payments`}><Csrf token={csrf} /><input type="hidden" name="currency" value={t.currency} /><h3>Record a payment in {t.currency.toUpperCase()}</h3><div class="row">
+        <div><label for={`ca-${t.currency}`}>Amount without GST</label><input id={`ca-${t.currency}`} name="amount" inputmode="decimal" value={moneyInput(t.owed, t.currency)} required /></div>
+        <div><label for={`cr-${t.currency}`}>Bank reference</label><input id={`cr-${t.currency}`} name="reference" required maxlength={200} /></div></div>
+        <p class="muted">Get their tax invoice and send the money first. This only records it.</p><button type="submit">Record payment</button></form>) : null}
+      <Sales sales={s.sales} />
+      {s.payments.length ? <><h3>Commission payments</h3><div class="table-wrap"><table><thead><tr><th>When</th><th>Amount</th><th>Reference</th><th></th></tr></thead><tbody>{s.payments.map((y) => <tr><td class="nowrap">{fmt(y.created_at)}</td><td class="nowrap">{money(y.amount, y.currency)}</td><td>{y.reference}</td>
+        <td>{y.correction ? 'Correction' : y.corrected ? 'Taken back' : edit ? <details><summary>Take back</summary><form method="post" action={`/admin/commission-payments/${y.id}/correct`}><Csrf token={csrf} /><label for={`cw-${y.id}`}>Why</label><input id={`cw-${y.id}`} name="reason" required minlength={3} maxlength={200} /><button class="danger" type="submit">Take back</button></form></details> : null}</td></tr>)}</tbody></table></div></> : null}</>;
+  };
   const amount = (text: string | undefined, currency: string) => { const n = parseMoney(text ?? '', currency); if (n === null) throw invalid(`Enter an amount such as ${moneyInput(150000, currency)}`); return n; };
   ui.post('/partners/:id/terms', action(async (c, f) => {
     const id = c.req.param('id')!, { currency } = await accounts.staffAccount(db(c), c.get('actor'), id, c.get('deps').stripe.livemode);
     await accounts.setTerms(db(c), c.get('actor'), id, { termsDays: Number(f.termsDays || 0), creditLimit: strOrNull(f.creditLimit) ? amount(f.creditLimit, currency) : null });
     return back(c, `/admin/partners/${id}`, 'Terms saved');
+  }));
+  ui.post('/partners/:id/commission-payments', action(async (c, f) => {
+    const id = c.req.param('id')!;
+    await payCommission(db(c), c.get('actor'), id, { amount: amount(f.amount, f.currency ?? ''), currency: f.currency, reference: f.reference ?? '' }, c.get('deps').stripe.livemode);
+    return back(c, `/admin/partners/${id}`, 'Commission payment recorded');
+  }));
+  ui.post('/commission-payments/:id/correct', action(async (c, f) => {
+    const r = await correctCommissionPayment(db(c), c.get('actor'), c.req.param('id')!, f.reason ?? '');
+    return back(c, `/admin/partners/${r.partnerId}`, 'Payment taken back');
   }));
   ui.post('/partner-orders/:id/payments', action(async (c, f) => {
     const r = await accounts.recordPayment(db(c), c.get('deps').config, c.get('actor'), c.req.param('id')!, { amount: amount(f.amount, f.currency ?? ''), reference: f.reference ?? '' });
@@ -165,6 +190,7 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
         <div class="row"><div><label for="kind">Kind (they must accept that agreement)</label><select id="kind" name="kind">{KINDS.map(([k, t]) => <option value={k} selected={k === p.kind}>{t}</option>)}</select></div><div><label for="se">Support email</label><input id="se" name="supportEmail" type="email" value={p.support_email ?? ''} /></div><div><label for="cu">Currency</label><input id="cu" name="currency" value={p.currency.toUpperCase()} pattern="[A-Za-z]{3}" maxlength={3} required /></div></div><button type="submit">Save</button></form></details> : null}
       {p.status === 'applied' || p.status === 'rejected' ? null : <><h2>Rates for this partner</h2><p class="muted">Leave a box empty to use the usual rate.</p>{await rateTable(c, KINDS.filter(([k]) => k === p.kind), p.customer_id)}</>}
       {p.kind === 'reseller' ? await account(c, p.customer_id) : null}
+      {await commission(c, p.customer_id, p.kind)}
       <h2>Agreements accepted</h2>
       {p.acceptances.length ? <div class="table-wrap"><table><thead><tr><th>Agreement</th><th>Accepted by</th><th>When</th></tr></thead><tbody>{p.acceptances.map((a) => <tr><td>{a.title}, version {a.version}</td><td>{a.accepted_name}<br />{a.accepted_email}</td><td class="nowrap">{fmt(a.accepted_at)}</td></tr>)}</tbody></table></div> : <p>None yet.</p>}
       <h2>Customers</h2>

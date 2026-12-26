@@ -16,6 +16,7 @@
 import type { Config } from '../config.ts';
 import type { Db, Sql, Tx } from '../db/client.ts';
 import { editionLabel } from '../lib/editions.ts';
+import { recordCommission } from './commissions.ts';
 import { EffectivePolicySchema, type EffectivePolicy } from '../domain/policy.ts';
 import { StripeClient, StripeError, verifyStripeSignature, WebhookSignatureError, type VerifiedStripeEvent } from '../integrations/stripe.ts';
 import { AppError, invalid, notFound } from '../lib/errors.ts';
@@ -259,6 +260,8 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
     const lineId = newId('pul');
     await tx`INSERT INTO purchase_lines (id, purchase_id, position, offer_id, price_version_id, quantity, currency, unit_amount, snapshot)
              VALUES (${lineId}, ${purchaseId}, 0, ${chk.snapshot.offer.id}, ${chk.snapshot.price.id}, ${chk.quantity}, ${chk.currency}, ${chk.snapshot.price.unitAmount}, ${tx.json(chk.snapshot as never)})`;
+
+    if (chk.snapshot.referral) await recordCommission(tx, actor, chk.snapshot.referral, { purchaseId, livemode, currency: chk.currency, total: session.amount_total ?? chk.expected_subtotal, tax: session.total_details?.amount_tax ?? 0 }, now);
 
     let subscriptionId: string | null = null;
     let periodEnd: Date | null = null;

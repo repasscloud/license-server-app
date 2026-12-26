@@ -241,7 +241,7 @@ storeUi.post('/checkout', async (c) => {
     const me = session ? (await sql<{ email: string }[]>`SELECT email FROM portal_users WHERE id = ${session.subjectId} AND status = 'active'`)[0]?.email : undefined;
     const r = await createCheckout(sql, config, stripe, { type: 'customer', id: null, label: 'storefront', requestId: c.get('requestId'), ipHash: c.get('ipHash') },
       { sku: f.sku, currency: f.currency, quantity: Number(f.quantity || 1), email: me ?? f.email, idempotencyKey: f.idempotencyKey,
-        name: f.name || undefined, businessName: f.businessName, country: f.country, businessIdentifier: f.businessIdentifier },
+        name: f.name || undefined, businessName: f.businessName, country: f.country, businessIdentifier: f.businessIdentifier, partnerCode: f.partnerCode },
       { portalUserId: me ? session!.subjectId : null, buyerHash: await buyerHash(c) });
     if (r.url) return c.redirect(r.url, 303);
     return c.redirect(`/checkout/${r.id}/return`, 303);

@@ -4,6 +4,8 @@
 
 import { Hono } from 'hono';
 import { newId } from '../lib/ids.ts';
+import { commissionSummary } from '../services/commissions.ts';
+import { CommissionCard, CommissionsPage } from '../views/commissions.tsx';
 import { endRelationship, moveDuty } from '../services/handover.ts';
 import { requirePartnersEnabled } from '../services/access.ts';
 import * as grants from '../services/grants.ts';
@@ -35,14 +37,20 @@ partnerUi.use('/partner/*', async (c, next) => {
 });
 
 const home = () => '/portal';
+/** What a partner earned stays payable after it stops, so it stays visible. */
+const oldCommission = async (c: Ctx, pid: string, a: { status: string; role: string }) => {
+  if (!['suspended', 'terminated'].includes(a.status) || a.role === 'member') return null;
+  const s = await commissionSummary(deps(c).sql, deps(c).config, me(c), pid, deps(c).stripe.livemode);
+  return s.totals.length ? <CommissionCard s={s} supportEmail={deps(c).config.supportEmail} /> : null;
+};
 // Nothing in the workspace opens until the partner is active and has accepted the current agreement.
 partnerUi.use('/partner/:pid/*', async (c, next) => {
   const pid = c.req.param('pid')!;
   const here = `/portal/partner/${pid}`;
   let a;
   try { a = await partners.partnerAgreement(deps(c).sql, deps(c).config, me(c), pid); } catch { return next(); } // reported as "not found" by the page itself
-  if (a.status !== 'approved') return page(c, a.name, <PartnerStatusPage name={a.name} status={a.status} supportEmail={deps(c).config.supportEmail}
-    account={['suspended', 'terminated'].includes(a.status) && a.role !== 'member' ? await accountSummary(deps(c).sql, deps(c).config, me(c), pid, deps(c).stripe.livemode) : null} />);
+  if (a.status !== 'approved') return page(c, a.name, <><PartnerStatusPage name={a.name} status={a.status} supportEmail={deps(c).config.supportEmail}
+    account={['suspended', 'terminated'].includes(a.status) && a.role !== 'member' ? await accountSummary(deps(c).sql, deps(c).config, me(c), pid, deps(c).stripe.livemode) : null} />{await oldCommission(c, pid, a)}</>);
   if (!a.upToDate && new URL(c.req.url).pathname !== `${here}/agreement`) return c.redirect(`${here}/agreement`, 303);
   return next();
 });
@@ -84,6 +92,12 @@ partnerUi.get('/partner/:pid/prices', guarded(async (c) => {
   const pid = c.req.param('pid')!;
   return page(c, 'Your prices', <PricesPage partnerId={pid} {...await partnerPrices(deps(c).sql, deps(c).config, me(c), pid)} />);
 }, home));
+
+partnerUi.get('/partner/:pid/commissions', guarded(async (c) => {
+  const { sql, config, stripe } = deps(c), pid = c.req.param('pid')!;
+  const w = await ws.openPartnerWorkspace(sql, config, me(c), pid);
+  return page(c, 'Commission', <CommissionsPage base={`/portal/partner/${pid}`} name={w.name} s={await commissionSummary(sql, config, me(c), pid, stripe.livemode)} supportEmail={config.supportEmail} />);
+}, (c) => `/portal/partner/${c.req.param('pid')}`));
 
 // --- Orders ------------------------------------------------------------------------------------
 const base = (c: Ctx) => `/portal/partner/${c.req.param('pid')}`;

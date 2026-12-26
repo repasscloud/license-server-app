@@ -20,6 +20,7 @@ import { listCheckouts } from '../services/checkout.ts';
 import { getOrder, listOrders } from '../services/orders.ts';
 import { resetPortalTotp } from '../services/human-auth.ts';
 import { listRates, setPartnerRate } from '../services/partner-rates.ts';
+import { payCommission, staffCommissions } from '../services/commissions.ts';
 import { decideReturn } from '../services/partner-returns.ts';
 import * as accounts from '../services/partner-accounts.ts';
 import { staffOrders } from '../services/partner-orders.ts';
@@ -203,6 +204,8 @@ adminApi.put('/partners/:id/terms', mutation(200, (c, b) => accounts.setTerms(c.
 adminApi.post('/partner-orders/:id/payments', mutation(201, (c, b) => accounts.recordPayment(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!, b)));
 adminApi.post('/partner-orders/:id/cancel', mutation(200, (c, b) => (confirm(b, c.req.param('id')!), accounts.staffCancelOrder(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!))));
 adminApi.post('/partners/:id/credit-payments', mutation(201, (c, b) => accounts.payOutCredit(c.get('deps').sql, actor(c), c.req.param('id')!, b, c.get('deps').stripe.livemode)));
+adminApi.get('/partners/:id/commission', async (c) => c.json(await staffCommissions(c.get('deps').sql, actor(c), c.req.param('id'), c.get('deps').stripe.livemode)));
+adminApi.post('/partners/:id/commission-payments', mutation(201, (c, b) => payCommission(c.get('deps').sql, actor(c), c.req.param('id')!, b, c.get('deps').stripe.livemode)));
 adminApi.post('/partner-returns/:id/decide', mutation(200, (c, b) => decideReturn(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!, b)));
 adminApi.post('/partner-payments/:id/correct', mutation(200, (c, b) => accounts.correctPayment(c.get('deps').sql, actor(c), c.req.param('id')!, z.string().parse(b.reason))));
 adminApi.patch('/partners/:id', mutation(200, (c, b) => partners.updatePartner(c.get('deps').sql, actor(c), c.req.param('id')!, b)));

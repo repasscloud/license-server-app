@@ -82,6 +82,21 @@ Everything is on the partner's page (**Partners**, then the reseller), and in th
 - **Credit** is used first on their next order. To send it to their bank instead, make the transfer, then record it under **Account credit**.
 - **A card refund that Stripe keeps refusing** raises "A background job gave up (partner.refund_card)". Fix the cause, then retry the job.
 
+## Commission for referral and sales partners
+
+A sale counts when the buyer uses the partner's link, or enters its code on the order form. The rate at that moment is kept. The
+commission waits 7 days, then counts. A refund or dispute reduces it at once, even after you paid it: it then comes off later commission.
+
+**Admin → Partners** lists the commission to pay. To pay a partner:
+
+1. Get its tax invoice. Our amounts are without GST. Add GST only if its invoice charges GST.
+2. Send the money from the bank. This system never sends money.
+3. On the partner's page, record the amount **without GST** and the bank reference. **Take back** undoes a mistaken record.
+
+A partner's own organisation earns nothing on its own purchases. We compare the buyer's email and account with the partner's
+people, so check any sale that still looks like the partner's own before you pay it. The audit log shows what was refused, as
+`commission.own_purchase`. Partners never see who bought.
+
 ## Ending a partnership, or moving a customer to another partner
 
 **Admin → Partners → the partner → End the partnership** is permanent and needs a fresh code. It:
