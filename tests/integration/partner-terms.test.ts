@@ -118,13 +118,13 @@ describe('account', () => {
     expect(await orders.listOrders(sql, config, kim, id)).toHaveLength(2); // the refused one left nothing behind
     await pay(a);
     await order();
-    expect((await accounts.accountSummary(sql, config, kim, id))).toMatchObject({ owed: 2 * TOTAL, available: 0, overdue: 0 });
+    expect((await accounts.accountSummary(sql, config, kim, id, false))).toMatchObject({ owed: 2 * TOTAL, available: 0, overdue: 0 });
   });
   it('ten orders at once never pass the limit, and one form sent twice is one order', async () => {
     await terms(30, 3 * TOTAL);
     const r = await Promise.allSettled(Array.from({ length: 10 }, () => order()));
     expect(r.filter((x) => x.status === 'fulfilled')).toHaveLength(3);
-    expect((await accounts.accountSummary(sql, config, kim, id)).owed).toBe(3 * TOTAL);
+    expect((await accounts.accountSummary(sql, config, kim, id, false)).owed).toBe(3 * TOTAL);
     await terms(30, 4 * TOTAL);
     const same = await Promise.all([1, 2, 3].map(() => order({ idempotencyKey: `same-terms-key-${id}` })));
     expect(new Set(same).size).toBe(1);
@@ -180,7 +180,7 @@ describe('pages', () => {
     expect(page).toMatch(/suspended[\s\S]*You owe 1,540\.00 AUD[\s\S]*BSB 000-000/);
     expect((await c.request(`/portal/invoices/${invoice_id}.pdf`)).headers.get('content-type')).toBe('application/pdf');
     await expect(order()).rejects.toThrow(/not active/);
-    await expect(accounts.accountSummary(sql, config, hana, id)).rejects.toThrow(/not found/i);
+    await expect(accounts.accountSummary(sql, config, hana, id, false)).rejects.toThrow(/not found/i);
   });
   it('staff do it all through the admin pages', async () => {
     const c = await signInStaff(env, sql, config), at = `/admin/partners/${id}`;

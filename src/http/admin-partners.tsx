@@ -8,6 +8,7 @@ import { KIND_TEXT, type PartnerKind } from '../services/access.ts';
 import { listProducts } from '../services/catalogue.ts';
 import { listRates, percent, RATE_RANGE, setPartnerRate } from '../services/partner-rates.ts';
 import { staffOrders } from '../services/partner-orders.ts';
+import { decideReturn, outcomeText } from '../services/partner-returns.ts';
 import * as accounts from '../services/partner-accounts.ts';
 import { invoiceNumber } from '../services/invoices.ts';
 import { invalid } from '../lib/errors.ts';
@@ -54,21 +55,28 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
   };
   /** Terms, what is owed, and every order of one reseller. */
   const account = async (c: Ctx, id: string) => {
-    const [a, orders] = [await accounts.staffAccount(db(c), c.get('actor'), id), await staffOrders(db(c), c.get('actor'), id)];
+    const [a, orders] = [await accounts.staffAccount(db(c), c.get('actor'), id, c.get('deps').stripe.livemode), await staffOrders(db(c), c.get('actor'), id)];
     const edit = can(c, 'partners:manage'), csrf = c.get('csrf');
-    const KIND: Record<string, string> = { payment: 'Payment', correction: 'Taken back', cancelled: 'Order cancelled' };
+    const KIND: Record<string, string> = { payment: 'Payment', correction: 'Taken back', cancelled: 'Order cancelled', returned: 'Returned', credit_added: 'Credit added', credit_paid: 'Credit paid out' };
     return <>
       <h2>Payment terms</h2><p>{termsText(a)} Owes <strong>{money(a.owed, a.currency)}</strong>{a.overdue ? <>, <strong class="danger-text">{money(a.overdue, a.currency)} overdue</strong></> : null}.</p>
       {edit ? <form class="card" method="post" action={`/admin/partners/${id}/terms`}><Csrf token={csrf} /><div class="row">
         <div><label for="td">Days to pay (0: with each order)</label><input id="td" name="termsDays" type="number" min={0} max={365} value={String(a.termsDays)} required list="usual-terms" /><datalist id="usual-terms"><option value="0" /><option value="14" /><option value="30" /></datalist></div>
         <div><label for="cl">Credit limit, {a.currency.toUpperCase()} (empty: no account)</label><input id="cl" name="creditLimit" inputmode="decimal" value={a.creditLimit === null ? '' : moneyInput(a.creditLimit, a.currency)} /></div></div>
         <p class="muted">With an account, licences are issued before payment, up to the limit. Without one, an invoiced licence is issued when you record its payment. Changes apply to new orders.</p><button type="submit">Save terms</button></form> : null}
+      {a.returns.length ? <><h2>Returns to decide</h2>{a.returns.map((r) => <form class="card" method="post" action={`/admin/partner-returns/${r.id}`}><Csrf token={csrf} /><input type="hidden" name="partnerId" value={id} />
+        <p><strong>{r.product} for {r.organisation_name}</strong>, asked {fmt(r.requested_at)} by {r.requested_by}</p><p>Reason: {r.reason}</p><p>If you approve: {outcomeText(r, r.currency)} The licence ends at once.</p>
+        {edit ? <><label for={`no-${r.id}`}>Note (sent to them if you decline)</label><input id={`no-${r.id}`} name="note" required maxlength={500} /><button name="decision" value="approve" type="submit">Approve</button> <button class="secondary" name="decision" value="decline" type="submit">Decline</button></> : null}</form>)}</> : null}
+      {a.credit ? <><h2>Account credit</h2><p>They have <strong>{money(a.credit, a.currency)}</strong> to spend. Their next order uses it first.</p>
+        {edit ? <details class="card"><summary>Pay it to their bank instead</summary><form method="post" action={`/admin/partners/${id}/credit-payments`}><Csrf token={csrf} /><div class="row">
+          <div><label for="cp">Amount sent, {a.currency.toUpperCase()}</label><input id="cp" name="amount" inputmode="decimal" value={moneyInput(a.credit, a.currency)} required /></div>
+          <div><label for="cpr">Bank reference</label><input id="cpr" name="reference" required maxlength={200} /></div></div><p class="muted">Send the money first. This only records it.</p><button type="submit">Record</button></form></details> : null}</> : null}
       <h2>Orders</h2><OrderTable orders={orders} />
       {edit ? orders.filter((o) => o.owed > 0).map((o) => <details class="card"><summary>Invoice {o.invoice_no === null ? '' : invoiceNumber(c.get('deps').config, o.invoice_no, o.livemode)} for {o.organisation_name}: {money(o.owed, o.currency)} owed, due {longDate(o.due_at!)}</summary>
         <form method="post" action={`/admin/partner-orders/${o.id}/payments`}><Csrf token={csrf} /><input type="hidden" name="partnerId" value={id} /><input type="hidden" name="currency" value={o.currency} /><div class="row">
           <div><label for={`am-${o.id}`}>Amount received, {o.currency.toUpperCase()}</label><input id={`am-${o.id}`} name="amount" inputmode="decimal" value={moneyInput(o.owed, o.currency)} required /></div>
           <div><label for={`re-${o.id}`}>Bank reference</label><input id={`re-${o.id}`} name="reference" required maxlength={200} /></div></div><button type="submit">Record payment</button></form>
-        {o.state === 'invoiced' && o.owed === o.total ? <form method="post" action={`/admin/partner-orders/${o.id}/cancel`}><Csrf token={csrf} /><input type="hidden" name="partnerId" value={id} /><button class="secondary" type="submit">Cancel this order</button></form> : null}</details>) : null}
+        {o.state === 'invoiced' && o.owed === o.total - o.credit ? <form method="post" action={`/admin/partner-orders/${o.id}/cancel`}><Csrf token={csrf} /><input type="hidden" name="partnerId" value={id} /><button class="secondary" type="submit">Cancel this order</button></form> : null}</details>) : null}
       {a.entries.length ? <><h2>Payments and credits</h2><div class="table-wrap"><table><thead><tr><th>When</th><th>What</th><th>Amount</th><th>Reference</th><th></th></tr></thead><tbody>
         {a.entries.map((e) => <tr><td class="nowrap">{fmt(e.created_at)}</td><td>{KIND[e.kind] ?? e.kind}{e.product ? <><br /><small class="muted">{e.product}</small></> : null}</td><td class="nowrap">{money(e.amount, e.currency)}</td><td>{e.reference}<br /><small class="muted">{e.created_by}</small></td>
           <td>{e.kind !== 'payment' ? null : e.corrected ? 'Taken back' : edit ? <details><summary>Take back</summary><form method="post" action={`/admin/partner-payments/${e.id}/correct`}><Csrf token={csrf} /><input type="hidden" name="partnerId" value={id} /><label for={`wh-${e.id}`}>Why</label><input id={`wh-${e.id}`} name="reason" required minlength={3} maxlength={200} /><button class="danger" type="submit">Take back</button></form></details> : null}</td></tr>)}
@@ -76,7 +84,7 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
   };
   const amount = (text: string | undefined, currency: string) => { const n = parseMoney(text ?? '', currency); if (n === null) throw invalid(`Enter an amount such as ${moneyInput(150000, currency)}`); return n; };
   ui.post('/partners/:id/terms', action(async (c, f) => {
-    const id = c.req.param('id')!, { currency } = await accounts.staffAccount(db(c), c.get('actor'), id);
+    const id = c.req.param('id')!, { currency } = await accounts.staffAccount(db(c), c.get('actor'), id, c.get('deps').stripe.livemode);
     await accounts.setTerms(db(c), c.get('actor'), id, { termsDays: Number(f.termsDays || 0), creditLimit: strOrNull(f.creditLimit) ? amount(f.creditLimit, currency) : null });
     return back(c, `/admin/partners/${id}`, 'Terms saved');
   }));
@@ -87,6 +95,15 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
   ui.post('/partner-orders/:id/cancel', action(async (c, f) => {
     await accounts.staffCancelOrder(db(c), c.get('deps').config, c.get('actor'), c.req.param('id')!);
     return back(c, `/admin/partners/${f.partnerId}`, 'Order cancelled');
+  }));
+  ui.post('/partner-returns/:id', action(async (c, f) => {
+    const r = await decideReturn(db(c), c.get('deps').config, c.get('actor'), c.req.param('id')!, { decision: f.decision, note: f.note ?? '' });
+    return back(c, `/admin/partners/${f.partnerId}`, r.status === 'done' ? 'Return approved' : 'Return declined');
+  }));
+  ui.post('/partners/:id/credit-payments', action(async (c, f) => {
+    const id = c.req.param('id')!, live = c.get('deps').stripe.livemode, { currency } = await accounts.staffAccount(db(c), c.get('actor'), id, live);
+    await accounts.payOutCredit(db(c), c.get('actor'), id, { amount: amount(f.amount, currency), reference: f.reference ?? '' }, live);
+    return back(c, `/admin/partners/${id}`, 'Payment recorded');
   }));
   ui.post('/partner-payments/:id/correct', action(async (c, f) => {
     await accounts.correctPayment(db(c), c.get('actor'), c.req.param('id')!, f.reason ?? '');

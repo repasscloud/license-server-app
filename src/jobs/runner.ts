@@ -12,6 +12,7 @@ import { systemActor } from '../services/actor.ts';
 import { processStripeEvent, stripeActor, reconcileCheckouts, reconcileSubscriptions, RetryLater } from '../services/billing.ts';
 import { dispatchEmails, enqueueEmail } from '../services/email.ts';
 import { claimJobs, completeJob, failJob, type Job } from '../services/jobs.ts';
+import { refundCard } from '../services/partner-returns.ts';
 import { purgeRateLimitBuckets } from '../services/rate-limit.ts';
 import { syncOffer } from '../services/stripe-sync.ts';
 
@@ -30,6 +31,9 @@ export async function runJob(d: JobDeps, job: Job): Promise<void> {
       return;
     case 'stripe.sync_offer':
       await syncOffer(d.sql, d.stripe, String(job.payload.offerId));
+      return;
+    case 'partner.refund_card':
+      await refundCard(d.sql, d.stripe, String(job.payload.returnId));
       return;
     default:
       throw new Error(`unknown job kind ${job.kind}`);

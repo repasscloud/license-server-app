@@ -35,6 +35,8 @@ export interface InvoiceSnapshot {
   due?: { at: string; howToPay: string };
   /** Adjustments that send no money back: what happens instead. */
   settlement?: string;
+  /** Account credit used towards the total. */
+  credit?: number;
 }
 
 /** What a refund record is called: with tax it adjusts the tax invoice. */
@@ -209,9 +211,10 @@ export function renderInvoicePdf(config: Config, inv: { number: number; livemode
   doc.line(330, y + 8, R, y + 8, RULE);
   y -= 6;
   row(s.settlement ? 'Total credited' : s.adjusts ? 'Total refunded' : s.due ? 'Total' : 'Total paid', m(s.total), true, 14);
+  if (s.credit) row('From your account credit', `-${m(s.credit)}`);
   if (!s.adjusts) {
     doc.text('Balance due', 330, y, { size: 10, color: GREY });
-    doc.textRight(m(s.due ? s.total : 0), R - 10, y, { size: 10, color: GREY });
+    doc.textRight(m(s.due ? s.total - (s.credit ?? 0) : 0), R - 10, y, { size: 10, color: GREY });
   }
   y -= 30;
   if (s.tax) for (const t of PdfDocument.wrap(`Total includes ${s.taxLabel ?? 'tax'} of ${m(s.tax)}.`, 10, R - L)) { doc.text(t, L, y, { size: 10, color: GREY }); y -= 13; }

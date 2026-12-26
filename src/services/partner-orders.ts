@@ -38,9 +38,15 @@ export interface OrderRow {
   list_unit_amount: number; rate_bps: number; unit_amount: number; subtotal: number; tax: number; total: number; snapshot: CheckoutSnapshot; livemode: boolean;
   status: 'awaiting_payment' | 'delivered' | 'cancelled'; checkout_id: string | null; purchase_id: string | null; created_at: Date; delivered_at: Date | null;
   payment: 'card' | 'terms'; terms_days: number | null; on_account: boolean; due_at: Date | null;
+  /** Account credit used, out of the total. */
+  credit: number;
 }
+export type LockedOrder = OrderRow & { owed: number };
 
-const nameOf = async (db: Db, id: string) => (await db<{ name: string }[]>`SELECT coalesce(organisation_name, display_name) AS name FROM customers WHERE id = ${id}`)[0]!.name;
+/** Stripe refuses very small charges, so when credit covers most of a card order, this much stays on the card. */
+const CARD_MINIMUM = 1000;
+
+export const nameOf = async (db: Db, id: string) => (await db<{ name: string }[]>`SELECT coalesce(organisation_name, display_name) AS name FROM customers WHERE id = ${id}`)[0]!.name;
 
 /** Place an order and return where to pay for it, if it is paid by card. Sending the same key again returns the same order. */
 export async function placeOrder(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, partnerId: string, raw: unknown, now = new Date()): Promise<{ orderId: string; payUrl: string | null }> {
@@ -98,28 +104,38 @@ export async function placeOrder(sql: Sql, config: Config, stripe: StripeClient,
       if (byInvoice && !terms.terms_days) throw conflict('Your account pays with each order. Choose card.');
       const onAccount = byInvoice && terms.credit_limit !== null;
       const dueAt = byInvoice ? new Date(now.getTime() + terms.terms_days * 86_400_000) : null;
+      let credit = Math.min(total, await creditBalance(tx, partnerId, stripe.livemode));
+      if (!byInvoice && credit < total && total - credit < CARD_MINIMUM) credit = Math.max(0, total - CARD_MINIMUM);
+      const due = total - credit;
       const [made] = await tx<OrderRow[]>`
-        INSERT INTO partner_orders (id, partner_id, customer_id, organisation_name, placed_by, idempotency_key, reference, offer_id, price_version_id, quantity, currency, list_unit_amount, rate_bps, unit_amount, subtotal, tax, total, snapshot, livemode, payment, terms_days, on_account, due_at)
+        INSERT INTO partner_orders (id, partner_id, customer_id, organisation_name, placed_by, idempotency_key, reference, offer_id, price_version_id, quantity, currency, list_unit_amount, rate_bps, unit_amount, subtotal, tax, total, snapshot, livemode, payment, terms_days, on_account, due_at, credit)
         VALUES (${id}, ${partnerId}, ${input.customerId}, ${licensee}, ${actor.id}, ${input.idempotencyKey}, ${input.reference}, ${offer.id}, ${price.id}, ${input.quantity}, ${price.currency}, ${price.unit_amount}, ${rate}, ${unitAmount},
-                ${subtotal}, ${tax}, ${total}, ${tx.json(snapshot as never)}, ${stripe.livemode}, ${input.payment}, ${byInvoice ? terms.terms_days : null}, ${onAccount}, ${dueAt}) ON CONFLICT (partner_id, idempotency_key) DO NOTHING RETURNING *`;
+                ${subtotal}, ${tax}, ${total}, ${tx.json(snapshot as never)}, ${stripe.livemode}, ${input.payment}, ${byInvoice ? terms.terms_days : null}, ${onAccount}, ${dueAt}, ${credit}) ON CONFLICT (partner_id, idempotency_key) DO NOTHING RETURNING *`;
       if (!made) return; // the same form, sent twice at once
-      await audit(tx, actor, { action: 'partner.order_placed', resourceType: 'partner_order', resourceId: id, detail: { partnerId, customerId: input.customerId, sku: offer.sku, quantity: input.quantity, rateBps: rate, total, currency: price.currency, payment: input.payment, onAccount } });
+      await audit(tx, actor, { action: 'partner.order_placed', resourceType: 'partner_order', resourceId: id, detail: { partnerId, customerId: input.customerId, sku: offer.sku, quantity: input.quantity, rateBps: rate, total, currency: price.currency, payment: input.payment, onAccount, credit } });
       if (byInvoice) {
         const o = await owing(tx, partnerId, now);
         if (o.overdue > 0) throw conflict(`You have an overdue invoice of ${money(o.overdue, price.currency)}. Pay it first, or pay for this order by card.`);
         if (onAccount && o.owed > terms.credit_limit!) throw conflict(`This order would bring what you owe to ${money(o.owed, price.currency)}. Your limit is ${money(terms.credit_limit!, price.currency)}. Pay an invoice first, or pay for this order by card.`);
-        const sent = onAccount ? await issueLicences(tx, config, actor, made, { source: 'partner_terms' }, now) : null;
+        const sent = onAccount || !due ? await issueLicences(tx, config, actor, made, { source: 'partner_terms' }, now) : null;
         const invoice = await invoiceOrder(tx, config, made, { licenceIds: sent?.licenceIds ?? [], address: null, now });
-        if (sent) await tellDelivered(tx, config, made, sent.licenceIds, invoice, `Invoice ${invoice.no} is attached (PDF). It is due on ${longDate(dueAt!)}.`);
+        if (sent) await tellDelivered(tx, config, made, sent.licenceIds, invoice, due ? `Invoice ${invoice.no} is attached (PDF). It is due on ${longDate(dueAt!)}.` : PAID_BY_CREDIT(invoice.no));
         else await enqueueEmail(tx, config, { businessKey: `partner_invoice:${id}`, templateKey: 'partner_invoice', to: await billingEmail(tx, partnerId), invoiceId: invoice.id, vars: {
-          organisationName: licensee, productSummary: offer.name, invoiceNumber: invoice.no, amount: money(total, price.currency), dueDate: longDate(dueAt!), reference: input.reference ?? 'none',
+          organisationName: licensee, productSummary: offer.name, invoiceNumber: invoice.no, amount: money(due, price.currency), dueDate: longDate(dueAt!), reference: input.reference ?? 'none',
           nextStep: 'We issue the licence when your payment arrives.', orderUrl: orderUrl(config, made) } });
         return;
       }
+      if (!due) {
+        const sent = await issueLicences(tx, config, actor, made, { source: 'partner_terms' }, now);
+        const invoice = await invoiceOrder(tx, config, made, { licenceIds: sent.licenceIds, purchaseId: sent.purchaseId, address: null, reference: 'account credit', now });
+        return tellDelivered(tx, config, made, sent.licenceIds, invoice, PAID_BY_CREDIT(invoice.no));
+      }
+      // With credit, the card pays one plain amount. The tax is worked out on the whole order, on our invoice.
+      const pay = credit ? { quantity: 1, unit: due, subtotal: due, snapshot: { ...snapshot, quantity: 1, price: { ...snapshot.price, unitAmount: due, taxRateBps: null, taxLabel: null } } } : { quantity: input.quantity, unit: unitAmount, subtotal, snapshot };
       const checkoutId = newId('chk');
       await tx`
         INSERT INTO checkouts (id, idempotency_key, customer_id, portal_user_id, email, offer_id, price_version_id, quantity, currency, unit_amount, expected_subtotal, mode, snapshot, status, expires_at, livemode)
-        VALUES (${checkoutId}, ${id}, ${partnerId}, ${actor.id}, ${actor.label}, ${offer.id}, ${price.id}, ${input.quantity}, ${price.currency}, ${unitAmount}, ${subtotal}, 'payment', ${tx.json(snapshot as never)}, 'creating',
+        VALUES (${checkoutId}, ${id}, ${partnerId}, ${actor.id}, ${actor.label}, ${offer.id}, ${price.id}, ${pay.quantity}, ${price.currency}, ${pay.unit}, ${pay.subtotal}, 'payment', ${tx.json(pay.snapshot as never)}, 'creating',
                 ${new Date(now.getTime() + 23 * 3600_000)}, ${stripe.livemode})`;
       await tx`UPDATE partner_orders SET checkout_id = ${checkoutId} WHERE id = ${id}`;
     });
@@ -127,7 +143,7 @@ export async function placeOrder(sql: Sql, config: Config, stripe: StripeClient,
   }
   if (order!.customer_id !== input.customerId || order!.snapshot.offer.sku !== input.sku || order!.quantity !== input.quantity || order!.payment !== input.payment) throw conflict('This order was already placed with different details');
   if (order!.livemode !== stripe.livemode) throw conflict('This order is no longer valid. Please start a new one.');
-  if (order!.payment === 'terms') return { orderId: order!.id, payUrl: null };
+  if (!order!.checkout_id) return { orderId: order!.id, payUrl: null };
   const [chk] = await sql<{ status: string; stripe_checkout_url: string | null; stripe_checkout_session_id: string | null }[]>`SELECT status, stripe_checkout_url, stripe_checkout_session_id FROM checkouts WHERE id = ${order!.checkout_id}`;
   if (chk!.stripe_checkout_session_id || order!.status !== 'awaiting_payment') return { orderId: order!.id, payUrl: chk!.status === 'open' ? chk!.stripe_checkout_url : null };
   const v = await startStripeSession(sql, config, stripe, actor, order!.checkout_id!, now);
@@ -140,7 +156,7 @@ export async function cancelOrder(sql: Sql, config: Config, stripe: StripeClient
   const [o] = await sql<{ status: string; payment: string; checkout_id: string | null; session: string | null; state: string | null }[]>`
     SELECT o.status, o.payment, o.checkout_id, k.stripe_checkout_session_id AS session, k.status AS state FROM partner_orders o LEFT JOIN checkouts k ON k.id = o.checkout_id WHERE o.id = ${orderId} AND o.partner_id = ${partnerId}`;
   if (!o) throw notFound('Order');
-  if (o.payment === 'terms') return sql.begin((tx) => cancelInvoiced(tx, config, actor, orderId));
+  if (!o.checkout_id && o.payment === 'terms') return sql.begin((tx) => cancelInvoiced(tx, config, actor, orderId));
   if (o.status !== 'awaiting_payment' || o.state === 'awaiting_payment' || o.state === 'needs_review') throw conflict('This order can no longer be cancelled');
   if (o.session && o.state === 'open') {
     try {
@@ -167,23 +183,33 @@ export async function cancelOrder(sql: Sql, config: Config, stripe: StripeClient
 export async function cancelInvoiced(tx: Tx, config: Config, actor: Actor, orderId: string): Promise<void> {
   const o = await lockInvoiced(tx, orderId);
   if (o.status !== 'awaiting_payment') throw conflict('This order can no longer be cancelled');
-  if (o.owed !== o.total) throw conflict('A payment is recorded for this order. Contact us to cancel it.');
+  if (o.owed !== o.total - o.credit) throw conflict('A payment is recorded for this order. Contact us to cancel it.');
   await tx`UPDATE partner_orders SET status = 'cancelled' WHERE id = ${o.id}`;
-  await addEntry(tx, actor, o, { kind: 'cancelled', amount: o.total, reference: 'Order cancelled' });
+  await addEntry(tx, actor, o, { kind: 'cancelled', amount: o.owed, reference: 'Order cancelled' });
   await issueRefundRecord(tx, config, { purchaseId: null, stripeInvoiceId: null, partnerOrderId: o.id, chargeId: o.id, refundedTotal: o.total, now: new Date(), lineText: 'Cancelled order', settlement: 'This invoice is cancelled. Nothing is owed on it.' });
   await audit(tx, actor, { action: 'partner.order_cancelled', resourceType: 'partner_order', resourceId: o.id, detail: { partnerId: o.partner_id } });
 }
 
-/** An invoiced order and what is still owed on it. The partner is locked first, always in that order. */
-export async function lockInvoiced(tx: Tx, orderId: string): Promise<OrderRow & { owed: number }> {
-  const [w] = await tx<{ partner_id: string }[]>`SELECT partner_id FROM partner_orders WHERE id = ${orderId} AND payment = 'terms'`;
+/** An order and what is still owed on it. The partner is locked first, always in that order. */
+export async function lockOrder(tx: Tx, orderId: string): Promise<LockedOrder> {
+  const [w] = await tx<{ partner_id: string }[]>`SELECT partner_id FROM partner_orders WHERE id = ${orderId}`;
   if (!w) throw notFound('Order');
   await tx`SELECT 1 FROM partners WHERE customer_id = ${w.partner_id} FOR UPDATE`;
   const [o] = await tx<OrderRow[]>`SELECT * FROM partner_orders WHERE id = ${orderId} FOR UPDATE`;
   const [b] = await tx<{ owed: number }[]>`SELECT owed FROM partner_order_balances WHERE order_id = ${orderId}`;
-  return { ...o!, owed: b!.owed };
+  return { ...o!, owed: b?.owed ?? 0 };
 }
-export async function addEntry(tx: Tx, actor: Actor, o: { id: string; partner_id: string; currency: string; livemode: boolean }, e: { kind: 'payment' | 'correction' | 'cancelled'; amount: number; reference: string; corrects?: string }): Promise<string> {
+export async function lockInvoiced(tx: Tx, orderId: string): Promise<LockedOrder> {
+  const o = await lockOrder(tx, orderId);
+  if (o.payment !== 'terms') throw notFound('Order');
+  return o;
+}
+const PAID_BY_CREDIT = (no: string) => `Invoice ${no} is attached (PDF). Your account credit covered it.`;
+/** The credit a reseller can spend. Credit from test orders is never spent on live ones. */
+export async function creditBalance(db: Db, partnerId: string, livemode: boolean): Promise<number> {
+  return (await db<{ balance: number }[]>`SELECT balance FROM partner_credit WHERE partner_id = ${partnerId} AND livemode = ${livemode}`)[0]?.balance ?? 0;
+}
+export async function addEntry(tx: Tx, actor: Actor, o: { id: string | null; partner_id: string; currency: string; livemode: boolean }, e: { kind: 'payment' | 'correction' | 'cancelled' | 'returned' | 'credit_added' | 'credit_paid'; amount: number; reference: string; corrects?: string }): Promise<string> {
   const id = newId('ple');
   await tx`INSERT INTO partner_entries (id, partner_id, order_id, kind, currency, amount, reference, corrects, livemode, created_by) VALUES (${id}, ${o.partner_id}, ${o.id}, ${e.kind}, ${o.currency}, ${e.amount}, ${e.reference}, ${e.corrects ?? null}, ${o.livemode}, ${actor.label})`;
   return id;
@@ -201,7 +227,9 @@ export async function deliverPaidOrder(tx: Tx, config: Config, actor: Actor, ord
   const [o] = await tx<OrderRow[]>`SELECT * FROM partner_orders WHERE id = ${orderId} FOR UPDATE`;
   if (!o || o.checkout_id !== pay.checkoutId) return 'the partner order does not match this payment';
   if (o.status !== 'awaiting_payment') return `the partner order is ${o.status}`;
-  if (pay.total !== o.total || pay.tax !== o.tax) return `paid ${pay.total} with tax ${pay.tax}, expected ${o.total} with tax ${o.tax}`;
+  const due = o.total - o.credit, tax = o.credit ? 0 : o.tax;
+  if (pay.total !== due || pay.tax !== tax) return `paid ${pay.total} with tax ${pay.tax}, expected ${due} with tax ${tax}`;
+  if (o.credit && (await tx`SELECT 1 FROM checkouts WHERE id = ${o.checkout_id} AND status IN ('expired', 'failed')`).length) return 'its account credit was already released';
   // Suspending a partner stops new orders, not one that is already paid. A customer who left gets nothing new.
   if (!(await stillWorksTogether(tx, o))) return 'the customer no longer works with this partner';
   const sent = await issueLicences(tx, config, actor, o, { source: 'stripe_checkout', checkoutId: pay.checkoutId, paymentIntentId: pay.paymentIntentId }, now);
@@ -244,14 +272,15 @@ async function invoiceOrder(tx: Tx, config: Config, o: OrderRow, x: { licenceIds
       lines: [{ description: o.snapshot.offer.name, detail, quantity: o.quantity, unitAmount: o.unit_amount, amount: o.subtotal }],
       currency: o.currency, subtotal: o.subtotal, discount: 0, tax: o.tax, taxLabel: o.tax > 0 && p.taxLabel && p.taxRateBps ? `${p.taxLabel} ${p.taxRateBps / 100}%` : null,
       total: o.total, paidAt: x.now.toISOString(), paymentReference: x.reference ?? o.id, summary: o.snapshot.offer.name,
-      ...(o.due_at ? { due: { at: o.due_at.toISOString(), howToPay: config.invoice.howToPay } } : {}),
+      ...(o.credit ? { credit: o.credit } : {}),
+      ...(o.due_at && o.total > o.credit ? { due: { at: o.due_at.toISOString(), howToPay: config.invoice.howToPay } } : {}),
     },
   });
   return { id: inv.id, no: invoiceNumber(config, inv.number, o.livemode) };
 }
 
-const orderUrl = (config: Config, o: { id: string; partner_id: string }) => new URL(`/portal/partner/${o.partner_id}/orders/${o.id}`, config.publicBaseUrl).href;
-const billingEmail = async (db: Db, id: string) => (await db<{ e: string }[]>`SELECT billing_email AS e FROM customers WHERE id = ${id}`)[0]!.e;
+export const orderUrl = (config: Config, o: { id: string; partner_id: string }) => new URL(`/portal/partner/${o.partner_id}/orders/${o.id}`, config.publicBaseUrl).href;
+export const billingEmail = async (db: Db, id: string) => (await db<{ e: string }[]>`SELECT billing_email AS e FROM customers WHERE id = ${id}`)[0]!.e;
 
 /** Tell the reseller, with its invoice, and the customer, without any price. */
 export async function tellDelivered(tx: Tx, config: Config, o: OrderRow, licenceIds: string[], invoice: { id: string } | null, invoiceText: string): Promise<void> {
@@ -273,14 +302,17 @@ export async function tellDelivered(tx: Tx, config: Config, o: OrderRow, licence
 // ---------------------------------------------------------------------------------------------
 
 export type OrderState = 'to_pay' | 'invoiced' | 'paying' | 'checking' | 'not_paid' | 'delivered' | 'refunded' | 'part_refunded' | 'disputed' | 'cancelled';
+export interface OrderReturn { id: string; status: 'requested' | 'done' | 'declined'; reason: string; refund: number; off: number; credit: number; cost: number; note: string | null }
 export interface OrderView {
   id: string; customer_id: string; organisation_name: string; product: string; sku: string; reference: string | null; quantity: number; currency: string; list_unit_amount: number; rate_bps: number; unit_amount: number; subtotal: number; tax: number; tax_label: string | null; total: number;
-  created_at: Date; delivered_at: Date | null; placed_by: string; state: OrderState; pay_url: string | null; invoice_id: string | null; invoice_no: number | null; payment: 'card' | 'terms'; due_at: Date | null; owed: number; overdue: boolean; livemode: boolean; licence_ids: string[];
+  created_at: Date; delivered_at: Date | null; placed_by: string; state: OrderState; pay_url: string | null; invoice_id: string | null; invoice_no: number | null; payment: 'card' | 'terms'; due_at: Date | null; owed: number; overdue: boolean; credit: number; return: OrderReturn | null; livemode: boolean; licence_ids: string[];
 }
 
 const orderRows = (db: Db, partnerId: string, orderId: string | null) => db<OrderView[]>`
   SELECT o.id, o.customer_id, o.organisation_name, o.snapshot->'offer'->>'name' AS product, o.snapshot->'offer'->>'sku' AS sku, o.reference, o.quantity, o.currency, o.list_unit_amount, o.rate_bps, o.unit_amount, o.subtotal, o.tax, o.snapshot->'price'->>'taxLabel' AS tax_label, o.total,
-    o.created_at, o.delivered_at, o.livemode, o.payment, o.due_at, coalesce(b.owed, 0)::bigint AS owed, coalesce(b.owed > 0 AND o.due_at < now(), false) AS overdue, u.email AS placed_by, CASE WHEN k.status = 'open' AND o.status = 'awaiting_payment' THEN k.stripe_checkout_url END AS pay_url, i.id AS invoice_id, i.number AS invoice_no,
+    o.created_at, o.delivered_at, o.livemode, o.payment, o.due_at, o.credit,
+    (SELECT jsonb_build_object('id', r.id, 'status', r.status, 'reason', r.reason, 'refund', r.refund, 'off', r.off, 'credit', r.credit, 'cost', r.cost, 'note', r.note) FROM partner_returns r WHERE r.order_id = o.id ORDER BY r.requested_at DESC, r.status = 'declined' LIMIT 1) AS return,
+     coalesce(b.owed, 0)::bigint AS owed, coalesce(b.owed > 0 AND o.due_at < now(), false) AS overdue, u.email AS placed_by, CASE WHEN k.status = 'open' AND o.status = 'awaiting_payment' THEN k.stripe_checkout_url END AS pay_url, i.id AS invoice_id, i.number AS invoice_no,
     CASE WHEN p.status = 'refunded' OR k.refunded_at IS NOT NULL THEN 'refunded' WHEN p.status = 'partially_refunded' THEN 'part_refunded' WHEN p.status = 'disputed' THEN 'disputed' WHEN o.status = 'delivered' THEN 'delivered' WHEN o.status = 'cancelled' THEN 'cancelled' WHEN o.payment = 'terms' THEN 'invoiced'
       WHEN k.status = 'open' THEN 'to_pay' WHEN k.status = 'awaiting_payment' THEN 'paying' WHEN k.status = 'needs_review' THEN 'checking' ELSE 'not_paid' END AS state,
     coalesce((SELECT jsonb_agg(l.id ORDER BY l.id) FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id JOIN licenses l ON l.entitlement_id = e.id WHERE pl.purchase_id = o.purchase_id), '[]'::jsonb) AS licence_ids

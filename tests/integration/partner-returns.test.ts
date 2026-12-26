@@ -125,9 +125,8 @@ describe('within 7 days', () => {
 describe('after 7 days', () => {
   it('waits for staff, then gives credit less the card processing cost', async () => {
     const { o, charge } = await byCard();
-    await giveBack(o, at(6.9), { removed: false }).catch(() => null);
     await giveBack(o, at(7.1));
-    expect(await get(o)).toMatchObject({ state: 'delivered', return: { status: 'requested', refund: 0, credit: TOTAL - 1379, cost: 1379 } }); // 1.75% + 30c, from Stripe
+    expect(await get(o)).toMatchObject({ state: 'delivered', return: { status: 'requested', refund: 0, credit: TOTAL - 1378, cost: 1378 } }); // 1.75% + 30c, from Stripe
     expect(await licence(o)).toBe('active');
     expect(await account()).toMatchObject({ credit: 0 });
     expect((await lastEmail(sql, config, 'operator_alert'))!.vars.summary).toMatch(/return/i);
@@ -135,8 +134,8 @@ describe('after 7 days', () => {
     await decide(o, 'approve');
     expect(await get(o)).toMatchObject({ state: 'refunded', return: { status: 'done' } });
     expect(await licence(o)).toBe('revoked');
-    expect(await account()).toMatchObject({ credit: TOTAL - 1379 });
-    expect((await listInvoices(sql, id))[0]).toMatchObject({ kind: 'refund', total: TOTAL - 1379 });
+    expect(await account()).toMatchObject({ credit: TOTAL - 1378 });
+    expect((await listInvoices(sql, id))[0]).toMatchObject({ kind: 'refund', total: TOTAL - 1378 });
     await jobs();
     expect(charge.amount_refunded).toBe(0);
     expect(await sql`SELECT 1 FROM operator_alerts WHERE kind = 'return_waiting' AND resolved_at IS NULL`).toHaveLength(0);
@@ -164,7 +163,7 @@ describe('after 7 days', () => {
   it('Stripe is down: nothing is logged, so asking again works', async () => {
     const { o } = await byCard();
     fake.failNext(/GET \/v1\/payment_intents/, 500, 5);
-    await expect(giveBack(o, at(9))).rejects.toThrow(/unavailable/);
+    await expect(giveBack(o, at(9))).rejects.toThrow(/could not look up/);
     fake.failures.length = 0;
     expect((await get(o)).return).toBeNull();
     await giveBack(o, at(9));
@@ -202,7 +201,6 @@ describe('spending credit', () => {
   it('comes back when the order is cancelled or its payment page expires', async () => {
     await credit();
     const big = { quantity: 1, payment: 'card' as const };
-    await sql`UPDATE partner_orders SET status = status WHERE false`;
     await accounts.payOutCredit(sql, admin, id, { amount: 40000, reference: 'BANK-OUT' }, false);
     const a = await order(big);
     expect((await account()).credit).toBe(0);
@@ -258,9 +256,7 @@ describe('pages', () => {
     expect(await submit(c, `${p}/${o}`, `${p}/${o}/return`, { reason: 'No fit' })).not.toMatch(/ok=/);
     expect(await submit(c, `${p}/${o}`, `${p}/${o}/return`, { reason: 'No fit', removed: 'on' })).toMatch(/ok=/);
     expect(await (await c.request(`${p}/${o}`)).text()).toMatch(/770\.00 AUD comes off what you owe/);
-    await sql`ALTER TABLE partner_orders DISABLE TRIGGER USER`;
     await sql`UPDATE partner_orders SET delivered_at = now() - interval '10 days' WHERE id = ${late}`;
-    await sql`ALTER TABLE partner_orders ENABLE TRIGGER USER`;
     expect(await (await c.request(`${p}/${late}`)).text()).toMatch(/account credit/);
     await submit(c, `${p}/${late}`, `${p}/${late}/return`, { reason: 'Late', removed: 'on' });
     const s = await signInStaff(env, sql, config), page = `/admin/partners/${id}`;

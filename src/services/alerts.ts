@@ -10,7 +10,7 @@ import { audit } from './audit.ts';
 import { enqueueEmail } from './email.ts';
 
 export interface AlertInput {
-  kind: 'order_not_delivered' | 'duplicate_payment' | 'stripe_event_failed' | 'webhooks_not_arriving' | 'dispute_opened' | 'refund_failed' | 'email_not_delivered' | 'email_queue_stalled' | 'job_stopped';
+  kind: 'order_not_delivered' | 'duplicate_payment' | 'stripe_event_failed' | 'webhooks_not_arriving' | 'dispute_opened' | 'refund_failed' | 'email_not_delivered' | 'email_queue_stalled' | 'job_stopped' | 'return_waiting';
   subjectType: string;
   subjectId: string;
   livemode: boolean;
@@ -40,7 +40,7 @@ export async function raiseAlert(db: Db, config: Config, actor: Actor, a: AlertI
 /** Emails a customer needs to use, renew or stop using what they paid for. Sign-in links are left out: they expire and can be requested again. */
 const CUSTOMER_EMAILS = ['purchase_confirmation', 'order_under_review', 'refund_confirmation', 'licence_updated', 'payment_receipt', 'subscription_renewed',
   'subscription_payment_failed', 'subscription_expiring', 'server_licence_expiring', 'entitlement_revoked',
-  'partner_order_delivered', 'partner_invoice', 'licence_supplied'];
+  'partner_order_delivered', 'partner_invoice', 'licence_supplied', 'partner_return'];
 
 /**
  * Failures no request will ever report: a customer email or a background job that gave up, or a queue

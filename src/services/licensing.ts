@@ -335,13 +335,13 @@ async function lockLicense(tx: Tx, licenseId: string): Promise<LicenseContext> {
   return ctx;
 }
 
-export async function revokeEntitlement(sql: Sql, actor: Actor, licenseId: string, input: { reason: string; source?: 'admin' | 'stripe_refund' | 'stripe_dispute' | 'system'; sourceRef?: string | null }) {
+export async function revokeEntitlement(sql: Sql, actor: Actor, licenseId: string, input: { reason: string; source?: 'admin' | 'stripe_refund' | 'stripe_dispute' | 'system' | 'partner_return'; sourceRef?: string | null }) {
   if (actor.type !== 'stripe' && actor.type !== 'system') requireHighRisk(actor, 'entitlements:revoke');
   if (!input.reason?.trim()) throw invalid('A revocation reason is required');
   return sql.begin(async (tx) => revokeInTx(tx, actor, licenseId, input));
 }
 
-export async function revokeInTx(tx: Tx, actor: Actor, licenseId: string, input: { reason: string; source?: 'admin' | 'stripe_refund' | 'stripe_dispute' | 'system'; sourceRef?: string | null }) {
+export async function revokeInTx(tx: Tx, actor: Actor, licenseId: string, input: { reason: string; source?: 'admin' | 'stripe_refund' | 'stripe_dispute' | 'system' | 'partner_return'; sourceRef?: string | null }) {
   const ctx = await lockLicense(tx, licenseId);
   const source = input.source ?? 'admin';
   const inserted = await tx`INSERT INTO revocations (entitlement_id, action, reason, source, source_ref, actor)

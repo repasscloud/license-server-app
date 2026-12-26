@@ -33,7 +33,7 @@ import { enqueueEmail, escapeHtml } from './email.ts';
 import { buyerFor, invoiceNumber, issueInvoice, issueRefundRecord, refundDocumentName, sellerFor, type InvoiceAddress } from './invoices.ts';
 import { enqueueJob } from './jobs.ts';
 import { computeExpiry, createEntitlement, loadLicenseContext, revokeInTx, signLicense } from './licensing.ts';
-import { deliverPaidOrder } from './partner-orders.ts';
+import { addEntry, deliverPaidOrder } from './partner-orders.ts';
 import { purchaseConflict } from './purchase-rules.ts';
 import { linkStripeCustomer } from './stripe-sync.ts';
 
@@ -685,8 +685,15 @@ async function handleRefund(sql: Sql, config: Config, stripe: StripeClient, acto
       return `undelivered order ${chk.id} refunded`;
     }
     await linkOrder(tx, actor, rows);
+    // A reseller's own return already ended the licence, wrote the adjustment and settled any credit.
+    const [po] = purchaseId ? await tx<{ id: string; partner_id: string; currency: string; livemode: boolean; total: number; credit: number; returned: boolean }[]>`
+      SELECT o.id, o.partner_id, o.currency, o.livemode, o.total, o.credit, EXISTS (SELECT 1 FROM partner_returns r WHERE r.order_id = o.id AND r.status = 'done') AS returned FROM partner_orders o WHERE o.purchase_id = ${purchaseId}` : [];
+    if (po?.returned) return `already returned by the reseller (${po.id})`;
     if (purchaseId) await tx`UPDATE purchases SET status = ${full ? 'refunded' : 'partially_refunded'}, amount_refunded = ${current.amount_refunded} WHERE id = ${purchaseId}`;
-    const note = await issueRefundRecord(tx, config, { purchaseId, stripeInvoiceId, chargeId: current.id, refundedTotal: current.amount_refunded, now: new Date() });
+    // Part of a reseller's order may have been paid from its credit, which Stripe knows nothing about.
+    const restore = full && po ? po.credit : 0;
+    if (restore && !(await tx`SELECT 1 FROM partner_entries WHERE order_id = ${po!.id} AND kind = 'credit_added'`).length) await addEntry(tx, actor, po!, { kind: 'credit_added', amount: restore, reference: `Refund ${current.id}`.slice(0, 200) });
+    const note = await issueRefundRecord(tx, config, { purchaseId, stripeInvoiceId, chargeId: current.id, refundedTotal: current.amount_refunded + restore, now: new Date() });
     // The refund email already says which licence ends, so a second one would only repeat it.
     const outcome = await applyPaymentReversal(tx, config, actor, rows, 'refund', current.id, full, !note);
     if (note) {

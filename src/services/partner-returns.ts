@@ -1,0 +1,165 @@
+// Returns a reseller logs for its orders. Within 7 days it gets everything back at once. Later, staff decide,
+// and it gets account credit less the card processing cost. Either way the customer's licence ends.
+
+import { z } from 'zod';
+import type { Config } from '../config.ts';
+import type { Db, Sql, Tx } from '../db/client.ts';
+import { StripeError, type StripeClient } from '../integrations/stripe.ts';
+import { AppError, conflict, notFound } from '../lib/errors.ts';
+import { newId } from '../lib/ids.ts';
+import { money } from '../lib/money.ts';
+import { BILLING } from './access.ts';
+import { requireHighRisk, type Actor } from './actor.ts';
+import { clearAlerts, raiseAlert } from './alerts.ts';
+import { audit } from './audit.ts';
+import { enqueueEmail } from './email.ts';
+import { issueRefundRecord } from './invoices.ts';
+import { enqueueJob } from './jobs.ts';
+import { revokeInTx } from './licensing.ts';
+import { addEntry, billingEmail, lockOrder, nameOf, orderUrl, stillWorksTogether, type LockedOrder } from './partner-orders.ts';
+import { openPartnerWorkspace } from './workspaces.ts';
+
+export const RETURN_DAYS = 7;
+
+export const ReturnInput = z.object({
+  reason: z.string().trim().min(1, 'Say why it is returned').max(500),
+  /** We cannot switch off a licence file that works offline, so the reseller confirms it is gone. */
+  removed: z.literal(true, 'Confirm that the licence file and activation key are removed from every computer and server'),
+}).strict();
+export const DecideInput = z.object({ decision: z.enum(['approve', 'decline']), note: z.string().trim().min(1, 'Add a note').max(500) }).strict();
+
+interface Split { refund: number; off: number; credit: number; cost: number }
+
+/** Where the money goes: what was unpaid is no longer owed, the rest goes back to the card or becomes credit. */
+function split(o: LockedOrder, inTime: boolean, cost: number): Split {
+  const card = o.payment === 'card' ? o.total - o.credit : 0;
+  const paid = o.total - o.owed;
+  if (inTime) return { refund: card, off: o.owed, credit: paid - card, cost: 0 };
+  const kept = Math.min(cost, card);
+  return { refund: 0, off: o.owed, credit: paid - kept, cost: kept };
+}
+
+export function outcomeText(s: Split, currency: string): string {
+  const m = (n: number) => money(n, currency);
+  return [
+    ...(s.refund ? [`${m(s.refund)} goes back to your card, usually within 10 business days.`] : []),
+    ...(s.off ? [`${m(s.off)} comes off what you owe.`] : []),
+    ...(s.credit ? [`${m(s.credit)} is added to your account credit.`] : []),
+    ...(s.cost ? [`We keep the card processing cost of ${m(s.cost)}.`] : []),
+  ].join(' ');
+}
+
+/** What Stripe charged us to process a payment, in the currency of the order. */
+async function processingCost(stripe: StripeClient, paymentIntentId: string, paid: number): Promise<number> {
+  try {
+    const pi = await stripe.request<{ latest_charge: { balance_transaction: { fee: number; amount: number } | null } | null }>('GET', `/v1/payment_intents/${paymentIntentId}`, { expand: ['latest_charge.balance_transaction'] });
+    const b = pi.latest_charge?.balance_transaction;
+    // The fee is in our settlement currency, so it is taken as a share of the payment.
+    if (b && b.amount > 0) return Math.round((b.fee * paid) / b.amount);
+  } catch (e) {
+    if (!(e instanceof StripeError)) throw e;
+  }
+  throw new AppError('provider_unavailable', 'We could not look up the processing cost. Please try again shortly.');
+}
+
+export async function requestReturn(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, partnerId: string, orderId: string, raw: unknown, now = new Date()): Promise<{ returnId: string; done: boolean }> {
+  await openPartnerWorkspace(sql, config, actor, partnerId, BILLING);
+  const input = ReturnInput.parse(raw);
+  const [seen] = await sql<{ delivered_at: Date | null; paid: number; pi: string | null; livemode: boolean }[]>`
+    SELECT o.delivered_at, o.total - o.credit AS paid, p.stripe_payment_intent_id AS pi, o.livemode FROM partner_orders o LEFT JOIN purchases p ON p.id = o.purchase_id WHERE o.id = ${orderId} AND o.partner_id = ${partnerId}`;
+  if (!seen) throw notFound('Order');
+  if (seen.livemode !== stripe.livemode) throw conflict(`This order cannot be returned here. Contact ${config.supportEmail}.`);
+  const inTime = !!seen.delivered_at && now.getTime() <= seen.delivered_at.getTime() + RETURN_DAYS * 86_400_000;
+  const cost = !inTime && seen.pi ? await processingCost(stripe, seen.pi, seen.paid) : 0;
+  return sql.begin(async (tx) => {
+    const o = await lockOrder(tx, orderId);
+    const [open] = await tx<{ status: string }[]>`SELECT status FROM partner_returns WHERE order_id = ${orderId} AND status <> 'declined'`;
+    if (open?.status === 'requested') throw conflict('You already asked to return this order. We are checking it.');
+    await assertReturnable(tx, config, o);
+    if (!(await stillWorksTogether(tx, o))) throw conflict(`This customer no longer works with you. Contact ${config.supportEmail} about this order.`);
+    const returnId = newId('prr'), s = split(o, inTime, cost);
+    await tx`INSERT INTO partner_returns (id, order_id, partner_id, status, reason, refund, off, credit, cost, requested_by, requested_at, decided_by, decided_at)
+             VALUES (${returnId}, ${orderId}, ${partnerId}, ${inTime ? 'done' : 'requested'}, ${input.reason}, ${s.refund}, ${s.off}, ${s.credit}, ${s.cost}, ${actor.label}, ${now}, ${inTime ? actor.label : null}, ${inTime ? now : null})`;
+    await audit(tx, actor, { action: 'partner.return_requested', resourceType: 'partner_order', resourceId: orderId, detail: { partnerId, returnId, inTime, ...s, filesRemoved: true } });
+    if (inTime) await settle(tx, config, actor, o, returnId, s, now);
+    else await raiseAlert(tx, config, actor, { kind: 'return_waiting', subjectType: 'partner_return', subjectId: returnId, livemode: o.livemode, summary: 'A reseller asked for a late return',
+      action: `Order ${orderId} was delivered more than ${RETURN_DAYS} days ago. Approve or decline the return on the partner's page (${partnerId}).` });
+    return { returnId, done: inTime };
+  });
+}
+
+/** Staff decide a late return. The amounts are worked out again, because an invoice may have been paid meanwhile. */
+export async function decideReturn(sql: Sql, config: Config, actor: Actor, returnId: string, raw: unknown, now = new Date()): Promise<{ status: 'done' | 'declined' }> {
+  requireHighRisk(actor, 'partners:manage');
+  const input = DecideInput.parse(raw);
+  return sql.begin(async (tx) => {
+    const [w] = await tx<{ order_id: string }[]>`SELECT order_id FROM partner_returns WHERE id = ${returnId}`;
+    if (!w) throw notFound('Return');
+    const o = await lockOrder(tx, w.order_id);
+    const [r] = await tx<{ status: string; cost: number }[]>`SELECT status, cost FROM partner_returns WHERE id = ${returnId} FOR UPDATE`;
+    if (r!.status !== 'requested') throw conflict('This return was already decided');
+    const status = input.decision === 'approve' ? 'done' as const : 'declined' as const;
+    if (status === 'done') {
+      await assertReturnable(tx, config, o);
+      const s = split(o, false, r!.cost);
+      await tx`UPDATE partner_returns SET status = 'done', refund = ${s.refund}, off = ${s.off}, credit = ${s.credit}, cost = ${s.cost}, decided_by = ${actor.label}, decided_at = ${now}, note = ${input.note} WHERE id = ${returnId}`;
+      await settle(tx, config, actor, o, returnId, s, now);
+    } else {
+      await tx`UPDATE partner_returns SET status = 'declined', decided_by = ${actor.label}, decided_at = ${now}, note = ${input.note} WHERE id = ${returnId}`;
+      await tell(tx, config, o, returnId, 'declined', `We could not accept this return: ${input.note}`, 'The licence has not changed.', null);
+    }
+    await clearAlerts(tx, actor, returnId, `return ${input.decision}d`);
+    await audit(tx, actor, { action: `partner.return_${status === 'done' ? 'approved' : 'declined'}`, resourceType: 'partner_order', resourceId: o.id, detail: { partnerId: o.partner_id, returnId, note: input.note } });
+    return { status };
+  });
+}
+
+async function assertReturnable(tx: Tx, config: Config, o: LockedOrder): Promise<void> {
+  const [p] = await tx<{ status: string }[]>`SELECT status FROM purchases WHERE id = ${o.purchase_id} FOR UPDATE`;
+  if (o.status !== 'delivered' || p?.status !== 'completed') throw conflict(`This order cannot be returned. Questions: ${config.supportEmail}`);
+}
+
+/** End the licences and settle the money, all or nothing. Only the card refund itself happens afterwards. */
+async function settle(tx: Tx, config: Config, actor: Actor, o: LockedOrder, returnId: string, s: Split, now: Date): Promise<void> {
+  await tx`UPDATE purchases SET status = 'refunded', amount_refunded = ${s.refund + s.off + s.credit} WHERE id = ${o.purchase_id}`;
+  if (s.off) await addEntry(tx, actor, o, { kind: 'returned', amount: s.off, reference: `Return ${returnId}` });
+  if (s.credit) await addEntry(tx, actor, o, { kind: 'credit_added', amount: s.credit, reference: `Return ${returnId}` });
+  if (s.refund) await enqueueJob(tx, 'partner.refund_card', `partner.refund_card:${returnId}`, { returnId });
+  // Includes a licence that later replaced one of these.
+  const licences = await tx<{ license_id: string; email: string }[]>`
+    WITH RECURSIVE chain AS (
+      SELECT e.id, l.id AS license_id, e.status, e.customer_id FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id JOIN licenses l ON l.entitlement_id = e.id WHERE pl.purchase_id = ${o.purchase_id}
+      UNION SELECT e.id, l.id, e.status, e.customer_id FROM chain c JOIN entitlements e ON e.replaces_license_id = c.license_id JOIN licenses l ON l.entitlement_id = e.id)
+    SELECT chain.license_id, c.billing_email AS email FROM chain JOIN customers c ON c.id = chain.customer_id WHERE chain.status <> 'revoked' ORDER BY chain.license_id`;
+  for (const l of licences) {
+    const r = await revokeInTx(tx, actor, l.license_id, { reason: 'returned by the reseller', source: 'partner_return', sourceRef: returnId });
+    if (r.changed) await enqueueEmail(tx, config, { businessKey: `revoked:${l.license_id}:${returnId}`, templateKey: 'entitlement_revoked', category: 'security', to: l.email, vars: { licenseId: l.license_id, reason: `returned by ${await nameOf(tx, o.partner_id)}` } });
+  }
+  const back = s.refund + s.off + s.credit;
+  const note = back ? await issueRefundRecord(tx, config, { purchaseId: o.purchase_id, stripeInvoiceId: null, partnerOrderId: o.id, chargeId: returnId, refundedTotal: back, now, lineText: 'Returned', settlement: 'See your order for how this was settled.' }) : null;
+  await tell(tx, config, o, returnId, 'accepted', outcomeText(s, o.currency), `This ends licence ${licences.map((l) => l.license_id).join(', ')}. Make sure it is removed from your customer's computers and servers.`, note?.id ?? null);
+}
+
+async function tell(tx: Tx, config: Config, o: LockedOrder, returnId: string, result: string, outcome: string, licenceText: string, invoiceId: string | null): Promise<void> {
+  await enqueueEmail(tx, config, { businessKey: `partner_return:${returnId}`, templateKey: 'partner_return', to: await billingEmail(tx, o.partner_id), invoiceId, vars: {
+    productSummary: o.snapshot.offer.name, organisationName: o.organisation_name, result, outcome, licenceText, reference: o.reference ?? 'none', orderUrl: orderUrl(config, o) } });
+}
+
+/** Background job: send the money back to the card. Safe to repeat. */
+export async function refundCard(sql: Sql, stripe: StripeClient, returnId: string): Promise<void> {
+  const [r] = await sql<{ refund: number; pi: string | null; livemode: boolean; refunded_at: Date | null }[]>`
+    SELECT r.refund, p.stripe_payment_intent_id AS pi, o.livemode, r.refunded_at FROM partner_returns r JOIN partner_orders o ON o.id = r.order_id JOIN purchases p ON p.id = o.purchase_id WHERE r.id = ${returnId} AND r.status = 'done'`;
+  if (!r || r.refunded_at || !r.refund) return;
+  if (!r.pi || r.livemode !== stripe.livemode) throw new Error(`return ${returnId} cannot be refunded with this Stripe key`);
+  try {
+    await stripe.request('POST', '/v1/refunds', { payment_intent: r.pi, amount: r.refund, metadata: { repass_return_id: returnId } }, `repass-return-${returnId}`);
+  } catch (e) {
+    if (!(e instanceof StripeError) || e.code !== 'charge_already_refunded') throw e;
+  }
+  await sql`UPDATE partner_returns SET refunded_at = now() WHERE id = ${returnId}`;
+}
+
+export interface StaffReturn { id: string; order_id: string; organisation_name: string; product: string; currency: string; status: string; reason: string; refund: number; off: number; credit: number; cost: number; requested_by: string; requested_at: Date }
+export const waitingReturns = async (db: Db, partnerId: string): Promise<StaffReturn[]> => [...await db<StaffReturn[]>`
+  SELECT r.id, r.order_id, o.organisation_name, o.snapshot->'offer'->>'name' AS product, o.currency, r.status, r.reason, r.refund, r.off, r.credit, r.cost, r.requested_by, r.requested_at
+  FROM partner_returns r JOIN partner_orders o ON o.id = r.order_id WHERE r.partner_id = ${partnerId} AND r.status = 'requested' ORDER BY r.requested_at`];
