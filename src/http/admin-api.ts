@@ -192,12 +192,12 @@ adminApi.post('/customers/:id/members', mutation(201, (c, b) => customers.addMem
 adminApi.delete('/customers/:id/members/:userId', mutation(200, async (c) => (await customers.removeMember(c.get('deps').sql, actor(c), c.req.param('id')!, c.req.param('userId')!), { removed: true })));
 adminApi.post('/portal-users/:userId/reset-mfa', mutation(200, async (c, b) => (confirm(b, c.req.param('userId')!), await resetPortalTotp(c.get('deps').sql, actor(c), c.req.param('userId')!), { reset: true })));
 // --- partners --------------------------------------------------------------------------------
-adminApi.get('/partners', async (c) => c.json({ data: await partners.listPartners(c.get('deps').sql, actor(c)) }));
+adminApi.get('/partners', async (c) => c.json({ data: await partners.listPartners(c.get('deps').sql, actor(c), c.get('deps').stripe.livemode) }));
 adminApi.get('/partner-rates', async (c) => c.json({ data: await listRates(c.get('deps').sql, actor(c), c.req.query('partnerId') ?? null) }));
 adminApi.put('/partner-rates', mutation(200, (c, b) => setPartnerRate(c.get('deps').sql, actor(c), b)));
 adminApi.get('/partners/:id', async (c) => c.json(await partners.getPartner(c.get('deps').sql, actor(c), c.req.param('id'))));
 adminApi.get('/partners/:id/orders', async (c) => c.json({ data: await staffOrders(c.get('deps').sql, actor(c), c.req.param('id')) }));
-adminApi.get('/partners/:id/account', async (c) => c.json(await accounts.staffAccount(c.get('deps').sql, actor(c), c.req.param('id'))));
+adminApi.get('/partners/:id/account', async (c) => c.json(await accounts.staffAccount(c.get('deps').sql, actor(c), c.req.param('id'), c.get('deps').stripe.livemode)));
 adminApi.put('/partners/:id/terms', mutation(200, (c, b) => accounts.setTerms(c.get('deps').sql, actor(c), c.req.param('id')!, b)));
 adminApi.post('/partner-orders/:id/payments', mutation(201, (c, b) => accounts.recordPayment(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!, b)));
 adminApi.post('/partner-orders/:id/cancel', mutation(200, (c, b) => (confirm(b, c.req.param('id')!), accounts.staffCancelOrder(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!))));

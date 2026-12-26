@@ -33,7 +33,7 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
   const db = (c: Ctx) => c.get('deps').sql;
 
   ui.get('/partners', async (c) => {
-    const rows = await partners.listPartners(db(c), c.get('actor'));
+    const rows = await partners.listPartners(db(c), c.get('actor'), c.get('deps').stripe.livemode);
     return render(c, { title: 'Partners', body: <>
       <div class="page-head"><h1>Partners</h1><p><a class="button secondary" href="/admin/partners/rates">Rates</a> <a class="button secondary" href="/admin/partners/agreements">Agreements</a></p></div>
       {c.get('deps').config.partnersEnabled ? null : <p class="card">The partner programme is switched off here. Partners cannot apply or sign in to a workspace until <code>PARTNERS_ENABLED</code> is <code>true</code>.</p>}
@@ -54,7 +54,7 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
   };
   /** Terms, what is owed, and every order of one reseller. */
   const account = async (c: Ctx, id: string) => {
-    const [a, orders] = [await accounts.staffAccount(db(c), c.get('actor'), id), await staffOrders(db(c), c.get('actor'), id)];
+    const [a, orders] = [await accounts.staffAccount(db(c), c.get('actor'), id, c.get('deps').stripe.livemode), await staffOrders(db(c), c.get('actor'), id)];
     const edit = can(c, 'partners:manage'), csrf = c.get('csrf');
     const KIND: Record<string, string> = { payment: 'Payment', correction: 'Taken back', cancelled: 'Order cancelled' };
     return <>
@@ -76,7 +76,7 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
   };
   const amount = (text: string | undefined, currency: string) => { const n = parseMoney(text ?? '', currency); if (n === null) throw invalid(`Enter an amount such as ${moneyInput(150000, currency)}`); return n; };
   ui.post('/partners/:id/terms', action(async (c, f) => {
-    const id = c.req.param('id')!, { currency } = await accounts.staffAccount(db(c), c.get('actor'), id);
+    const id = c.req.param('id')!, { currency } = await accounts.staffAccount(db(c), c.get('actor'), id, c.get('deps').stripe.livemode);
     await accounts.setTerms(db(c), c.get('actor'), id, { termsDays: Number(f.termsDays || 0), creditLimit: strOrNull(f.creditLimit) ? amount(f.creditLimit, currency) : null });
     return back(c, `/admin/partners/${id}`, 'Terms saved');
   }));

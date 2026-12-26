@@ -40,7 +40,7 @@ partnerUi.use('/partner/:pid/*', async (c, next) => {
   let a;
   try { a = await partners.partnerAgreement(deps(c).sql, deps(c).config, me(c), pid); } catch { return next(); } // reported as "not found" by the page itself
   if (a.status !== 'approved') return page(c, a.name, <PartnerStatusPage name={a.name} status={a.status} supportEmail={deps(c).config.supportEmail}
-    account={['suspended', 'terminated'].includes(a.status) && a.role !== 'member' ? await accountSummary(deps(c).sql, deps(c).config, me(c), pid) : null} />);
+    account={['suspended', 'terminated'].includes(a.status) && a.role !== 'member' ? await accountSummary(deps(c).sql, deps(c).config, me(c), pid, deps(c).stripe.livemode) : null} />);
   if (!a.upToDate && new URL(c.req.url).pathname !== `${here}/agreement`) return c.redirect(`${here}/agreement`, 303);
   return next();
 });
@@ -85,11 +85,11 @@ partnerUi.get('/partner/:pid/prices', guarded(async (c) => {
 
 // --- Orders ------------------------------------------------------------------------------------
 const base = (c: Ctx) => `/portal/partner/${c.req.param('pid')}`;
-partnerUi.get('/partner/:pid/orders', guarded(async (c) => page(c, 'Orders', <OrdersPage base={base(c)} orders={await orders.listOrders(deps(c).sql, deps(c).config, me(c), c.req.param('pid')!)} account={await accountSummary(deps(c).sql, deps(c).config, me(c), c.req.param('pid')!)} />), base));
+partnerUi.get('/partner/:pid/orders', guarded(async (c) => page(c, 'Orders', <OrdersPage base={base(c)} orders={await orders.listOrders(deps(c).sql, deps(c).config, me(c), c.req.param('pid')!)} account={await accountSummary(deps(c).sql, deps(c).config, me(c), c.req.param('pid')!, deps(c).stripe.livemode)} />), base));
 partnerUi.get('/partner/:pid/orders/new', guarded(async (c) => {
   const { sql, config } = deps(c), pid = c.req.param('pid')!;
   const { customers } = await ws.partnerCustomers(sql, config, me(c), pid);
-  return page(c, 'New order', <NewOrderPage base={base(c)} customers={customers} chosen={c.req.query('customer') ?? ''} {...await partnerPrices(sql, config, me(c), pid)} account={await accountSummary(sql, config, me(c), pid)} idempotencyKey={newId('req')} csrf={c.get('csrf')} />);
+  return page(c, 'New order', <NewOrderPage base={base(c)} customers={customers} chosen={c.req.query('customer') ?? ''} {...await partnerPrices(sql, config, me(c), pid)} account={await accountSummary(sql, config, me(c), pid, deps(c).stripe.livemode)} idempotencyKey={newId('req')} csrf={c.get('csrf')} />);
 }, base));
 partnerUi.post('/partner/:pid/orders', guarded(async (c, f) => {
   const [sku, unitAmount] = (f.offer ?? '').split('|');

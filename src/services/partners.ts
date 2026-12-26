@@ -12,7 +12,6 @@ import { normaliseEmail } from './customers.ts';
 import { enqueueEmail } from './email.ts';
 import { emailManagers } from './grants.ts';
 import { createOrganisationIn } from './organisations.ts';
-import { owing } from './partner-orders.ts';
 
 const kind = z.enum(['referral', 'sales', 'reseller']);
 const optional = (max: number) => z.string().trim().max(max).optional().transform((v) => v || null);
@@ -89,19 +88,19 @@ export async function updatePartner(sql: Sql, actor: Actor, partnerId: string, r
     if (!p) throw notFound('Partner');
     // Limits and invoices are amounts in the old currency, and only resellers have them.
     const change = (input.currency ?? p.currency) !== p.currency || (input.kind ?? p.kind) !== p.kind;
-    if (change && (p.terms_days > 0 || (await owing(tx, partnerId)).owed > 0)) throw conflict('Set this partner back to paying with each order, and settle its invoices, before you change its kind or currency');
+    if (change && (p.terms_days > 0 || (await tx`SELECT 1 FROM partner_order_balances WHERE partner_id = ${partnerId} AND owed > 0`).length)) throw conflict('Set this partner back to paying with each order, and settle its invoices, before you change its kind or currency');
     await tx`UPDATE partners SET kind = ${input.kind ?? p.kind}, support_email = ${input.supportEmail ?? p.support_email}, currency = ${input.currency ?? p.currency} WHERE customer_id = ${partnerId}`;
     await audit(tx, actor, { action: 'partner.updated', resourceType: 'partner', resourceId: partnerId, detail: { kindFrom: p.kind, kindTo: input.kind ?? p.kind, currencyFrom: p.currency, currencyTo: input.currency ?? p.currency, supportEmailChanged: !!input.supportEmail && input.supportEmail !== p.support_email } });
     return { partnerId, kind: input.kind ?? p.kind, supportEmail: input.supportEmail ?? p.support_email, currency: input.currency ?? p.currency };
   });
 }
 
-export async function listPartners(db: Db, actor: Actor) {
+export async function listPartners(db: Db, actor: Actor, livemode: boolean) {
   requirePermission(actor, 'partners:read');
   return [...await db<{ customer_id: string; name: string; kind: PartnerKind; status: Status; created_at: Date; customers: number; accepted: boolean; currency: string; owed: number; overdue: number }[]>`
     SELECT p.customer_id, coalesce(c.organisation_name, c.display_name) AS name, p.kind, p.status, p.created_at, p.currency,
-      (SELECT coalesce(sum(owed), 0)::bigint FROM partner_order_balances WHERE partner_id = p.customer_id) AS owed,
-      (SELECT coalesce(sum(owed), 0)::bigint FROM partner_order_balances WHERE partner_id = p.customer_id AND due_at < now()) AS overdue,
+      (SELECT coalesce(sum(owed), 0)::bigint FROM partner_order_balances WHERE partner_id = p.customer_id AND livemode = ${livemode}) AS owed,
+      (SELECT coalesce(sum(owed), 0)::bigint FROM partner_order_balances WHERE partner_id = p.customer_id AND livemode = ${livemode} AND due_at < now()) AS overdue,
       (SELECT count(*)::int FROM partner_relationships r WHERE r.partner_id = p.customer_id AND r.status = 'active') AS customers,
       EXISTS (SELECT 1 FROM partner_agreement_acceptances x WHERE x.partner_id = p.customer_id AND x.agreement_id = current_partner_agreement(p.kind)) AS accepted
     FROM partners p JOIN customers c ON c.id = p.customer_id ORDER BY p.status = 'applied' DESC, lower(coalesce(c.organisation_name, c.display_name))`];

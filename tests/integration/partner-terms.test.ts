@@ -118,13 +118,13 @@ describe('account', () => {
     expect(await orders.listOrders(sql, config, kim, id)).toHaveLength(2); // the refused one left nothing behind
     await pay(a);
     await order();
-    expect((await accounts.accountSummary(sql, config, kim, id))).toMatchObject({ owed: 2 * TOTAL, available: 0, overdue: 0 });
+    expect((await accounts.accountSummary(sql, config, kim, id, false))).toMatchObject({ owed: 2 * TOTAL, available: 0, overdue: 0 });
   });
   it('ten orders at once never pass the limit, and one form sent twice is one order', async () => {
     await terms(30, 3 * TOTAL);
     const r = await Promise.allSettled(Array.from({ length: 10 }, () => order()));
     expect(r.filter((x) => x.status === 'fulfilled')).toHaveLength(3);
-    expect((await accounts.accountSummary(sql, config, kim, id)).owed).toBe(3 * TOTAL);
+    expect((await accounts.accountSummary(sql, config, kim, id, false)).owed).toBe(3 * TOTAL);
     await terms(30, 4 * TOTAL);
     const same = await Promise.all([1, 2, 3].map(() => order({ idempotencyKey: `same-terms-key-${id}` })));
     expect(new Set(same).size).toBe(1);
@@ -133,7 +133,7 @@ describe('account', () => {
     await terms(14, 10 * TOTAL);
     const o = await order({}, new Date(Date.now() - 15 * DAY));
     await expect(order()).rejects.toThrow(/overdue invoice of 770\.00 AUD/);
-    expect((await listPartners(sql, admin)).find((p) => p.customer_id === id)).toMatchObject({ owed: TOTAL, overdue: TOTAL });
+    expect((await listPartners(sql, admin, false)).find((p) => p.customer_id === id)).toMatchObject({ owed: TOTAL, overdue: TOTAL });
     await pay(o);
     await order();
   });
@@ -153,6 +153,15 @@ describe('account', () => {
     const r = await Promise.allSettled([pay(o), pay(o), pay(o)]);
     expect(r.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
     expect((await get(o)).owed).toBe(0);
+  });
+  it('unpaid test orders never count against live ones', async () => {
+    await terms(14, TOTAL);
+    await order({}, new Date(Date.now() - 20 * DAY)); // test mode, overdue and at the limit
+    const live = new StripeClient({ secretKey: 'sk_live_none', apiVersion: 'v', baseUrl: 'http://127.0.0.1:1' });
+    const { orderId } = await orders.placeOrder(sql, config, live, kim, id, { customerId: health, sku: 'server', unitAmount: PRICE, quantity: 1, payment: 'terms', idempotencyKey: `live-order-key-${++n}` });
+    expect(await get(orderId)).toMatchObject({ state: 'delivered', livemode: true, owed: TOTAL });
+    expect(await accounts.accountSummary(sql, config, kim, id, true)).toMatchObject({ owed: TOTAL, overdue: 0, unpaid: [{ id: orderId }] });
+    expect(await accounts.accountSummary(sql, config, kim, id, false)).toMatchObject({ owed: TOTAL, overdue: TOTAL });
   });
   it('kind and currency stay while there are terms or debts', async () => {
     await terms(30, 10 * TOTAL);
@@ -180,7 +189,7 @@ describe('pages', () => {
     expect(page).toMatch(/suspended[\s\S]*You owe 1,540\.00 AUD[\s\S]*BSB 000-000/);
     expect((await c.request(`/portal/invoices/${invoice_id}.pdf`)).headers.get('content-type')).toBe('application/pdf');
     await expect(order()).rejects.toThrow(/not active/);
-    await expect(accounts.accountSummary(sql, config, hana, id)).rejects.toThrow(/not found/i);
+    await expect(accounts.accountSummary(sql, config, hana, id, false)).rejects.toThrow(/not found/i);
   });
   it('staff do it all through the admin pages', async () => {
     const c = await signInStaff(env, sql, config), at = `/admin/partners/${id}`;

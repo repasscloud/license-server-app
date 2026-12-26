@@ -86,6 +86,12 @@ describe('from order to licence', () => {
     expect(done).toMatchObject({ state: 'delivered' });
     expect(await (await c.request(`/portal/partner/${kimIt}/orders/${o!.id}`)).text()).toMatch(/Delivered[\s\S]*TEST-\S+ \(PDF\)/);
 
+    // Invoices written before orders could be invoiced know only the purchase.
+    await sql`ALTER TABLE customer_invoices DISABLE TRIGGER USER`;
+    await sql`UPDATE customer_invoices SET partner_order_id = NULL WHERE partner_order_id = ${o!.id}`;
+    await sql`ALTER TABLE customer_invoices ENABLE TRIGGER USER`;
+    expect((await get(o!.id)).invoice_id).toBe(done.invoice_id);
+
     // The licence is the customer's, in its legal name, supplied by the reseller.
     const [e] = await listCustomerEntitlements(sql, health);
     expect(e).toMatchObject({ license_id: done.licence_ids[0], supplied_by: kimIt, organisation_name: 'Department of Health', status: 'active' });
