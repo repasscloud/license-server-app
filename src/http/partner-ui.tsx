@@ -6,9 +6,10 @@ import { Hono } from 'hono';
 import { requirePartnersEnabled } from '../services/access.ts';
 import * as grants from '../services/grants.ts';
 import * as orgs from '../services/organisations.ts';
+import { partnerPrices } from '../services/partner-rates.ts';
 import * as partners from '../services/partners.ts';
 import * as ws from '../services/workspaces.ts';
-import { AccessPage, AgreementPage, ApplyPage, InvitationsPage, PartnerStatusPage, PartnerCustomerPage, PartnerHome } from '../views/partner.tsx';
+import { AccessPage, AgreementPage, ApplyPage, InvitationsPage, PartnerStatusPage, PricesPage, PartnerCustomerPage, PartnerHome } from '../views/partner.tsx';
 import type { AppEnv, Ctx } from './context.ts';
 import { back, guarded, mfaUrl, page } from './portal-page.tsx';
 import { strOrNull } from './session.ts';
@@ -69,6 +70,11 @@ partnerUi.get('/partner/:pid/customers/:cid', guarded(async (c) => {
     SELECT a.id, a.license_id, a.device_id, a.activated_at, a.last_validated_at FROM activations a JOIN partner_licence_access x ON x.license_id = a.license_id AND x.partner_id = ${d.workspace.id}
     WHERE x.customer_id = ${c.req.param('cid')!} AND a.status = 'active' ORDER BY a.activated_at`;
   return page(c, d.name, <PartnerCustomerPage d={d} customerId={c.req.param('cid')!} devices={devices} csrf={c.get('csrf')} supportEmail={config.supportEmail} />);
+}, home));
+
+partnerUi.get('/partner/:pid/prices', guarded(async (c) => {
+  const pid = c.req.param('pid')!;
+  return page(c, 'Your prices', <PricesPage partnerId={pid} {...await partnerPrices(deps(c).sql, deps(c).config, me(c), pid)} />);
 }, home));
 
 partnerUi.post('/partner/:pid/invitations', guarded(async (c, f) => {

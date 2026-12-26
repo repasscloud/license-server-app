@@ -6,6 +6,8 @@ import { toBytes, type Sql } from '../../src/db/client.ts';
 import { newId } from '../../src/lib/ids.ts';
 import type { Actor } from '../../src/services/actor.ts';
 import { ensurePortalUser } from '../../src/services/customers.ts';
+import * as catalogue from '../../src/services/catalogue.ts';
+import { makeOffer } from './fixtures.ts';
 import { Client } from './http.ts';
 
 /** A signed-in person whose address is verified. */
@@ -65,4 +67,12 @@ export async function signIn(env: Env, sql: Sql, config: Config, email: string, 
 export async function submit(c: Client, from: string, action: string, form: Record<string, string> = {}): Promise<string> {
   const res = await c.request(action, { method: 'POST', headers: { referer: `${c.base}${from}` }, form: { _csrf: await c.csrfFrom(from), ...form } });
   return decodeURIComponent(res.headers.get('location') ?? `status ${res.status}`);
+}
+/** An active offer priced the same in every store currency, plus 10% GST in Australian dollars. */
+export async function pricedOffer(sql: Sql, actor: Actor, sku: string, components: Record<string, unknown>[], amount: number, extra: Record<string, unknown> = {}, gst: number | null = 10): Promise<string> {
+  const { id } = await makeOffer(sql, actor, sku, components, extra) as unknown as { id: string };
+  await catalogue.createPriceSet(sql, actor, id, { recurringInterval: extra.billing === 'recurring' ? 'year' : null,
+    prices: catalogue.STORE_CURRENCIES.map((currency) => ({ currency, unitAmount: amount, ...(currency === 'aud' && gst ? { taxRatePercent: gst, taxLabel: 'GST' } : {}) })) });
+  await catalogue.setOfferStatus(sql, actor, id, 'active', false);
+  return id;
 }

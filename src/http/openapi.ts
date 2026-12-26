@@ -49,6 +49,8 @@ const ADMIN_OPS: Op[] = [
   { tag: 'Partners', method: 'get', path: `${A}/partners/{id}`, summary: 'Partner with accepted agreements and customers (id = organisation id)', scope: 'partners:read' },
   { tag: 'Partners', method: 'patch', path: `${A}/partners/{id}`, summary: 'Change the kind or support email', scope: 'partners:manage', example: { supportEmail: 'help@example.com' } },
   { tag: 'Partners', method: 'post', path: `${A}/partners/{id}/decision`, summary: 'Approve, reject, suspend or reinstate', scope: 'partners:manage', example: { decision: 'approve', reason: 'References checked' } },
+  { tag: 'Partners', method: 'get', path: `${A}/partner-rates`, summary: 'Usual rates by product, or one partner\'s own rates (?partnerId)', scope: 'partners:read' },
+  { tag: 'Partners', method: 'put', path: `${A}/partner-rates`, summary: 'Set a commission or discount in percent, within the agreed range (null removes it)', scope: 'partners:manage', example: { kind: 'reseller', productId: 'cursedelete', percent: 30 } },
   { tag: 'Partners', method: 'get', path: `${A}/partner-agreements`, summary: 'Every version of the partner agreements', scope: 'partners:read' },
   { tag: 'Partners', method: 'put', path: `${A}/partner-agreements/{kind}/draft`, summary: 'Save the draft agreement for referral, sales or reseller partners', scope: 'partners:manage', example: { title: 'Authorised Reseller Agreement', body: '…', changes: 'Clearer payment terms' } },
   { tag: 'Partners', method: 'post', path: `${A}/partner-agreements/{id}/publish`, summary: 'Publish a draft. Every partner of that kind must accept it', scope: 'partners:manage', example: { confirm: 'agv_…' } },
