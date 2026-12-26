@@ -755,11 +755,10 @@ export async function listPublicCatalogue(db: Db, now: Date): Promise<StoreOffer
     ORDER BY o.name, pv.currency, pv.created_at DESC`;
   const bySku = new Map<string, StoreOffer>();
   // Fetch all public components in one query instead of per-offer database round trips.
-  const components = rows.length ? await db<{ offer_id: string; activation_key_email: boolean; slug: string; name: string; description: string; image_url: string | null; major_version: number; display_name: string; edition_name: string; edition_id: string; term_type: string; term_interval: string | null; term_interval_count: number | null; ownership: string; concurrent_users_per_unit: number | null; unlimited_users: boolean; quantity_scales_seats: boolean; seats_per_unit: number | null; trial_days: number | null }[]>`
-    SELECT c.offer_id, c.seats_per_unit, c.trial_days, m.activation_key_email, p.slug, p.name, p.description, p.image_url, m.major_version, ep.display_name, e.name AS edition_name, ep.edition_id, c.term_type, c.term_interval, c.term_interval_count, ep.ownership, c.concurrent_users_per_unit, c.unlimited_users, c.quantity_scales_seats
+  const components = rows.length ? await db<{ offer_id: string; activation_key_email: boolean; slug: string; name: string; description: string; image_url: string | null; major_version: number; display_name: string; edition_id: string; term_type: string; term_interval: string | null; term_interval_count: number | null; ownership: string; concurrent_users_per_unit: number | null; unlimited_users: boolean; quantity_scales_seats: boolean; seats_per_unit: number | null; trial_days: number | null }[]>`
+    SELECT c.offer_id, c.seats_per_unit, c.trial_days, m.activation_key_email, p.slug, p.name, p.description, p.image_url, m.major_version, ep.display_name, ep.edition_id, c.term_type, c.term_interval, c.term_interval_count, ep.ownership, c.concurrent_users_per_unit, c.unlimited_users, c.quantity_scales_seats
     FROM offer_entitlement_components c JOIN product_edition_policies ep ON ep.id = c.edition_policy_id
     JOIN product_majors m ON m.id = ep.product_major_id JOIN products p ON p.id = m.product_id
-    JOIN edition_definitions e ON e.id = ep.edition_id
     WHERE c.offer_id IN (SELECT jsonb_array_elements_text(${db.json([...new Set(rows.map(r => r.id))] as never)}::jsonb)) ORDER BY c.position` : [];
   for (const r of rows) {
     let o = bySku.get(r.sku);
@@ -767,7 +766,7 @@ export async function listPublicCatalogue(db: Db, now: Date): Promise<StoreOffer
       const cs = components.filter(c => c.offer_id === r.id);
       o = { sku: r.sku, name: r.name, description: r.description, billing: r.billing, kind: r.kind,
         products: cs.map(c => `${c.name} ${c.major_version} ${c.display_name}`).join(' + '),
-        components: cs.map(c => ({ slug: c.slug, name: c.name, description: c.description, imageUrl: c.image_url, major: c.major_version, edition: c.edition_name, editionId: c.edition_id, termType: c.term_type, termInterval: c.term_interval, termIntervalCount: c.term_interval_count,
+        components: cs.map(c => ({ slug: c.slug, name: c.name, description: c.description, imageUrl: c.image_url, major: c.major_version, edition: c.display_name, editionId: c.edition_id, termType: c.term_type, termInterval: c.term_interval, termIntervalCount: c.term_interval_count,
           concurrentUsers: c.unlimited_users ? 'unlimited' : c.concurrent_users_per_unit, quantityScales: c.quantity_scales_seats, seatsPerUnit: c.seats_per_unit, trialDays: c.trial_days, keyByEmail: c.activation_key_email })),
         minQuantity: r.min_quantity, maxQuantity: r.max_quantity, needsOrganisation: needsOrganisation(r, cs.map(c => c.ownership)), automaticTax: r.automatic_tax, prices: [] };
       bySku.set(r.sku, o);
