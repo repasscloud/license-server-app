@@ -103,6 +103,7 @@ describe('Department of Health', () => {
     for (const [p, own, others] of [[kim, lic.a, [lic.direct, lic.b, 'West MSP']], [bo, lic.b, [lic.direct, lic.a, 'Biz IT']]] as const) {
       const html = await text(p.c, `/portal/partner/${p.id}/customers/${id.health}`);
       expect(html).toContain(own);
+      expect(html).not.toMatch(/You, <a href="mailto:/); // not our address next to its own name
       for (const o of others) expect(html).not.toContain(o);
     }
     expect((await kim.c.request(`/portal/licenses/${lic.b}/file`)).status).not.toBe(200);
