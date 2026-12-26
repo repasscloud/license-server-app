@@ -16,6 +16,7 @@ permissions:
 
 env:
   CURSEDELETE_COMMIT: 3ce95266d8452926e9157dc68f51b2b3e95a46e7  # conformance checker version verified in docs/STATUS.md
+  CUSTODIA_COMMIT: b8471f8a828615d4fadd305da74d5b4a1ac702c7  # Custodia dev, 26 December 2026; move it when its licensing code changes
 
 # Independent jobs so they run at the same time. All of them must pass before a merge.
 jobs:
@@ -135,6 +136,52 @@ jobs:
 
       - name: Real-client conformance (CurseDelete verifier)
         run: npx vitest run --project integration tests/integration/conformance.test.ts
+
+  custodia:
+    name: Real-client conformance (Custodia)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: ci_only_password
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://postgres:ci_only_password@127.0.0.1:5432/postgres
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build Custodia's own licence verifier (pinned)
+        run: |
+          git clone --quiet https://github.com/repasscloud/custodia /tmp/custodia
+          git -C /tmp/custodia checkout --quiet "$CUSTODIA_COMMIT"
+          dotnet build tests/custodia -p:CustodiaDir=/tmp/custodia --artifacts-path /tmp/custodia-verifier --nologo
+          DLL=/tmp/custodia-verifier/bin/CustodiaVerifier/debug/CustodiaVerifier.dll
+          test -f "$DLL"
+          echo "CUSTODIA_VERIFIER_DLL=$DLL" >> "$GITHUB_ENV"
+
+      - name: Real-client conformance (Custodia verifier)
+        run: npx vitest run --project integration tests/integration/server-licences.test.ts
 
   workers:
     name: Workers runtime (workerd + Hyperdrive binding)
