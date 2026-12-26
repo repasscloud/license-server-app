@@ -7,10 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.3] - 2026-12-26
+
+The partner programme and saved cards. Adds database migrations 0013 to 0027. Switched off in production; see
+[the launch guide](docs/runbooks/partner-launch.md) before turning it on.
+
+### Added
+
+- Referral Partners, Authorised Sales Partners and Authorised Resellers: applications, approval, and an agreement for each that
+  partners accept in the portal, and again after each update.
+- Resellers order licences for their customers by card, by invoice (14, 30 or any number of days) or on account up to a credit limit.
+  The reseller gets the GST invoice. The customer owns the licence and never sees the price.
+- Returns that resellers log themselves: in full within 7 days, later as account credit less the card fee.
+- A card payment that arrives after an order's account credit was given back is held. Staff refund it or collect the missing amount,
+  and every step of the credit is in the audit history.
+- Every renewal pays commission to the partner that manages the licence at that time, at its own rate. The earlier partner keeps what it
+  earned. Customers can hand a whole licence, support and renewals, to a new partner in one step.
+- A seller can ask to return a licence that its customer has since moved. The customer must agree first, and the current partner is told.
+- Commission for referral and sales partners through a link or code, counted 7 days after payment and reduced by any refund.
+- Customers see who supplied each licence, group licences by region, and decide what each partner may see or do, for how long.
+  They can move support or renewals to another partner, or stop working with one, without losing a licence.
+- Authenticator codes in the customer portal: required for partners and for giving access, optional for everyone else.
+- One person can now manage several organisations.
+- Signed-in buyers can save a card on Stripe's page, reuse it and remove it. Guests are never offered a saved card.
+  **The Stripe key now needs read access to Payment Methods**; without it, buyers must sign in before they can order.
+
+### Changed
+
+- The footer shows Stripe's official badge, in a colour that suits the theme.
+
+### Fixed
+
+- Every page of the store, portal and admin has the same width, and the header and footer line up with it.
+- The licences of a disabled customer could still be opened through a direct link.
+
 ## [1.0.0-rc.2] - 2026-12-26
 
 Second release candidate: offline server licences, a new store, portal and admin, and Stripe made safe for real sales. Adds
-database migrations 0009 to 0012. Not yet deployed: production still runs 1.0.0-rc.1. Upgrade
+database migrations 0009 to 0012. Deployed on 2026-12-26. Upgrade
 with [the go-live checklist](docs/runbooks/go-live.md).
 
 ### Added

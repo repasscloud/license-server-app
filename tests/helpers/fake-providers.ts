@@ -58,6 +58,8 @@ export class FakeStripe {
   prices = new Map<string, Record<string, unknown>>();
   sessions = new Map<string, Record<string, any>>();
   customers = new Map<string, Record<string, any>>();
+  /** Saved cards by customer; tests fill it. */
+  readonly savedCards = new Map<string, Array<{ id: string; allow_redisplay: string }>>();
   taxRates = new Map<string, Record<string, any>>();
   subscriptions = new Map<string, Record<string, any>>();
   invoices = new Map<string, Record<string, any>>();
@@ -162,6 +164,9 @@ export class FakeStripe {
     if (method === 'GET' && path === '/v1/customers') {
       return { object: 'list', data: [...this.customers.values()].filter((c) => !p.email || c.email === p.email).sort((a, b) => b.created - a.created) };
     }
+    if (method === 'GET' && (m = path.match(/^\/v1\/customers\/([^/]+)\/payment_methods$/))) {
+      return this.customers.has(m[1]!) ? { object: 'list', data: this.savedCards.get(m[1]!) ?? [], has_more: false } : null;
+    }
     if (method === 'POST' && path === '/v1/customers') {
       const id = sid('cus');
       const o = { id, object: 'customer', email: p.email ?? null, name: p.name ?? null, address: p.address ?? null, metadata: p.metadata ?? {}, created: Math.floor(Date.now() / 1000) + this.customers.size };
@@ -214,6 +219,19 @@ export class FakeStripe {
       if (s.status !== 'open') return 'not_open';
       s.status = 'expired';
       return this.publicSession(m[1]!);
+    }
+    if (method === 'POST' && path === '/v1/refunds') {
+      const ch = this.charges.get(`ch_for_${p.payment_intent}`);
+      if (!ch) return null;
+      ch.amount_refunded += Number(p.amount ?? ch.amount - ch.amount_refunded);
+      ch.refunded = ch.amount_refunded >= ch.amount;
+      const r = { id: sid('re'), object: 'refund', status: 'succeeded', payment_intent: p.payment_intent, amount: Number(p.amount), metadata: p.metadata ?? {} };
+      this.refunds.set(r.id, r);
+      return r;
+    }
+    if (method === 'GET' && (m = path.match(/^\/v1\/payment_intents\/([^/]+)$/))) {
+      const ch = this.charges.get(`ch_for_${m[1]}`);
+      return ch ? { id: m[1], latest_charge: { ...ch, balance_transaction: { amount: ch.amount, fee: Math.round(ch.amount * 0.0175) + 30 } } } : null;
     }
     if (method === 'GET' && (m = path.match(/^\/v1\/refunds\/([^/]+)$/))) return this.refunds.get(m[1]!) ?? null;
     if (method === 'GET' && (m = path.match(/^\/v1\/checkout\/sessions\/([^/]+)$/))) {

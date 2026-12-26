@@ -16,6 +16,7 @@ import { longDate } from '../lib/dates.ts';
 import { AppError, conflict, invalid, notFound } from '../lib/errors.ts';
 import { newId, randomBytes } from '../lib/ids.ts';
 import { addInterval } from '../lib/time.ts';
+import { actingFor, licenceAccessFor, type LicenceAccess } from './access.ts';
 import { requireHighRisk, requirePermission, type Actor } from './actor.ts';
 import { audit } from './audit.ts';
 import { enqueueEmail } from './email.ts';
@@ -79,6 +80,9 @@ export interface NewEntitlement {
   organisationName?: string | null;
   /** The licence this one takes over from (edition upgrades). */
   replacesLicenseId?: string | null;
+  /** The partner that sold it. Default: RePass Cloud directly. Permanent. */
+  suppliedBy?: string | null;
+  unitId?: string | null;
   snapshotReason: string;
 }
 
@@ -147,12 +151,15 @@ export async function createEntitlement(tx: Tx, config: Config, actor: Actor, e:
   const snapshotId = newId('eps');
   await tx`INSERT INTO entitlement_policy_snapshots (id, snapshot, reason, created_by) VALUES (${snapshotId}, ${tx.json(policy as never)}, ${e.snapshotReason}, ${actor.label})`;
   const entitlementId = newId('ent');
+  // Only resellers renew. One that stopped reselling after the order was placed still supplied and supports it.
+  const [seller] = e.suppliedBy ? await tx<{ kind: string }[]>`SELECT kind FROM partners WHERE customer_id = ${e.suppliedBy} FOR SHARE` : [];
+  const renewalBy = seller?.kind === 'reseller' ? e.suppliedBy! : null;
   await tx`
     INSERT INTO entitlements (id, customer_id, product_major_id, edition_policy_id, purchase_line_id, component_id, subscription_id, policy_snapshot_id,
-                              term_type, starts_at, expires_at, seats, transfer_allowance, organisation_name, customer_name, replaces_license_id)
+                              term_type, starts_at, expires_at, seats, transfer_allowance, organisation_name, customer_name, replaces_license_id, supplied_by, support_by, renewal_by, unit_id)
     VALUES (${entitlementId}, ${e.customerId}, ${policy.major.id}, ${policy.edition.policyId}, ${e.purchaseLineId ?? null}, ${e.componentId ?? null},
             ${e.subscriptionId ?? null}, ${snapshotId}, ${policy.term.type}, ${e.startsAt}, ${expiresAt}, ${policy.seats}, ${policy.transferAllowance},
-            ${names.organisationName}, ${names.customerName}, ${e.replacesLicenseId ?? null})`;
+            ${names.organisationName}, ${names.customerName}, ${e.replacesLicenseId ?? null}, ${e.suppliedBy ?? null}, ${e.suppliedBy ?? null}, ${renewalBy}, ${e.unitId ?? null})`;
   const licenseId = newId('lic');
   await tx`INSERT INTO licenses (id, entitlement_id) VALUES (${licenseId}, ${entitlementId})`;
   const ak = protocolOf(policy).activation ? await storeNewActivationKey(tx, config, licenseId, actor.label) : null;
@@ -331,13 +338,13 @@ async function lockLicense(tx: Tx, licenseId: string): Promise<LicenseContext> {
   return ctx;
 }
 
-export async function revokeEntitlement(sql: Sql, actor: Actor, licenseId: string, input: { reason: string; source?: 'admin' | 'stripe_refund' | 'stripe_dispute' | 'system'; sourceRef?: string | null }) {
+export async function revokeEntitlement(sql: Sql, actor: Actor, licenseId: string, input: { reason: string; source?: 'admin' | 'stripe_refund' | 'stripe_dispute' | 'system' | 'partner_return'; sourceRef?: string | null }) {
   if (actor.type !== 'stripe' && actor.type !== 'system') requireHighRisk(actor, 'entitlements:revoke');
   if (!input.reason?.trim()) throw invalid('A revocation reason is required');
   return sql.begin(async (tx) => revokeInTx(tx, actor, licenseId, input));
 }
 
-export async function revokeInTx(tx: Tx, actor: Actor, licenseId: string, input: { reason: string; source?: 'admin' | 'stripe_refund' | 'stripe_dispute' | 'system'; sourceRef?: string | null }) {
+export async function revokeInTx(tx: Tx, actor: Actor, licenseId: string, input: { reason: string; source?: 'admin' | 'stripe_refund' | 'stripe_dispute' | 'system' | 'partner_return'; sourceRef?: string | null }) {
   const ctx = await lockLicense(tx, licenseId);
   const source = input.source ?? 'admin';
   const inserted = await tx`INSERT INTO revocations (entitlement_id, action, reason, source, source_ref, actor)
@@ -358,6 +365,20 @@ async function replacementChain(tx: Tx, licenseId: string) {
       SELECT * FROM links WHERE license_id = ${licenseId}
       UNION SELECT k.* FROM chain c JOIN links k ON k.replaces_license_id = c.license_id OR k.license_id = c.replaces_license_id)
     SELECT entitlement_id, license_id, status FROM chain`;
+}
+
+/** Lock licences with everything that replaced them or that they replaced. Waiting for a lock can reveal a newer one, so look until nothing is new. */
+export async function lockReplacementChains(tx: Tx, licenseIds: string[]): Promise<{ entitlement_id: string; license_id: string }[]> {
+  for (let known = -1; ;) {
+    const rows = await tx<{ entitlement_id: string; license_id: string }[]>`
+      WITH RECURSIVE links AS (SELECT l.id AS license_id, e.id AS entitlement_id, e.replaces_license_id FROM licenses l JOIN entitlements e ON e.id = l.entitlement_id),
+        chain AS (SELECT * FROM links WHERE license_id IN (SELECT jsonb_array_elements_text(${tx.json(licenseIds)}::jsonb))
+          UNION SELECT k.* FROM chain c JOIN links k ON k.replaces_license_id = c.license_id OR k.license_id = c.replaces_license_id)
+      SELECT entitlement_id, license_id FROM chain`;
+    if (rows.length === known) return [...rows];
+    known = rows.length;
+    await tx`SELECT id FROM entitlements WHERE id IN (SELECT jsonb_array_elements_text(${tx.json(rows.map((r) => r.entitlement_id))}::jsonb)) ORDER BY id FOR UPDATE`;
+  }
 }
 
 export async function unrevokeEntitlement(sql: Sql, actor: Actor, licenseId: string, reason: string) {
@@ -457,14 +478,15 @@ export async function notifyLicenceUpdated(tx: Tx, config: Config, ctx: LicenseC
 export async function rotateActivationKey(sql: Sql, config: Config, actor: Actor, licenseId: string): Promise<{ licenseId: string; activationKey: string; keyHint: string }> {
   if (actor.type !== 'customer') requirePermission(actor, 'licenses:issue');
   return sql.begin(async (tx) => {
+    const via = await licenceAccessFor(tx, actor, licenseId, 'keys');
     const ctx = await lockLicense(tx, licenseId);
     if (!protocolOf(ctx.policy).activation) throw conflict('This licence works offline and has no activation key');
     await tx`UPDATE activation_keys SET status = 'rotated', rotated_at = now(), reveal_ciphertext = NULL WHERE license_id = ${licenseId} AND status = 'active'`;
     const ak = await storeNewActivationKey(tx, config, licenseId, actor.label);
     // The new key is returned now; the reveal slot is cleared so it is shown exactly once.
     await tx`UPDATE activation_keys SET reveal_ciphertext = NULL, reveal_expires_at = NULL WHERE id = ${ak.id}`;
-    await audit(tx, actor, { action: 'activation_key.rotated', resourceType: 'license', resourceId: licenseId, detail: { keyHint: ak.key.slice(-5) } });
-    await notifyOwner(tx, config, licenseId, 'activation_key_rotated', `key_rotated:${ak.id}`, { rotatedBy: actor.type === 'customer' ? 'a member of your organisation' : 'RePassCloud support' });
+    await audit(tx, actor, { action: 'activation_key.rotated', resourceType: 'license', resourceId: licenseId, detail: { keyHint: ak.key.slice(-5), ...actingFor(via) } });
+    await notifyOwner(tx, config, licenseId, 'activation_key_rotated', `key_rotated:${ak.id}`, { rotatedBy: byWhom(actor, via) });
     return { licenseId, activationKey: ak.key, keyHint: ak.key.slice(-5) };
   });
 }
@@ -472,35 +494,39 @@ export async function rotateActivationKey(sql: Sql, config: Config, actor: Actor
 /** One-time reveal of an unrevealed activation key to its owner (ADR-0001 §5). */
 export async function revealActivationKey(sql: Sql, config: Config, actor: Actor, licenseId: string): Promise<string | null> {
   return sql.begin(async (tx) => {
+    const via = await licenceAccessFor(tx, actor, licenseId, 'keys');
     const [row] = await tx<{ id: string; reveal_ciphertext: Uint8Array | null; reveal_key_version: number | null; reveal_expires_at: Date | null }[]>`
       SELECT id, reveal_ciphertext, reveal_key_version, reveal_expires_at FROM activation_keys WHERE license_id = ${licenseId} AND status = 'active' FOR UPDATE`;
     if (!row?.reveal_ciphertext || !row.reveal_key_version || (row.reveal_expires_at && row.reveal_expires_at < new Date())) return null;
     const plain = await openCompact(config.appDataKeys, toBytes(row.reveal_ciphertext), row.reveal_key_version, appDataAad('activation-key-reveal', row.id));
     await tx`UPDATE activation_keys SET reveal_ciphertext = NULL, reveal_expires_at = NULL WHERE id = ${row.id}`;
-    await audit(tx, actor, { action: 'activation_key.revealed', resourceType: 'license', resourceId: licenseId });
+    await audit(tx, actor, { action: 'activation_key.revealed', resourceType: 'license', resourceId: licenseId, detail: { ...actingFor(via) } });
     return decodeUtf8(plain);
   });
 }
 
-/** Release a device seat from the portal or by support. Counts toward transfers when replaced. */
+const byWhom = (actor: Actor, via: LicenceAccess | null) => (actor.type !== 'customer' ? 'RePassCloud support' : via?.partner ? `your partner ${via.partner.name}` : 'a member of your organisation');
+
 /** Security notification to the customer's billing contact about a licence. */
 async function notifyOwner(tx: Tx, config: Config, licenseId: string, templateKey: string, businessKey: string, vars: Record<string, string>) {
   const [c] = await tx<{ billing_email: string }[]>`SELECT c.billing_email FROM licenses l JOIN entitlements e ON e.id = l.entitlement_id JOIN customers c ON c.id = e.customer_id WHERE l.id = ${licenseId}`;
   if (c) await enqueueEmail(tx, config, { businessKey, templateKey, category: 'security', to: c.billing_email, vars: { licenseId, ...vars } });
 }
 
+/** Release a device seat from the portal or by support. Counts toward transfers when replaced. */
 export async function releaseActivation(sql: Sql, actor: Actor, activationId: string, by: 'portal' | 'support', config?: Config) {
   if (by === 'support') requirePermission(actor, 'activations:release');
   return sql.begin(async (tx) => {
     const [a] = await tx<{ license_id: string; status: string }[]>`SELECT license_id, status FROM activations WHERE id = ${activationId}`;
     if (!a) throw notFound('Activation');
+    const via = await licenceAccessFor(tx, actor, a.license_id, 'release');
     await lockLicense(tx, a.license_id);
     if (a.status !== 'active') return { activationId, status: 'inactive', changed: false, licenseId: a.license_id };
     await tx`UPDATE activations SET status = 'inactive', deactivated_at = now(), deactivated_by = ${by} WHERE id = ${activationId}`;
-    await audit(tx, actor, { action: 'activation.released', resourceType: 'activation', resourceId: activationId, detail: { licenseId: a.license_id, by } });
+    await audit(tx, actor, { action: 'activation.released', resourceType: 'activation', resourceId: activationId, detail: { licenseId: a.license_id, by, ...actingFor(via) } });
     if (config) {
       const [d] = await tx<{ device_id: string }[]>`SELECT device_id FROM activations WHERE id = ${activationId}`;
-      await notifyOwner(tx, config, a.license_id, 'device_released', `device_released:${activationId}`, { activationId, deviceSuffix: d!.device_id.slice(-8), releasedBy: by === 'portal' ? 'a member of your organisation' : 'RePassCloud support' });
+      await notifyOwner(tx, config, a.license_id, 'device_released', `device_released:${activationId}`, { activationId, deviceSuffix: d!.device_id.slice(-8), releasedBy: byWhom(actor, via) });
     }
     return { activationId, status: 'inactive', changed: true, licenseId: a.license_id };
   });
@@ -563,6 +589,7 @@ export function licenceFileName(template: string, ctx: { productSlug: string; ma
  */
 export async function licenseFileForDownload(sql: Sql, config: Config, actor: Actor, licenseId: string, now = new Date()): Promise<{ fileName: string; envelope: Envelope }> {
   return sql.begin(async (tx) => {
+    const via = await licenceAccessFor(tx, actor, licenseId, 'download');
     const ctx = await lockLicense(tx, licenseId);
     if (ctx.status === 'revoked') throw new AppError('forbidden', 'This licence has been revoked.');
     let envelope: Envelope;
@@ -574,7 +601,7 @@ export async function licenseFileForDownload(sql: Sql, config: Config, actor: Ac
       else throw e;
     }
     const [m] = await tx<{ licence_file_name_template: string }[]>`SELECT licence_file_name_template FROM product_majors WHERE id = ${ctx.productMajorId}`;
-    await audit(tx, actor, { action: 'license.downloaded', resourceType: 'license', resourceId: licenseId });
+    await audit(tx, actor, { action: 'license.downloaded', resourceType: 'license', resourceId: licenseId, detail: { ...actingFor(via) } });
     return { fileName: licenceFileName(m!.licence_file_name_template, { productSlug: ctx.productSlug, majorVersion: ctx.majorVersion, edition: ctx.policy.edition.wireId, licenseId }), envelope };
   });
 }

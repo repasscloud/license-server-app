@@ -28,6 +28,8 @@ export const PERMISSIONS = {
   'email:templates': 'Edit email templates',
   'webhooks:read': 'Read webhook events and jobs',
   'webhooks:reconcile': 'Reprocess webhook events, retry jobs and run reconciliation',
+  'partners:read': 'Read partners, their agreements and what they owe',
+  'partners:manage': 'Approve and suspend partners, publish agreements, and set rates and credit (high risk)',
   'audit:read': 'Read the audit log',
   'tokens:manage': 'Create/revoke API tokens for service accounts and other admins (high risk)',
   'admins:manage': 'Manage administrators, roles and service accounts (high risk)',
@@ -35,5 +37,5 @@ export const PERMISSIONS = {
 
 export type Permission = keyof typeof PERMISSIONS;
 export const ALL_PERMISSIONS = Object.keys(PERMISSIONS) as Permission[];
-export const HIGH_RISK_SCOPES = new Set<string>(['signing_keys:manage', 'tokens:manage', 'admins:manage', 'entitlements:revoke']);
+export const HIGH_RISK_SCOPES = new Set<string>(['signing_keys:manage', 'tokens:manage', 'admins:manage', 'entitlements:revoke', 'partners:manage']);
 export const isPermission = (s: string): s is Permission => s in PERMISSIONS;

@@ -45,6 +45,7 @@ The Stripe webhook signing secret rotates in the Stripe dashboard (roll secret),
 | `webhooks_not_arriving` | A paid order was only found by the reconciliation job. Check the endpoint's URL, events and signing secret in Stripe, then run a backfill. |
 | `dispute_opened` | Answer or accept it in Stripe before the due date. |
 | `refund_failed` | The bank returned a refund. Pay the customer back another way. |
+| `refund_after_return` | A reseller returned an order for credit, and the card payment was then also refunded or reversed. The credit was taken back automatically. Check the partner's page and settle any difference. |
 | `email_not_delivered` | An email about a purchase, licence or subscription failed for good. Retry it on the Email page or contact the customer; they can still sign in and download. |
 | `email_queue_stalled` | Emails have waited over an hour. Check the MailerSend token and quota, and the scheduled job in Cloudflare. |
 | `job_stopped` | A background job gave up. Read its error on the Payments page, fix the cause and retry it. |
@@ -58,6 +59,64 @@ One backfill reads up to 500 events, newest first. If the answer has a `next` va
 Open the offer and choose **Back to draft**. New orders stop at once. Buyers already on Stripe's payment page can still finish and are served. Licences already sold, downloads and invoices are not affected. Publish it again when it's fixed.
 
 To stop a whole product, set the product to private or its major version to closed for sales. To stop everything, see [Taking real payments](deployment.md#52-taking-real-payments).
+
+## Resellers on payment terms
+
+Everything is on the partner's page (**Partners**, then the reseller), and in the API under `/partners/:id/account`.
+
+- **Set terms:** 0 days means a card payment with each order. With days and no limit, we invoice first and issue the licence when you record the
+  payment. With days and a limit (an account), licences are issued at once until the limit is reached.
+- **Bank details:** set `PARTNER_PAYMENT_INSTRUCTIONS` in `wrangler.jsonc`. It is printed on unpaid invoices. While it is empty, invoices ask the
+  reseller to contact support.
+- **Record a payment** only once the money is in the bank. Recording the last of an invoice issues a waiting licence straight away.
+- **Recorded by mistake:** use **Take back** and give a reason. A licence that the payment released stays valid, so revoke it separately if needed.
+- **Overdue:** an overdue invoice stops new invoiced orders, but not card orders. Suspend the reseller to stop both. A suspended reseller still sees
+  what it owes.
+
+## Returns from resellers
+
+- **Within 7 days of delivery** the reseller logs it and it is settled at once: the card is refunded, or the amount comes off what they owe.
+  Money that was already paid by bank, or from credit, becomes account credit in full.
+- **After 7 days** you get an alert. Approve or decline it on the partner's page. Approving turns what they paid into account credit, less the fee
+  Stripe charged for that payment.
+- Either way the licence ends. An offline licence file keeps working until it is removed, so the reseller confirms that it was.
+- **Credit** is used first on their next order. To send it to their bank instead, make the transfer, then record it under **Account credit**.
+- **A card refund that Stripe keeps refusing** raises "A background job gave up (partner.refund_card)". Fix the cause, then retry the job.
+
+## Commission for referral and sales partners
+
+A sale counts when the buyer uses the partner's link, or enters its code on the order form. The rate at that moment is kept. The
+commission waits 7 days, then counts. A refund or dispute reduces it at once, even after you paid it: it then comes off later commission.
+
+**Admin → Partners** lists the commission to pay. To pay a partner:
+
+1. Get its tax invoice. Our amounts are without GST. Add GST only if its invoice charges GST.
+2. Send the money from the bank. This system never sends money.
+3. On the partner's page, record the amount **without GST** and the bank reference. **Take back** undoes a mistaken record.
+
+A partner's own organisation earns nothing on its own purchases. We compare the buyer's email and account with the partner's
+people, so check any sale that still looks like the partner's own before you pay it. The audit log shows what was refused, as
+`commission.own_purchase`. Partners never see who bought.
+
+## Ending a partnership, or moving a customer to another partner
+
+**Admin → Partners → the partner → End the partnership** is permanent and needs a fresh code. It:
+
+- ends its work with every customer, its extra access, its open invitations and its ordering;
+- leaves every licence working, and makes us the contact for them;
+- emails the managers of each customer, without your reason;
+- leaves what it owes due. It can still sign in to see and pay that. Record payments as usual.
+
+**First cancel its invoiced orders that have no licence yet.** Once the partnership ends we cannot deliver them, so nobody should pay for them.
+
+To pause a partner instead, use **Suspend**. While it is suspended, its customers see our support address.
+
+Customers do the rest themselves in the portal, under **Partners and access**: stop working with one partner, or move help, or
+renewals, for chosen licences to another partner that they already work with. Never move these for a customer because of an
+email or a matching domain. If a customer cannot sign in, restore an owner's access first.
+
+**Download its licences (CSV)** on the partner's page shows who supplied, supports and renews each licence. Take a copy before
+you end a partnership. Afterwards, the last two columns should name RePass Cloud or the new partner, never the one that left.
 
 ## Email (MailerSend)
 

@@ -22,7 +22,7 @@ import { getInvoice, invoiceNumber, listInvoices, renderInvoicePdf } from '../se
 import * as customers from '../services/customers.ts';
 import * as email from '../services/email.ts';
 import { getLicenseDetail, grantEntitlements, previewOfferLicences, replaceLicense, searchLicenses } from '../services/entitlements.ts';
-import { assertCodeShape, beginTotpEnrolment, consumeLoginLink, logout, requestLogin, adminTotpEnrolled, verifyAdminTotp } from '../services/human-auth.ts';
+import { assertCodeShape, beginTotpEnrolment, consumeLoginLink, logout, requestLogin, resetPortalTotp, totpEnrolled, verifyTotpCode } from '../services/human-auth.ts';
 import { listJobs, retryDeadJob } from '../services/jobs.ts';
 import * as licensing from '../services/licensing.ts';
 import { getOrder, listOrders, ORDER_STATUSES } from '../services/orders.ts';
@@ -31,6 +31,7 @@ import * as stripeSync from '../services/stripe-sync.ts';
 import { DetailDialog } from '../views/dialog.tsx';
 import { billingLabel, Fact, Facts, Id, limitLabel, termLabel, words } from '../views/console.tsx';
 import { Badge, Csrf, fmt, Layout, money } from '../views/layout.tsx';
+import { partnerAdmin } from './admin-partners.tsx';
 import { type AppEnv, type Ctx, kickEmailDispatch, logError, pdfResponse, toAppError } from './context.ts';
 import { bool, clearSessionCookie, csrfGuard, formData, loadSession, numOrNull, setSessionCookie, strOrNull, type RealmSession } from './session.ts';
 
@@ -140,7 +141,7 @@ adminUi.post('/auth/verify', async (c) => {
 /** What each page needs, matching the admin API. Changes are checked again by the services. */
 const READS: ReadonlyArray<readonly [string, Permission]> = [
   ['/admin/products', 'products:read'], ['/admin/majors', 'products:read'], ['/admin/offers', 'products:read'], ['/admin/catalogue', 'products:read'],
-  ['/admin/orders', 'checkouts:read'], ['/admin/customers', 'customers:read'], ['/admin/invoices', 'customers:read'], ['/admin/licenses', 'licenses:read'],
+  ['/admin/orders', 'checkouts:read'], ['/admin/customers', 'customers:read'], ['/admin/invoices', 'customers:read'], ['/admin/partners', 'partners:read'], ['/admin/licenses', 'licenses:read'],
   ['/admin/billing', 'webhooks:read'], ['/admin/email', 'email:read'], ['/admin/keys', 'signing_keys:read_public'], ['/admin/audit', 'audit:read'],
 ];
 
@@ -153,7 +154,7 @@ adminUi.get('/mfa', async (c) => {
   const s = await pending(c);
   if (!s) return c.redirect('/admin/login', 303);
   const { sql, config } = c.get('deps');
-  const enrolled = await adminTotpEnrolled(sql, s.subjectId);
+  const enrolled = await totpEnrolled(sql, 'admin', s.subjectId);
   let enrol: { otpauthUri: string; secretBase32: string } | null = null;
   if (!enrolled) enrol = await beginTotpEnrolment(sql, config, s);
   return render(c, {
@@ -183,7 +184,7 @@ adminUi.post('/mfa', async (c) => {
   if (!s) return c.redirect('/admin/login', 303);
   const f = await formData(c);
   try {
-    await verifyAdminTotp(c.get('deps').sql, c.get('deps').config, s, assertCodeShape(f.code), c.get('ipHash'));
+    await verifyTotpCode(c.get('deps').sql, c.get('deps').config, s, assertCodeShape(f.code), c.get('ipHash'));
     return c.redirect(f.next && f.next.startsWith('/admin') ? f.next : '/admin', 303);
   } catch (e) {
     return back(c, '/admin/mfa', toAppError(e).message, 'err');
@@ -226,7 +227,7 @@ adminUi.get('/step-up', (c) => render(c, {
 }));
 adminUi.post('/step-up', action(async (c, f) => {
   const s = await loadSession(c, 'admin');
-  await verifyAdminTotp(c.get('deps').sql, c.get('deps').config, s!, assertCodeShape(f.code), c.get('ipHash'));
+  await verifyTotpCode(c.get('deps').sql, c.get('deps').config, s!, assertCodeShape(f.code), c.get('ipHash'));
   return back(c, f.next?.startsWith('/admin') ? f.next : '/admin', 'Verified. You can retry the action now.');
 }));
 
@@ -805,6 +806,8 @@ adminUi.get('/orders/:id', action(async (c) => {
 // Customers
 // --------------------------------------------------------------------------------------------
 
+partnerAdmin(adminUi, { render, action, back, can });
+
 adminUi.get('/customers', async (c) => {
   const rows = await customers.listCustomers(c.get('deps').sql, { search: c.req.query('q'), limit: 100 });
   return render(c, {
@@ -862,7 +865,7 @@ adminUi.get('/customers/:id', async (c) => {
         ) : null}
         <h2>People with access</h2>
         <div class="table-wrap"><table><thead><tr><th>Email</th><th>Role</th><th>Verified</th><th></th></tr></thead><tbody>
-          {cu.members.map((m) => <tr><td>{m.email}</td><td>{words(m.role)}</td><td>{fmt(m.email_verified_at)}</td><td>{can(c, 'customers:write') ? <form class="inline" method="post" action={`/admin/customers/${cu.id}/members/${m.portal_user_id}/remove`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Remove</button></form> : null}</td></tr>)}
+          {cu.members.map((m) => <tr><td>{m.email}</td><td>{words(m.role)}</td><td>{fmt(m.email_verified_at)}</td><td>{can(c, 'customers:write') ? <form class="inline" method="post" action={`/admin/customers/${cu.id}/members/${m.portal_user_id}/remove`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Remove</button></form> : null}{can(c, 'customers:write') && m.mfa ? <form class="inline" method="post" action={`/admin/customers/${cu.id}/members/${m.portal_user_id}/reset-mfa`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Reset lost authenticator</button></form> : null}</td></tr>)}
         </tbody></table></div>
         {can(c, 'customers:write') ? <form method="post" action={`/admin/customers/${cu.id}/members`} class="card"><Csrf token={c.get('csrf')} /><div class="row"><div><label for="me">Add member email</label><input id="me" name="email" type="email" required /></div><div><label for="mr">Role</label><select id="mr" name="role"><option>member</option><option>admin</option><option>billing</option></select></div></div><button type="submit">Add member</button></form> : null}
         <h2>Purchases</h2>
@@ -903,6 +906,10 @@ adminUi.post('/customers/:id/grant', action(async (c, f) => {
 adminUi.post('/customers/:id/members', action(async (c, f) => {
   await customers.addMember(c.get('deps').sql, c.get('actor'), c.req.param('id')!, f.email ?? '', f.role as 'member', c.get('deps').config);
   return back(c, `/admin/customers/${c.req.param('id')}`, 'Member added');
+}));
+adminUi.post('/customers/:id/members/:userId/reset-mfa', action(async (c) => {
+  await resetPortalTotp(c.get('deps').sql, c.get('actor'), c.req.param('userId')!);
+  return back(c, `/admin/customers/${c.req.param('id')}`, 'Authenticator reset. They are signed out everywhere and can set up a new one.');
 }));
 adminUi.post('/customers/:id/members/:userId/remove', action(async (c) => {
   await customers.removeMember(c.get('deps').sql, c.get('actor'), c.req.param('id')!, c.req.param('userId')!);

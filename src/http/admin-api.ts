@@ -18,6 +18,13 @@ import * as catalogue from '../services/catalogue.ts';
 import * as catalogueImport from '../services/catalogue-import.ts';
 import { listCheckouts } from '../services/checkout.ts';
 import { getOrder, listOrders } from '../services/orders.ts';
+import { resetPortalTotp } from '../services/human-auth.ts';
+import { listRates, setPartnerRate } from '../services/partner-rates.ts';
+import { payCommission, staffCommissions } from '../services/commissions.ts';
+import { decideReturn } from '../services/partner-returns.ts';
+import * as accounts from '../services/partner-accounts.ts';
+import { staffOrders } from '../services/partner-orders.ts';
+import * as partners from '../services/partners.ts';
 import * as customers from '../services/customers.ts';
 import * as email from '../services/email.ts';
 import { getLicenseDetail, grantEntitlements, previewOfferLicences, replaceLicense, searchLicenses } from '../services/entitlements.ts';
@@ -185,6 +192,28 @@ adminApi.patch('/customers/:id', mutation(200, (c, b) => customers.updateCustome
 adminApi.get('/customers/:id/entitlements', async (c) => (need(c, 'entitlements:read'), c.json({ data: await customers.listCustomerEntitlements(c.get('deps').sql, c.req.param('id')) })));
 adminApi.post('/customers/:id/members', mutation(201, (c, b) => customers.addMember(c.get('deps').sql, actor(c), c.req.param('id')!, z.string().parse(b.email), z.enum(['admin', 'billing', 'member']).parse(b.role), c.get('deps').config)));
 adminApi.delete('/customers/:id/members/:userId', mutation(200, async (c) => (await customers.removeMember(c.get('deps').sql, actor(c), c.req.param('id')!, c.req.param('userId')!), { removed: true })));
+adminApi.post('/portal-users/:userId/reset-mfa', mutation(200, async (c, b) => (confirm(b, c.req.param('userId')!), await resetPortalTotp(c.get('deps').sql, actor(c), c.req.param('userId')!), { reset: true })));
+// --- partners --------------------------------------------------------------------------------
+adminApi.get('/partners', async (c) => c.json({ data: await partners.listPartners(c.get('deps').sql, actor(c), c.get('deps').stripe.livemode) }));
+adminApi.get('/partner-rates', async (c) => c.json({ data: await listRates(c.get('deps').sql, actor(c), c.req.query('partnerId') ?? null) }));
+adminApi.put('/partner-rates', mutation(200, (c, b) => setPartnerRate(c.get('deps').sql, actor(c), b)));
+adminApi.get('/partners/:id', async (c) => c.json(await partners.getPartner(c.get('deps').sql, actor(c), c.req.param('id'))));
+adminApi.get('/partners/:id/orders', async (c) => c.json({ data: await staffOrders(c.get('deps').sql, actor(c), c.req.param('id')) }));
+adminApi.get('/partners/:id/account', async (c) => c.json(await accounts.staffAccount(c.get('deps').sql, actor(c), c.req.param('id'), c.get('deps').stripe.livemode)));
+adminApi.put('/partners/:id/terms', mutation(200, (c, b) => accounts.setTerms(c.get('deps').sql, actor(c), c.req.param('id')!, b)));
+adminApi.post('/partner-orders/:id/payments', mutation(201, (c, b) => accounts.recordPayment(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!, b)));
+adminApi.post('/partner-orders/:id/collect', mutation(200, (c, b) => billing.collectHeldOrder(c.get('deps').sql, c.get('deps').config, c.get('deps').stripe, actor(c), c.req.param('id')!, b)));
+adminApi.post('/partner-orders/:id/cancel', mutation(200, (c, b) => (confirm(b, c.req.param('id')!), accounts.staffCancelOrder(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!))));
+adminApi.post('/partners/:id/credit-payments', mutation(201, (c, b) => accounts.payOutCredit(c.get('deps').sql, actor(c), c.req.param('id')!, b, c.get('deps').stripe.livemode)));
+adminApi.get('/partners/:id/commission', async (c) => c.json(await staffCommissions(c.get('deps').sql, actor(c), c.req.param('id'), c.get('deps').stripe.livemode)));
+adminApi.post('/partners/:id/commission-payments', mutation(201, (c, b) => payCommission(c.get('deps').sql, actor(c), c.req.param('id')!, b, c.get('deps').stripe.livemode)));
+adminApi.post('/partner-returns/:id/decide', mutation(200, (c, b) => decideReturn(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!, b)));
+adminApi.post('/partner-payments/:id/correct', mutation(200, (c, b) => accounts.correctPayment(c.get('deps').sql, actor(c), c.req.param('id')!, z.string().parse(b.reason))));
+adminApi.patch('/partners/:id', mutation(200, (c, b) => partners.updatePartner(c.get('deps').sql, actor(c), c.req.param('id')!, b)));
+adminApi.post('/partners/:id/decision', mutation(200, (c, b) => partners.decidePartner(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!, b)));
+adminApi.get('/partner-agreements', async (c) => c.json({ data: await partners.listAgreements(c.get('deps').sql, actor(c)) }));
+adminApi.put('/partner-agreements/:kind/draft', mutation(200, (c, b) => partners.saveAgreementDraft(c.get('deps').sql, actor(c), c.req.param('kind')!, b)));
+adminApi.post('/partner-agreements/:id/publish', mutation(200, (c, b) => (confirm(b, c.req.param('id')!), partners.publishAgreement(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!))));
 adminApi.post('/entitlements/grants', mutation(201, async (c, b) => {
   const r = await grantEntitlements(c.get('deps').sql, c.get('deps').config, actor(c), b);
   // Activation keys are returned once here (grant response) and are otherwise unrecoverable.

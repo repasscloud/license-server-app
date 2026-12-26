@@ -14,6 +14,8 @@ export interface Actor {
   permissions?: ReadonlySet<string>;
   /** For admin users: when the session last completed MFA (step-up checks). */
   mfaAt?: Date | null;
+  /** Set by the portal while the partner programme is switched off: nobody can act for a partner. */
+  partnersOff?: boolean;
   /** For api_token actors: the owning admin user or service account. */
   principalId?: string;
   requestId?: string;
@@ -27,7 +29,7 @@ export function requirePermission(actor: Actor, permission: string): void {
   }
 }
 
-export const HIGH_RISK_PERMISSIONS = new Set(['signing_keys:manage', 'admins:manage', 'tokens:manage', 'entitlements:revoke']);
+export const HIGH_RISK_PERMISSIONS = new Set(['signing_keys:manage', 'admins:manage', 'tokens:manage', 'entitlements:revoke', 'partners:manage']);
 const STEP_UP_WINDOW_MS = 15 * 60 * 1000;
 
 /**

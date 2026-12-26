@@ -63,3 +63,13 @@ export function parseCsv(text: string): CsvTable {
   });
   return { headers, rows };
 }
+
+/** Rows as CSV. A cell that a spreadsheet would run as a formula is prefixed, so names cannot carry one. */
+export function toCsv(columns: string[], rows: unknown[][]): string {
+  const cell = (v: unknown) => {
+    const raw = v === null || v === undefined ? '' : v instanceof Date ? v.toISOString() : String(v);
+    const s = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+  };
+  return [columns, ...rows].map((r) => `${r.map(cell).join(',')}\r\n`).join('');
+}

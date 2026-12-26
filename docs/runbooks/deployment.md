@@ -109,7 +109,8 @@ While production is in test mode, **nobody can buy**, because a test card would 
 
 1. Create a **restricted key** (`rk_test_…`) with:
    - write: Products, Customers, Tax Rates, Checkout Sessions (also used to expire them), Customer portal;
-   - read: Subscriptions, Invoices (includes invoice payments), Charges and Refunds, Payment Intents, Disputes, Events.
+   - read: Subscriptions, Invoices (includes invoice payments), Charges and Refunds, Payment Intents, Payment Methods, Disputes, Events.
+     Without Payment Methods, buyers must sign in before they can order, because the server cannot check that a guest won't be shown someone's saved card.
 
    The server never creates Stripe Prices or refunds. Amounts are sent inline from the database, and refunds are made in the Stripe dashboard.
 2. Developers → Webhooks → add endpoint `https://<host>/webhooks/stripe`, API version **`2026-09-30.endive`** (must match `STRIPE_API_VERSION`), with these events:

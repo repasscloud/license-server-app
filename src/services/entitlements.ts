@@ -28,7 +28,7 @@ export async function grantEntitlements(sql: Sql, config: Config, actor: Actor, 
   return sql.begin((tx) => grantInTx(tx, config, actor, input, now));
 }
 
-async function grantInTx(tx: Tx, config: Config, actor: Actor, input: z.infer<typeof GrantInput>, now: Date, replacing?: { licenseId: string; organisationName: string | null }): Promise<{ purchaseId: string; entitlements: CreatedEntitlement[] }> {
+async function grantInTx(tx: Tx, config: Config, actor: Actor, input: z.infer<typeof GrantInput>, now: Date, replacing?: { licenseId: string; organisationName: string | null; suppliedBy: string | null; unitId: string | null }): Promise<{ purchaseId: string; entitlements: CreatedEntitlement[] }> {
   const [customer] = await tx<{ kind: string; display_name: string; organisation_name: string | null }[]>`SELECT kind, display_name, organisation_name FROM customers WHERE id = ${input.customerId} AND status = 'active'`;
   if (!customer) throw notFound('Active customer');
   const [offer] = await tx<{ id: string; sku: string; status: string; max_quantity: number }[]>`SELECT id, sku, status, max_quantity FROM offers WHERE sku = ${input.offerSku}`;
@@ -62,6 +62,8 @@ async function grantInTx(tx: Tx, config: Config, actor: Actor, input: z.infer<ty
       componentId: p.componentId,
       organisationName: replacing?.organisationName ?? null,
       replacesLicenseId: replacing?.licenseId ?? null,
+      suppliedBy: replacing?.suppliedBy ?? null,
+      unitId: replacing?.unitId ?? null,
       snapshotReason: `${replacing ? `replaces ${replacing.licenseId}` : 'admin grant'}: ${input.reason}`,
     });
     const ctx = await loadLicenseContext(tx, ent.licenseId, true);
@@ -95,14 +97,17 @@ export async function replaceLicense(sql: Sql, config: Config, actor: Actor, lic
     if (old.status !== 'active') throw conflict('This licence is revoked');
     const [earlier] = await tx<{ id: string }[]>`SELECT l.id FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE e.replaces_license_id = ${licenseId}`;
     if (earlier) throw conflict(`This licence was already replaced once, by ${earlier.id}. Revoke this one, restore ${earlier.id} and change that instead.`);
+    // The new licence keeps the same supplier, region and people who look after it.
+    const [from] = await tx<{ supplied_by: string | null; unit_id: string | null }[]>`SELECT supplied_by, unit_id FROM entitlements WHERE id = ${old.entitlementId}`;
     const targets = await tx<{ slug: string }[]>`
       SELECT p.slug FROM offers o JOIN offer_entitlement_components c ON c.offer_id = o.id JOIN product_edition_policies ep ON ep.id = c.edition_policy_id
       JOIN product_majors m ON m.id = ep.product_major_id JOIN products p ON p.id = m.product_id WHERE o.sku = ${input.offerSku}`;
     if (!targets.length) throw notFound('Offer');
     if (targets.length > 1 || targets[0]!.slug !== old.productSlug) throw invalid(`Choose an offer that contains only ${old.policy.product.name}`);
     const granted = await grantInTx(tx, config, actor, { customerId: old.customerId, offerSku: input.offerSku, quantity: input.quantity, expiresAt: null, reason: input.reason }, now,
-      { licenseId, organisationName: input.organisationName ?? old.organisationName });
+      { licenseId, organisationName: input.organisationName ?? old.organisationName, suppliedBy: from!.supplied_by, unitId: from!.unit_id });
     const next = (await loadLicenseContext(tx, granted.entitlements[0]!.licenseId))!;
+    await tx`UPDATE entitlements n SET support_by = o.support_by, renewal_by = o.renewal_by FROM entitlements o WHERE n.id = (SELECT entitlement_id FROM licenses WHERE id = ${next.licenseId}) AND o.id = ${old.entitlementId}`;
     await revokeInTx(tx, actor, licenseId, { reason: `replaced by ${next.licenseId}: ${input.reason}` });
     await audit(tx, actor, { action: 'license.replaced', resourceType: 'license', resourceId: licenseId, detail: { newLicenseId: next.licenseId, offerSku: input.offerSku, quantity: input.quantity, reason: input.reason } });
     await notifyLicenceUpdated(tx, config, next, `it replaces licence ${licenseId}`);

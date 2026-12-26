@@ -1,6 +1,6 @@
 # Implementation status (2026-12-26, 1.0.0-rc.2)
 
-This document is **evidence-based**. "Done" means implemented **and** exercised by the tests listed. "Not verified" means implemented, but it cannot be proven without the owner's accounts. Version 1.0.0-rc.2 has not been deployed. Production runs the October release, 1.0.0-rc.1. To launch, follow [the go-live checklist](runbooks/go-live.md); what was done and checked is in [the December report](archive/2026-12-24-launch-report.md).
+This document is **evidence-based**. "Done" means implemented **and** exercised by the tests listed. "Not verified" means implemented, but it cannot be proven without the owner's accounts. Production runs 1.0.0-rc.2 since 2026-12-26, in Stripe test mode. To launch, follow [the go-live checklist](runbooks/go-live.md); what was done and checked is in [the December report](archive/2026-12-24-launch-report.md).
 
 ## Verification run (1.0.0-rc.2)
 
@@ -14,7 +14,17 @@ This document is **evidence-based**. "Done" means implemented **and** exercised 
 | **Custodia's real verifier** (`custodia@b8471f8`) | passes in CI on every pull request |
 | **Custodia rehearsal** (empty database, every edition bought, downloaded, installed and its user limit enforced) | **passed**, with a stand-in for Stripe |
 
-**Not verified:** a deployed copy, its Stripe webhook address, real email delivery and live payments. Skipped tests need the client verifiers, which run as separate CI jobs.
+**Not verified:** a purchase on the deployed site, real email delivery and live payments. The site's pages load, and it receives and processes Stripe's test events. Skipped tests need the client verifiers, which run as separate CI jobs.
+
+## Partner programme (on `dev` or in review, switched off in production)
+
+| Check | Evidence |
+| --- | --- |
+| The whole Health scenario, with all three kinds of partner, on the least-privilege database role | `tests/integration/partner-acceptance.test.ts` |
+| Every portal route that names a record refuses other partners, other customers and strangers, shows nothing and changes nothing. Each form is proven to work for its owner | `tests/integration/partner-security.test.ts` |
+| Upgrade from migration 0012 leaves existing rows and licence files unchanged, and needs no extra grants | `tests/integration/partner-upgrade.test.ts` |
+
+**Not verified:** real Stripe payments and emails for partners, a deployed copy, and the legal and tax questions in [the launch guide](runbooks/partner-launch.md).
 
 ## Verification run (October release)
 

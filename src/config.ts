@@ -39,7 +39,11 @@ export interface Env {
   INVOICE_SELLER_NAME?: string;
   INVOICE_SELLER_ABN?: string;
   INVOICE_NUMBER_PREFIX?: string;
+  /** How a reseller pays an invoice, for example bank details. Printed on invoices that are not paid yet. */
+  PARTNER_PAYMENT_INSTRUCTIONS?: string;
   MAILERSEND_API_BASE?: string;
+  /** 'true' opens the partner programme (ADR-0007). Anything else keeps it off. */
+  PARTNERS_ENABLED?: string;
   [k: string]: unknown;
 }
 
@@ -68,10 +72,11 @@ export interface Config {
   stripeApiVersion: string;
   stripeApiBase: string;
   stripePortalLoginUrl: string | null;
-  invoice: { sellerName: string; sellerAbn: string | null; prefix: string };
+  invoice: { sellerName: string; sellerAbn: string | null; prefix: string; howToPay: string };
   mailerSendApiBase: string;
   mailTransport: MailTransportKind;
   secureCookies: boolean;
+  partnersEnabled: boolean;
   signingKeks: Keyring;
   appDataKeys: Keyring;
   secret(name: SecretName): string;
@@ -135,12 +140,14 @@ export function loadConfig(env: Env): Config {
     invoice: {
       sellerName: env.INVOICE_SELLER_NAME?.trim() || 'RePassCloud',
       sellerAbn: env.INVOICE_SELLER_ABN?.replace(/\s+/g, '') || null,
+      howToPay: env.PARTNER_PAYMENT_INSTRUCTIONS?.trim().slice(0, 500) || `Contact ${env.SUPPORT_EMAIL?.trim() || 'us'} for our bank details.`,
       prefix: /^[A-Z0-9]{2,10}$/.test(env.INVOICE_NUMBER_PREFIX ?? '') ? env.INVOICE_NUMBER_PREFIX! : 'RPL',
     },
     // A test link would send live customers to the wrong place, so a link of the other mode is not shown.
     stripePortalLoginUrl: portalLink && Boolean(portalLink[1]) === (stripe.mode === 'test') ? portalLink[0] : null,
     mailerSendApiBase: !deployed && env.MAILERSEND_API_BASE ? env.MAILERSEND_API_BASE : 'https://api.mailersend.com',
     mailTransport,
+    partnersEnabled: env.PARTNERS_ENABLED === 'true',
     secureCookies: publicBaseUrl.protocol === 'https:',
     signingKeks,
     appDataKeys,

@@ -28,6 +28,8 @@ export type AppEnv = {
     actor: Actor;
     sessionToken: string;
     csrf: string;
+    /** Partner organisations the signed-in person works for, and whether to offer partner pages. */
+    workspaces?: { partners: { partnerId: string; name: string }[]; enabled: boolean };
   };
 };
 
