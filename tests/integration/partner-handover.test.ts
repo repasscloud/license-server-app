@@ -193,6 +193,24 @@ describe('returning a licence that moved', () => {
     await answer('approve');
     expect(await owes(kim, A)).toBe(77000);
   });
+  it('moving only the renewals to us also means the customer must agree', async () => {
+    await move('renewals', 'direct', [one]);
+    expect(await askReturn()).toMatchObject({ done: false, waitsFor: 'customer' });
+    expect(await lic(one)).toMatchObject({ status: 'active' });
+  });
+  it('each partner is told only about the licences it looks after', async () => {
+    // Put a second licence on the same order, looked after by someone else.
+    const C = await approvedPartner(sql, 'MSP C', await person(sql, `cy${n}@c.example`)); await relate(sql, C, health);
+    await sql`ALTER TABLE entitlements DISABLE TRIGGER USER`;
+    await sql`UPDATE entitlements SET purchase_line_id = (SELECT e.purchase_line_id FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE l.id = ${one}) WHERE id = (SELECT entitlement_id FROM licenses WHERE id = ${two})`;
+    await sql`ALTER TABLE entitlements ENABLE TRIGGER USER`;
+    await move('both', B, [one]); await move('both', C, [two]);
+    await sql`DELETE FROM email_outbox WHERE template_key = 'return_of_moved_licence'`;
+    await askReturn();
+    const last = (await lastEmail(sql, config, 'return_of_moved_licence'))!;
+    expect(last.vars.licenceIds).toBe(last.to === bo.label ? one : two);
+    expect(await told()).toBe(2);
+  });
   it('no return once the term has ended, and never of the next term that another partner sold', async () => {
     await move('both', B, [one]);
     const next = (await buy(bo, B)).licence;

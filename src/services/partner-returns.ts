@@ -203,8 +203,8 @@ async function askCustomer(tx: Tx, config: Config, actor: Actor, o: LockedOrder,
 }
 /** The partners that look after these licences now, when that is no longer the seller. They never learn who sold it, or for how much. */
 async function tellManaging(tx: Tx, config: Config, o: LockedOrder, returnId: string, result: string, outcome: string): Promise<void> {
-  const who = await tx<{ id: string }[]>`SELECT DISTINCT x.id FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id CROSS JOIN LATERAL (VALUES (e.support_by), (e.renewal_by)) x(id) WHERE pl.purchase_id = ${o.purchase_id} AND x.id IS NOT NULL AND x.id <> ${o.partner_id}`;
-  for (const w of who) await emailManagers(tx, config, w.id, `return_moved:${returnId}:${result}:${w.id}`, 'return_of_moved_licence', { organisationName: await nameOf(tx, o.customer_id), productSummary: o.snapshot.offer.name, result, outcome, licenceIds: (await licencesOf(tx, o)).join(', ') });
+  const who = await tx<{ id: string; licences: string }[]>`SELECT x.id, string_agg(DISTINCT l.id, ', ' ORDER BY l.id) AS licences FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id JOIN licenses l ON l.entitlement_id = e.id CROSS JOIN LATERAL (VALUES (e.support_by), (e.renewal_by)) x(id) WHERE pl.purchase_id = ${o.purchase_id} AND x.id IS NOT NULL AND x.id <> ${o.partner_id} GROUP BY x.id`;
+  for (const w of who) await emailManagers(tx, config, w.id, `return_moved:${returnId}:${result}:${w.id}`, 'return_of_moved_licence', { organisationName: await nameOf(tx, o.customer_id), productSummary: o.snapshot.offer.name, result, outcome, licenceIds: w.licences });
 }
 
 async function assertReturnable(tx: Tx, config: Config, o: LockedOrder, now: Date): Promise<void> {
