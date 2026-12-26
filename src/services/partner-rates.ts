@@ -35,7 +35,7 @@ export async function setPartnerRate(sql: Sql, actor: Actor, raw: unknown): Prom
     if (input.partnerId) {
       const [p] = await tx<{ kind: string }[]>`SELECT kind FROM partners WHERE customer_id = ${input.partnerId} FOR SHARE`;
       if (!p) throw notFound('Partner');
-      if (p.kind !== input.kind) throw invalid(`This partner is not a ${KIND_TEXT[input.kind]}`);
+      if (p.kind !== input.kind) throw invalid(`This partner is of another kind, not ${KIND_TEXT[input.kind]}`);
     }
     const [old] = await tx<{ rate_bps: number }[]>`UPDATE partner_rates SET ended_at = now() WHERE kind = ${input.kind} AND product_id = ${product.id} AND partner_id IS NOT DISTINCT FROM ${input.partnerId} AND ended_at IS NULL RETURNING rate_bps`;
     const rateId = bps === null ? null : newId('prt');
@@ -70,14 +70,18 @@ export async function rateForOffer(db: Db, partner: { id: string; kind: PartnerK
   return r?.rate ?? null;
 }
 
-export interface PartnerPrice { offerId: string; sku: string; name: string; billing: string; unitAmount: number; rateBps: number; partnerAmount: number; taxLabel: string | null; taxRateBps: number | null; minQuantity: number; maxQuantity: number }
+/** Whether tax comes on top, as the agreement promises to show. */
+export const taxText = (p: { tax_label: string | null; tax_rate_bps: number | null; tax_behavior: string }) =>
+  p.tax_rate_bps && p.tax_label ? `plus ${p.tax_label} ${percent(p.tax_rate_bps)}` : p.tax_behavior === 'inclusive' ? 'tax included' : 'no tax added';
+
+export interface PartnerPrice { offerId: string; sku: string; name: string; billing: string; unitAmount: number; rateBps: number; partnerAmount: number; tax: string; minQuantity: number; maxQuantity: number }
 
 /** What this partner can sell, with its own rate. Resellers: one-time licences only, at their price. Others: their commission. */
 export async function partnerPrices(db: Db, config: Config, actor: Actor, partnerId: string): Promise<{ kind: PartnerKind; currency: string; prices: PartnerPrice[] }> {
   const ws = await openPartnerWorkspace(db, config, actor, partnerId);
   const [p] = await db<{ currency: string }[]>`SELECT currency FROM partners WHERE customer_id = ${partnerId}`;
-  const offers = await db<{ id: string; sku: string; name: string; billing: string; unit_amount: number; tax_label: string | null; tax_rate_bps: number | null; min_quantity: number; max_quantity: number }[]>`
-    SELECT o.id, o.sku, o.name, o.billing, v.unit_amount, v.tax_label, v.tax_rate_bps, o.min_quantity, o.max_quantity FROM offers o JOIN price_versions v ON v.offer_id = o.id AND v.status = 'active' AND v.currency = ${p!.currency}
+  const offers = await db<{ id: string; sku: string; name: string; billing: string; unit_amount: number; tax_label: string | null; tax_rate_bps: number | null; tax_behavior: string; min_quantity: number; max_quantity: number }[]>`
+    SELECT o.id, o.sku, o.name, o.billing, v.unit_amount, v.tax_label, v.tax_rate_bps, v.tax_behavior, o.min_quantity, o.max_quantity FROM offers o JOIN price_versions v ON v.offer_id = o.id AND v.status = 'active' AND v.currency = ${p!.currency}
       AND (v.effective_from IS NULL OR v.effective_from <= now()) AND (v.effective_until IS NULL OR v.effective_until > now())
     WHERE o.status = 'active' AND o.visibility = 'public' AND o.billing <> 'free' AND v.unit_amount > 0 AND (o.available_from IS NULL OR o.available_from <= now()) AND (o.available_until IS NULL OR o.available_until > now())
       ${ws.kind === 'reseller' ? db`AND o.billing = 'one_time'` : db``} ORDER BY o.name`;
@@ -87,7 +91,7 @@ export async function partnerPrices(db: Db, config: Config, actor: Actor, partne
     if (rate === null) continue;
     const cut = o.unit_amount - wholesale(o.unit_amount, rate);
     prices.push({ offerId: o.id, sku: o.sku, name: o.name, billing: o.billing, unitAmount: o.unit_amount, rateBps: rate, partnerAmount: ws.kind === 'reseller' ? o.unit_amount - cut : cut,
-      taxLabel: o.tax_label, taxRateBps: o.tax_rate_bps, minQuantity: o.min_quantity, maxQuantity: o.max_quantity });
+      tax: taxText(o), minQuantity: o.min_quantity, maxQuantity: o.max_quantity });
   }
   return { kind: ws.kind, currency: p!.currency, prices };
 }

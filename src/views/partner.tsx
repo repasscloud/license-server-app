@@ -159,8 +159,8 @@ export const AgreementPage = ({ a, partnerId, csrf }: { a: AgreementView; partne
 
 export const PricesPage = ({ partnerId, kind, currency, prices }: { partnerId: string; kind: PartnerKind; currency: string; prices: PartnerPrice[] }) => <>
   <p><a href={`/portal/partner/${partnerId}`}>← Workspace</a></p><h1>{kind === 'reseller' ? 'Your prices' : 'Your commission'}</h1>
-  <p class="muted">{kind === 'reseller' ? 'These prices are confidential. You decide what your customers pay you.' : 'You earn this when a customer buys through you and keeps the licence. Rates are confidential.'} In {currency.toUpperCase()}{prices.some((p) => p.taxRateBps) ? `, before ${prices.find((p) => p.taxRateBps)!.taxLabel}` : ''}.</p>
+  <p class="muted">{kind === 'reseller' ? 'These prices are confidential. You decide what your customers pay you.' : 'You earn this when a customer buys through you and keeps the licence. Rates are confidential.'} All amounts are in {currency.toUpperCase()}{kind === 'reseller' ? '' : ', before tax'}.</p>
   {prices.length ? <div class="table-wrap"><table><thead><tr><th>Licence</th><th>Published price</th><th>{kind === 'reseller' ? 'Discount' : 'Rate'}</th><th>{kind === 'reseller' ? 'You pay' : 'You earn'}</th></tr></thead><tbody>
-    {prices.map((p) => <tr><td>{p.name}</td><td class="nowrap">{money(p.unitAmount, currency)}{p.billing === 'recurring' ? ' (subscription, first payment)' : ''}</td><td>{percent(p.rateBps)}</td><td class="nowrap"><strong>{money(p.partnerAmount, currency)}</strong></td></tr>)}
+    {prices.map((p) => <tr><td>{p.name}</td><td class="nowrap">{money(p.unitAmount, currency)}{p.billing === 'recurring' ? ' (subscription, first payment)' : ''}</td><td>{percent(p.rateBps)}</td><td class="nowrap"><strong>{money(p.partnerAmount, currency)}</strong>{kind === 'reseller' ? <><br /><small class="muted">{p.tax}</small></> : null}</td></tr>)}
   </tbody></table></div> : <p>We have not set your rates yet. We will do this soon.</p>}
 </>;
