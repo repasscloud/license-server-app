@@ -103,6 +103,7 @@ export async function placeOrder(sql: Sql, config: Config, stripe: StripeClient,
     [order] = await sql<OrderRow[]>`SELECT * FROM partner_orders WHERE partner_id = ${partnerId} AND idempotency_key = ${input.idempotencyKey}`;
   }
   if (order!.customer_id !== input.customerId || order!.snapshot.offer.sku !== input.sku || order!.quantity !== input.quantity) throw conflict('This order was already placed with different details');
+  if (order!.livemode !== stripe.livemode) throw conflict('This order is no longer valid. Please start a new one.');
   const [chk] = await sql<{ status: string; stripe_checkout_url: string | null; stripe_checkout_session_id: string | null }[]>`SELECT status, stripe_checkout_url, stripe_checkout_session_id FROM checkouts WHERE id = ${order!.checkout_id}`;
   if (chk!.stripe_checkout_session_id || order!.status !== 'awaiting_payment') return { orderId: order!.id, payUrl: chk!.status === 'open' ? chk!.stripe_checkout_url : null };
   const v = await startStripeSession(sql, config, stripe, actor, order!.checkout_id!, now);
