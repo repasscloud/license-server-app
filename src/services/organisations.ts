@@ -121,14 +121,15 @@ export async function inviteCustomer(sql: Sql, config: Config, actor: Actor, par
 
 interface Invitation { id: string; partner_id: string; email: string; organisation_name: string; expires_at: Date; partner_name: string }
 
-/** A usable invitation, held by the person it was sent to. */
-async function openInvitation(tx: Tx, config: Config, actor: Actor, token: string): Promise<Invitation> {
+/** A usable invitation, by link token or ID. Either way it opens only for the address it was sent to. */
+async function openInvitation(tx: Tx, config: Config, actor: Actor, ref: string): Promise<Invitation> {
   requirePartnersEnabled(config);
   const me = await verifiedPerson(tx, actor);
-  const [i] = /^[A-Za-z0-9_-]{43}$/.test(token) ? await tx<Invitation[]>`
+  const byId = ref.startsWith('piv_');
+  const [i] = byId || /^[A-Za-z0-9_-]{43}$/.test(ref) ? await tx<Invitation[]>`
     SELECT i.id, i.partner_id, i.email, i.organisation_name, i.expires_at, coalesce(c.organisation_name, c.display_name) AS partner_name
     FROM partner_invitations i JOIN partners p ON p.customer_id = i.partner_id JOIN customers c ON c.id = i.partner_id
-    WHERE i.token_hash = ${await invitationHash(config, token)} AND i.status = 'pending' AND i.expires_at > now() AND p.status = 'approved' AND c.status = 'active'
+    WHERE ${byId ? tx`i.id = ${ref} AND i.email = ${me.email}` : tx`i.token_hash = ${await invitationHash(config, ref)}`} AND i.status = 'pending' AND i.expires_at > now() AND p.status = 'approved' AND c.status = 'active'
     FOR UPDATE OF i, p` : [];
   if (!i) throw new AppError('not_found', 'This invitation is no longer valid. Ask the partner to send a new one.');
   if (i.email !== me.email) throw new AppError('forbidden', 'This invitation was sent to another address. Sign in with that address to use it.');
@@ -145,10 +146,27 @@ export async function viewInvitation(sql: Sql, config: Config, actor: Actor, tok
   });
 }
 
+/** Open invitations sent to the signed-in person's verified address. Listing one links nothing. */
+export async function myInvitations(db: Sql, config: Config, actor: Actor) {
+  if (!config.partnersEnabled || actor.type !== 'customer') return [];
+  return [...await db<{ id: string; partnerId: string; partnerName: string; organisationName: string; expiresAt: Date }[]>`
+    SELECT i.id, i.partner_id AS "partnerId", coalesce(c.organisation_name, c.display_name) AS "partnerName", i.organisation_name AS "organisationName", i.expires_at AS "expiresAt"
+    FROM partner_invitations i JOIN portal_users u ON u.email = i.email AND u.id = ${actor.id} AND u.status = 'active' AND u.email_verified_at IS NOT NULL
+    JOIN partners p ON p.customer_id = i.partner_id AND p.status = 'approved' JOIN customers c ON c.id = i.partner_id AND c.status = 'active'
+    WHERE i.status = 'pending' AND i.expires_at > now() ORDER BY i.created_at DESC`];
+}
+
+/** Organisations this person may decide for. */
+export async function managedOrganisations(db: Sql, actor: Actor) {
+  return [...await db<{ customerId: string; name: string }[]>`
+    SELECT c.id AS "customerId", coalesce(c.organisation_name, c.display_name) AS name FROM customer_members m JOIN customers c ON c.id = m.customer_id
+    WHERE m.portal_user_id = ${actor.id} AND m.role IN ('owner', 'admin') AND c.status = 'active' AND c.kind = 'organisation' ORDER BY c.created_at`];
+}
+
 /** Accept for an organisation the person manages, or for one created now. */
-export async function acceptInvitation(sql: Sql, config: Config, actor: Actor, token: string, choice: { customerId: string } | { create: unknown }): Promise<{ customerId: string; relationshipId: string }> {
+export async function acceptInvitation(sql: Sql, config: Config, actor: Actor, ref: string, choice: { customerId: string } | { create: unknown }): Promise<{ customerId: string; relationshipId: string }> {
   return sql.begin(async (tx) => {
-    const i = await openInvitation(tx, config, actor, token);
+    const i = await openInvitation(tx, config, actor, ref);
     let customerId: string;
     if ('customerId' in choice) {
       customerId = choice.customerId;
@@ -169,9 +187,9 @@ export async function acceptInvitation(sql: Sql, config: Config, actor: Actor, t
   });
 }
 
-export async function declineInvitation(sql: Sql, config: Config, actor: Actor, token: string): Promise<void> {
+export async function declineInvitation(sql: Sql, config: Config, actor: Actor, ref: string): Promise<void> {
   await sql.begin(async (tx) => {
-    const i = await openInvitation(tx, config, actor, token);
+    const i = await openInvitation(tx, config, actor, ref);
     await tx`UPDATE partner_invitations SET status = 'declined', decided_by = ${actor.id}, decided_at = now() WHERE id = ${i.id}`;
     await audit(tx, actor, { action: 'partner.invitation_declined', resourceType: 'partner', resourceId: i.partner_id, detail: { invitationId: i.id } });
   });

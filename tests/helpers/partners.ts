@@ -1,11 +1,12 @@
 // Shared set-up for the partner tests: people, organisations and approved partners.
-import type { Config } from '../../src/config.ts';
+import type { Config, Env } from '../../src/config.ts';
 import { decodeUtf8 } from '../../src/lib/encoding.ts';
 import { appDataAad, openCompact } from '../../src/crypto/aead.ts';
 import { toBytes, type Sql } from '../../src/db/client.ts';
 import { newId } from '../../src/lib/ids.ts';
 import type { Actor } from '../../src/services/actor.ts';
 import { ensurePortalUser } from '../../src/services/customers.ts';
+import { Client } from './http.ts';
 
 /** A signed-in person whose address is verified. */
 export async function person(sql: Sql, email: string, mfa = true): Promise<Actor> {
@@ -45,4 +46,21 @@ export async function supply(sql: Sql, licenseId: string, partnerId: string): Pr
     await tx`UPDATE entitlements SET supplied_by = ${partnerId} WHERE id = (SELECT entitlement_id FROM licenses WHERE id = ${licenseId})`;
     await tx`ALTER TABLE entitlements ENABLE TRIGGER entitlements_supplier_immutable`;
   });
+}
+/** Sign in to the portal through the emailed link. Use MAIL_TRANSPORT=disabled: a sent email no longer keeps its contents. `mfa` marks the session as confirmed with an authenticator. */
+export async function signIn(env: Env, sql: Sql, config: Config, email: string, opts: { mfa?: boolean; next?: string } = {}): Promise<{ c: Client; to: string | null }> {
+  const c = new Client(env);
+  const login = `/portal/login${opts.next ? `?next=${encodeURIComponent(opts.next)}` : ''}`;
+  const html = await (await c.request(login)).text();
+  // Submit the form as a browser would: to the address it names.
+  await c.request(/action="([^"]+)"/.exec(html)![1]!.replaceAll('&amp;', '&'), { method: 'POST', form: { _csrf: /name="_csrf" value="([^"]*)"/.exec(html)![1]!, email } });
+  const link = new URL((await lastEmail(sql, config, 'customer_login'))!.vars.loginUrl!);
+  const res = await c.request('/portal/auth/verify', { method: 'POST', form: { _csrf: await c.csrfFrom(link.pathname + link.search), token: link.searchParams.get('token')! } });
+  if (opts.mfa) await sql`UPDATE auth_sessions SET mfa_at = now() WHERE realm = 'customer' AND subject_id = (SELECT id FROM portal_users WHERE email = ${email}) AND revoked_at IS NULL`;
+  return { c, to: res.headers.get('location') };
+}
+/** Post a portal form from the page it is on. Returns where it went. */
+export async function submit(c: Client, from: string, action: string, form: Record<string, string> = {}): Promise<string> {
+  const res = await c.request(action, { method: 'POST', headers: { referer: `${c.base}${from}` }, form: { _csrf: await c.csrfFrom(from), ...form } });
+  return decodeURIComponent(res.headers.get('location') ?? `status ${res.status}`);
 }

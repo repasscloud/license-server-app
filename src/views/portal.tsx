@@ -29,8 +29,9 @@ function allows(e: PortalLicence): string {
 }
 
 /** What it is, whether it works and the one thing most people came for: the file. */
-export const LicenceCard = ({ e, devices, transfer, manage, csrf, supportEmail }: {
-  e: PortalLicence; devices: PortalDevice[]; transfer?: { remaining: number; allowance: number } | undefined; manage: boolean; csrf: string; supportEmail: string;
+export const LicenceCard = ({ e, devices, transfer, can, csrf, supportEmail, supplier, units }: {
+  e: PortalLicence; devices: PortalDevice[]; transfer?: { remaining: number; allowance: number } | undefined; can: { download: boolean; release: boolean; keys: boolean }; csrf: string; supportEmail: string;
+  supplier?: string | undefined; units?: ReadonlyArray<{ id: string; name: string }> | undefined;
 }) => {
   const server = e.activation_model === 'concurrent_users';
   const active = e.status === 'active';
@@ -39,14 +40,18 @@ export const LicenceCard = ({ e, devices, transfer, manage, csrf, supportEmail }
     <article class="licence" aria-labelledby={`l-${e.license_id}`}>
       <div class="page-head">
         <h3 id={`l-${e.license_id}`}>{e.product_name} {e.major_version} {editionLabel(e.edition_name)} <Badge v={active && ended(e) ? 'expired' : e.status} /></h3>
-        {active ? <a class="button" href={`/portal/licenses/${e.license_id}/file`}>Download licence file</a> : null}
+        {active && can.download ? <a class="button" href={`/portal/licenses/${e.license_id}/file`}>Download licence file</a> : null}
       </div>
       <Facts>
         <Fact label="Allows">{allows(e)}</Fact>
         <Fact label="Valid">{validity(e)}</Fact>
         {e.organisation_name ? <Fact label="Licensed to">{e.organisation_name}</Fact> : null}
+        {supplier ? <Fact label="Supplied by">{supplier}</Fact> : null}
+        {e.unit_name && !units?.length ? <Fact label="Region">{e.unit_name}</Fact> : null}
         <Fact label="Licence"><Id v={e.license_id} label="licence ID" /></Fact>
       </Facts>
+      {units?.length ? <form class="inline" method="post" action={`/portal/licenses/${e.license_id}/unit`}><Csrf token={csrf} /><label for={`u-${e.license_id}`}>Region</label>
+        <select id={`u-${e.license_id}`} name="unitId"><option value="">None</option>{units.map((u) => <option value={u.id} selected={u.id === e.unit_id}>{u.name}</option>)}</select><button class="secondary" type="submit">Save</button></form> : null}
       {!active ? (e.replaced_by_license_id ? <p>Replaced by licence <code>{e.replaced_by_license_id}</code>. Download that one and install it instead.</p>
         : <p>This licence was revoked. <a href={`mailto:${supportEmail}?subject=${encodeURIComponent('Licence ' + e.license_id)}`}>Contact support</a> if you think this is a mistake.</p>)
         : ended(e) ? <p>This licence has ended. <a href="/store">See current editions</a> to carry on.</p> : null}
@@ -59,11 +64,11 @@ export const LicenceCard = ({ e, devices, transfer, manage, csrf, supportEmail }
         <details open={devices.length > 0}><summary>Devices ({devices.length} of {e.seats})</summary>
           {devices.length ? <div class="table-wrap"><table><thead><tr><th>Device</th><th>Activated</th><th>Last seen</th><th></th></tr></thead><tbody>
             {devices.map((d) => <tr><td>…{d.device_id.slice(-8)}</td><td class="nowrap">{longDate(d.activated_at)}</td><td class="nowrap">{d.last_validated_at ? longDate(d.last_validated_at) : 'Not yet'}</td>
-              <td>{manage ? <P path={`/portal/activations/${d.id}/release`} label="Release device" /> : null}</td></tr>)}
+              <td>{can.release ? <P path={`/portal/activations/${d.id}/release`} label="Release device" /> : null}</td></tr>)}
           </tbody></table></div> : <p>No devices yet. Enter your activation key in the app to activate one.</p>}
-          <p class="muted">Releasing a device frees its place at once. If that device is offline, it stops working when it next connects. Using a freed place on another device counts as a transfer: {transfer?.remaining ?? 0} of {transfer?.allowance ?? 0} left in the last 12 months. Need more? <a href={`mailto:${supportEmail}?subject=${encodeURIComponent('Transfer request ' + e.license_id)}`}>Email support</a>.</p>
+          <p class="muted">Releasing a device frees its place at once. If that device is offline, it stops working when it next connects. Using a freed place on another device counts as a transfer{transfer ? `: ${transfer.remaining} of ${transfer.allowance} left in the last 12 months` : ''}. Need more? <a href={`mailto:${supportEmail}?subject=${encodeURIComponent('Transfer request ' + e.license_id)}`}>Email support</a>.</p>
         </details>) : null}
-      {manage && active && !server ? (
+      {can.keys && active && !server ? (
         <details><summary>Activation key</summary><p>Current key ends …{e.key_hint ?? '—'}. A new key stops the old one from working; activated devices keep working.</p>
           {e.key_revealable ? <P path={`/portal/licenses/${e.license_id}/reveal-key`} label="Reveal activation key (once)" /> : null}<P path={`/portal/licenses/${e.license_id}/rotate-key`} label="Rotate activation key" /></details>) : null}
     </article>

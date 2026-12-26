@@ -36,7 +36,10 @@ cost a customer a licence.
    `manage` adds activation keys. No level gives invoices, prices or people.
    Working for a partner needs an authenticator code, and approving or widening access needs one from the last 15 minutes.
    Taking access away never does.
-6. **Production keeps the programme off** until the owner sets `PARTNERS_ENABLED` to `"true"`. The tables are inert without it.
+6. **The workspace is in the address**, `/portal/partner/<id>`, and is checked on every request. No "current workspace" is stored, so
+   two tabs cannot mix up customers. Partners never see another supplier's name. Customers never see partner prices.
+   An emailed invitation link is not carried through sign-in: `/portal/invitations` lists what was sent to the verified address.
+7. **Production keeps the programme off** until the owner sets `PARTNERS_ENABLED` to `"true"`. The tables are inert without it.
 
 ## Consequences
 

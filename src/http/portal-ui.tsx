@@ -17,9 +17,13 @@ import { addMember, listCustomerEntitlements, removeMember } from '../services/c
 import { assertCodeShape, beginTotpEnrolment, consumeLoginLink, logout, requestLogin, totpEnrolled, verifyTotpCode } from '../services/human-auth.ts';
 import { getInvoice, invoiceNumber, listInvoices, renderInvoicePdf } from '../services/invoices.ts';
 import * as licensing from '../services/licensing.ts';
+import { listUnits, myInvitations } from '../services/organisations.ts';
 import { listUndeliveredOrders } from '../services/orders.ts';
 import { OrderCancelled, OrderStatus, Problem } from '../views/storefront.tsx';
 import { BillingAction } from '../views/billing.tsx';
+import { back, cameFrom, guarded, mfaUrl, page, safeNext } from './portal-page.tsx';
+import { partnerUi } from './partner-ui.tsx';
+import { partnerWorkspaces } from '../services/workspaces.ts';
 import { Csrf, Layout, money } from '../views/layout.tsx';
 import { AuthenticatorForm, Invoices, LicenceCard, PendingOrders, People, PrivacyNote, ROLE_TEXT, type PortalDevice, type PortalLicence } from '../views/portal.tsx';
 import { type AppEnv, type Ctx, kickEmailDispatch, logError, pdfResponse, toAppError } from './context.ts';
@@ -28,15 +32,10 @@ import { buyerHash, clearSessionCookie, csrfGuard, formData, loadSession, setSes
 export const portalUi = new Hono<AppEnv>();
 portalUi.use('*', csrfGuard('customer'));
 
-const page = (c: Ctx, title: string, body: Child, flash?: { kind: 'ok' | 'err'; text: string } | null, status = 200) =>
-  c.html(<Layout title={title} realm="customer" who={c.get('actor')?.label ?? null} csrf={c.get('csrf')} flash={flash ?? fromQuery(c)}>{body}</Layout>, status as 200);
-const fromQuery = (c: Ctx) => (c.req.query('ok') ? { kind: 'ok' as const, text: c.req.query('ok')!.slice(0, 300) } : c.req.query('err') ? { kind: 'err' as const, text: c.req.query('err')!.slice(0, 300) } : null);
-const back = (c: Ctx, msg: string, kind: 'ok' | 'err' = 'ok') => c.redirect(`/portal?${kind}=${encodeURIComponent(msg)}`, 303);
-
 portalUi.get('/login', (c) => page(c, 'Sign in', (
   <div class="card"><h1>Customer portal sign-in</h1>
     <p class="muted">Enter your email address. We will email you a single-use sign-in link (no password). New here? The same link creates your account.</p>
-    <form method="post" action="/portal/login"><Csrf token={c.get('csrf')} /><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" required /><button type="submit">Email me a sign-in link</button></form></div>
+    <form method="post" action={safeNext(c.req.query('next')) === '/portal' ? '/portal/login' : `/portal/login?next=${encodeURIComponent(c.req.query('next')!)}`}><Csrf token={c.get('csrf')} /><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" required /><button type="submit">Email me a sign-in link</button></form></div>
 )));
 
 portalUi.post('/login', async (c) => {
@@ -76,8 +75,7 @@ portalUi.use('*', async (c, next) => {
   const path = new URL(c.req.url).pathname;
   if (['/portal/login', '/portal/auth/verify', '/portal/logout'].includes(path)) return next();
   const s = await loadSession(c, 'customer', { pending: true });
-  // Keep the query: an invitation link carries its token there.
-  const here = path + new URL(c.req.url).search;
+  const here = safeNext(path);
   if (!s) return c.redirect(`/portal/login?next=${encodeURIComponent(here)}`, 303);
   if (s.state !== 'active' && path !== '/portal/mfa') return c.redirect(mfaUrl(here), 303);
   const [u] = await c.get('deps').sql<{ email: string; status: string }[]>`SELECT email, status FROM portal_users WHERE id = ${s.subjectId}`;
@@ -87,12 +85,10 @@ portalUi.use('*', async (c, next) => {
   }
   const actor: Actor = { type: 'customer', id: s.subjectId, label: u.email, requestId: c.get('requestId'), ipHash: c.get('ipHash'), mfaAt: s.mfaAt, partnersOff: !c.get('deps').config.partnersEnabled };
   c.set('actor', actor);
+  const { sql, config } = c.get('deps');
+  if (config.partnersEnabled && c.req.method === 'GET') c.set('workspaces', { enabled: true, partners: (await partnerWorkspaces(sql, config, actor)).map((w) => ({ partnerId: w.partnerId, name: w.name })) });
   await next();
 });
-
-/** Only ever back into the portal. */
-const safeNext = (n: string | undefined) => (n && /^\/portal(\/|\?|$)/.test(n) && !/[\r\n\\]/.test(n) && !n.startsWith('/portal/mfa') ? n : '/portal');
-const mfaUrl = (next: string) => (safeNext(next) === '/portal' ? '/portal/mfa' : `/portal/mfa?next=${encodeURIComponent(next)}`);
 
 async function mfaPage(c: Ctx, error?: string) {
   const { sql, config } = c.get('deps');
@@ -122,18 +118,6 @@ async function memberships(db: Db, userId: string, livemode: boolean) {
     WHERE m.portal_user_id = ${userId} AND c.status = 'active' ORDER BY c.created_at`;
 }
 
-function guarded(fn: (c: Ctx, f: Record<string, string>) => Promise<Response>) {
-  return async (c: Ctx) => {
-    try {
-      return await fn(c, c.req.method === 'POST' ? await formData(c) : {});
-    } catch (e) {
-      const ae = toAppError(e);
-      if (ae.status >= 500) logError(c, e);
-      return back(c, ae.message, 'err');
-    }
-  };
-}
-
 portalUi.get('/', async (c) => {
   const sql = c.get('deps').sql;
   const ms = await memberships(sql, c.get('actor').id!, c.get('deps').stripe.livemode);
@@ -155,27 +139,36 @@ portalUi.get('/', async (c) => {
     const invoices = billing ? await listInvoices(sql, m.customer_id) : [];
     // Working licences first; replaced and revoked ones stay findable below them.
     const rank = (e: PortalLicence) => (e.status !== 'active' ? 2 : e.expires_at && new Date(e.expires_at) < new Date() ? 1 : 0);
+    // Grouped by who supplied them: that is who to ask for help.
+    const suppliers = [...new Map(ents.map((e) => [e.supplied_by, { id: e.supplied_by, name: e.supplier_name, email: (e.supplied_by && e.supplier_support_email) || config.supportEmail }])).values()].sort((x, y) => Number(!!x.id) - Number(!!y.id) || (x.name ?? '').localeCompare(y.name ?? ''));
+    const units = config.partnersEnabled ? await listUnits(sql, m.customer_id) : [];
     sections.push(
       <section class="account">
         <div class="page-head"><div><h2>{m.organisation_name ?? m.display_name}</h2><p class="muted">{ROLE_TEXT[m.role]}</p></div>
           {m.stripe_customer_id && billing ? <BillingAction customerId={m.customer_id} csrf={csrf} /> : null}</div>
         {ents.length === 0 ? <p>No licences yet. <a href="/store">Browse software</a>.</p> : null}
-        {[...ents].sort((x, y) => rank(x) - rank(y)).map((e) => <LicenceCard e={e} devices={devices.filter((d) => d.license_id === e.license_id)} transfer={transfer[e.license_id]} manage={manage} csrf={csrf} supportEmail={config.supportEmail} />)}
+        {suppliers.map((s) => <>{suppliers.length > 1 || s.id ? <h3 class="supplier">{s.id ? `Supplied by ${s.name}` : 'Bought directly from RePass Cloud'}</h3> : null}
+          {s.id ? <p class="muted">For help with these licences, email <a href={`mailto:${s.email}`}>{s.email}</a>.</p> : null}
+          {ents.filter((e) => e.supplied_by === s.id).sort((x, y) => rank(x) - rank(y)).map((e) => <LicenceCard e={e} devices={devices.filter((d) => d.license_id === e.license_id)} transfer={transfer[e.license_id]} can={{ download: true, release: manage, keys: manage }} csrf={csrf} supportEmail={s.email} units={manage ? units : undefined} />)}</>)}
         <Invoices rows={invoices.map((i) => ({ id: i.id, kind: i.kind, issued_at: i.issued_at, total: money(i.total, i.currency), label: invoiceNumber(config, i.number, i.livemode) }))} />
         {manage ? <People customerId={m.customer_id} members={members} me={c.get('actor').id} csrf={csrf} /> : null}
       </section>,
     );
   }
   const pending = await listUndeliveredOrders(sql, c.get('actor').label, stripe.livemode);
+  const invited = (await myInvitations(sql, config, c.get('actor'))).length > 0;
   return page(c, 'My licences', (
     <>
       <h1>My licences</h1>
+      {invited ? <section class="card"><h2>A partner sent you an invitation</h2><p><a class="button" href="/portal/invitations">Review it</a></p></section> : null}
       <PendingOrders orders={pending} supportEmail={config.supportEmail} />
       {ms.length === 0 && !pending.length ? <section class="card"><h2>No licences for this email address</h2><p>You are signed in as {c.get('actor').label}. If you bought with a different address, sign out and use that one. Otherwise <a href="/store">browse software</a> or <a href={`mailto:${config.supportEmail}`}>contact support</a>.</p></section> : sections}
       {ms.length ? <PrivacyNote licences={all} supportEmail={config.supportEmail} /> : null}
     </>
   ));
 });
+
+portalUi.route('/', partnerUi);
 
 portalUi.get('/licenses/:id/file', guarded(async (c) => {
   const f = await licensing.licenseFileForDownload(c.get('deps').sql, c.get('deps').config, c.get('actor'), c.req.param('id')!);
@@ -186,12 +179,12 @@ portalUi.get('/licenses/:id/file', guarded(async (c) => {
 portalUi.post('/licenses/:id/reveal-key', guarded(async (c) => {
   const key = await licensing.revealActivationKey(c.get('deps').sql, c.get('deps').config, c.get('actor'), c.req.param('id')!);
   if (!key) return back(c, 'This key can no longer be revealed. Rotate it to get a new key.', 'err');
-  return page(c, 'Activation key', <div class="card"><h1>Activation key</h1><p>Shown once — store it safely. Anyone with this key can activate your licence.</p><code class="secret">{key}</code><p><a href="/portal">Back</a></p></div>);
+  return page(c, 'Activation key', <div class="card"><h1>Activation key</h1><p>Shown once — store it safely. Anyone with this key can activate your licence.</p><code class="secret">{key}</code><p><a href={cameFrom(c)}>Back</a></p></div>);
 }));
 
 portalUi.post('/licenses/:id/rotate-key', guarded(async (c) => {
   const r = await licensing.rotateActivationKey(c.get('deps').sql, c.get('deps').config, c.get('actor'), c.req.param('id')!);
-  return page(c, 'New activation key', <div class="card"><h1>New activation key</h1><p>The previous key no longer works. Devices already activated keep working. This key is shown once.</p><code class="secret">{r.activationKey}</code><p><a href="/portal">Back</a></p></div>);
+  return page(c, 'New activation key', <div class="card"><h1>New activation key</h1><p>The previous key no longer works. Devices already activated keep working. This key is shown once.</p><code class="secret">{r.activationKey}</code><p><a href={cameFrom(c)}>Back</a></p></div>);
 }));
 
 portalUi.post('/activations/:id/release', guarded(async (c) => {
