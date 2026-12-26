@@ -30,6 +30,7 @@ The partner programme. Adds database migrations 0013 to 0027. Switched off in pr
 
 ### Fixed
 
+- Every page of the store, portal and admin has the same width, and the header and footer line up with it.
 - The licences of a disabled customer could still be opened through a direct link.
 
 ## [1.0.0-rc.2] - 2026-12-26
