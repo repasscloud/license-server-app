@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Config, Env } from '../../src/config.ts';
 import type { Sql } from '../../src/db/client.ts';
 import type { Actor } from '../../src/services/actor.ts';
-import { setOfferStatus, updateMajor, updateProduct } from '../../src/services/catalogue.ts';
+import { activatePriceVersion, createPriceSet, createPriceVersion, setOfferStatus, STORE_CURRENCIES, updateMajor, updateProduct } from '../../src/services/catalogue.ts';
 import { partnerPrices, rateForOffer, RATE_RANGE, setPartnerRate, wholesale } from '../../src/services/partner-rates.ts';
 import * as partners from '../../src/services/partners.ts';
 import { freshDatabase } from '../helpers/db.ts';
@@ -84,11 +84,28 @@ describe('what a reseller pays', () => {
     expect(await skus()).toEqual(['auto', 'bundle', 'server']);
     await setOfferStatus(sql, admin, auto, 'archived', false);
   });
+  it('quotes the price the store sells at, once, and commission on it without included tax', async () => {
+    const id = await approvedPartner(sql, 'Quote Co', kim, 'referral');
+    for (const p of [cu, cd]) await set('referral', p.productId, 10);
+    // Moving from yearly to monthly billing leaves the yearly price active. Only the newest is sold.
+    const yearly = (await sql<{ id: string }[]>`SELECT id FROM offers WHERE sku = 'yearly'`)[0]!.id;
+    await createPriceSet(sql, admin, yearly, { recurringInterval: 'month', prices: STORE_CURRENCIES.map((currency) => ({ currency, unitAmount: 900 })) });
+    const incl = await pricedOffer(sql, admin, 'incl', [{ editionPolicyId: cd.editions.business, termType: 'perpetual', seatsPerUnit: 1 }], 11000, {}, null);
+    const withTax = await createPriceVersion(sql, admin, { offerId: incl, currency: 'aud', unitAmount: 11000, taxBehavior: 'inclusive' });
+    await activatePriceVersion(sql, admin, withTax.id as string);
+    const { prices } = await partnerPrices(sql, config, kim, id);
+    expect(prices.filter((p) => p.sku === 'yearly').map((p) => [p.unitAmount, p.partnerAmount, p.estimate])).toEqual([[900, 90, false]]);
+    expect(prices.find((p) => p.sku === 'incl')).toMatchObject({ partnerAmount: 1100, estimate: true });
+    const { c } = await signIn(env, sql, config, kim.label, { mfa: true });
+    expect(await (await c.request(`/portal/partner/${id}/prices`)).text()).toMatch(/up to 11\.00 AUD[\s\S]*worked out without tax/);
+    await setOfferStatus(sql, admin, incl, 'archived', false);
+    for (const p of [cu, cd]) await set('referral', p.productId, null);
+  });
   it('commission partners see what they earn instead', async () => {
     const id = await approvedPartner(sql, 'Refer Co', kim, 'referral');
     await set('referral', cu.productId, 12.5); await set('referral', cd.productId, 10);
     const r = await partnerPrices(sql, config, kim, id);
-    expect(r.prices.map((p) => [p.sku, p.partnerAmount])).toEqual([['bundle', 30000], ['server', 31238], ['yearly', 5000]]);
+    expect(r.prices.map((p) => [p.sku, p.partnerAmount])).toEqual([['bundle', 30000], ['server', 31238], ['yearly', 90]]);
   });
 });
 
