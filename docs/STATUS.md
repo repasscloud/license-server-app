@@ -1,6 +1,6 @@
 # Implementation status (2026-12-26, 1.0.0-rc.2)
 
-This document is **evidence-based**. "Done" means implemented **and** exercised by the tests listed. "Not verified" means implemented, but it cannot be proven without the owner's accounts. Production runs 1.0.0-rc.2 since 2026-12-26, in Stripe test mode. To launch, follow [the go-live checklist](runbooks/go-live.md); what was done and checked is in [the December report](archive/2026-12-24-launch-report.md).
+This document is **evidence-based**. "Done" means implemented **and** exercised by the tests listed. "Not verified" means implemented, but it cannot be proven without the owner's accounts. Production runs 1.0.0-rc.4 since 2026-12-27, in Stripe test mode. To launch, follow [the go-live checklist](runbooks/go-live.md); what was done and checked is in [the December report](archive/2026-12-24-launch-report.md).
 
 ## Verification run (1.0.0-rc.2)
 

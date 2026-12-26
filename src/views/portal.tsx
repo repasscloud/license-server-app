@@ -67,7 +67,7 @@ export const LicenceCard = ({ e, devices, transfer, can, csrf, supportEmail, sup
             {devices.map((d) => <tr><td>…{d.device_id.slice(-8)}</td><td class="nowrap">{longDate(d.activated_at)}</td><td class="nowrap">{d.last_validated_at ? longDate(d.last_validated_at) : 'Not yet'}</td>
               <td>{can.release ? <P path={`/portal/activations/${d.id}/release`} label="Release device" /> : null}</td></tr>)}
           </tbody></table></div> : <p>No devices yet. Enter your activation key in the app to activate one.</p>}
-          <p class="muted">Releasing a device frees its place at once. If that device is offline, it stops working when it next connects. Using a freed place on another device counts as a transfer{transfer ? `: ${transfer.remaining} of ${transfer.allowance} left in the last 12 months` : ''}. Need more? <a href={`mailto:${supportEmail}?subject=${encodeURIComponent('Transfer request ' + e.license_id)}`}>Email support</a>.</p>
+          <p class="muted">Releasing a device frees its place at once. If that device is offline, it stops working when it next connects. A device that has used this licence before can use a freed place again at any time. A new device counts as a transfer{transfer ? `: ${transfer.remaining} of ${transfer.allowance} left in the last 12 months` : ''}. Need more? <a href={`mailto:${supportEmail}?subject=${encodeURIComponent('Transfer request ' + e.license_id)}`}>Email support</a>.</p>
         </details>) : null}
       {can.keys && active && !server ? (
         <details><summary>Activation key</summary><p>Current key ends …{e.key_hint ?? '—'}. A new key stops the old one from working; activated devices keep working.</p>

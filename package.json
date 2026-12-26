@@ -1,6 +1,6 @@
 {
   "name": "repass-license-server",
-  "version": "1.0.0-rc.3",
+  "version": "1.0.0-rc.4",
   "private": true,
   "description": "RePassCloud multi-product licensing and commerce platform on Cloudflare Workers + PostgreSQL",
   "license": "Apache-2.0",

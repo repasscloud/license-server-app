@@ -131,6 +131,40 @@ describe('business seats and transfers', () => {
     expect(ids.size).toBe(1);
   });
 
+  it('a device that already used the licence comes back without a transfer, and only one place is counted for it', async () => {
+    const g = await grant('cd2-business-3'); // 3 seats, allowance 2
+    const on = async (n: number) => {
+      const s = secret();
+      const r = await activate(sql, config, deviceActor, { productId: 'cursedelete', majorVersion: 2, activationKey: g.activationKey!, deviceId: device(n), clientSecret: s });
+      const id = (await assertValid(r.activation!, 'repass-activation-v1')).activationId as string;
+      return { id, off: () => deactivate(sql, config, deviceActor, id, { productId: 'cursedelete', majorVersion: 2, deviceId: device(n), clientSecret: s }) };
+    };
+    const used = async () => (await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM transfer_events WHERE license_id = ${g.licenseId} AND kind = 'transfer'`)[0]!.n;
+    // Device 1 comes and goes more often than the allowance.
+    for (let i = 0; i < 4; i++) await (await on(1)).off();
+    const one = await on(1);
+    expect(await used()).toBe(0);
+    // Its returns did not use up the two places that were never filled.
+    const two = await on(2);
+    await on(3);
+    expect(await used()).toBe(0);
+    // A full licence still refuses a known device.
+    await one.off();
+    const four = await on(4);
+    expect(await used()).toBe(1);
+    await expectMachineError(on(1), 'seat_limit');
+    // Known devices swap freely, including one that first arrived by transfer, even with no transfers left.
+    await two.off();
+    await on(5);
+    expect(await used()).toBe(2);
+    await four.off();
+    const back = await on(1);
+    await back.off();
+    await expectMachineError(on(6), 'transfer_limit');
+    await on(4);
+    expect(await used()).toBe(2);
+  });
+
   it('transfer rule: release + new device counts once; allowance+1 is transfer_limit; reset clears; grant adds', async () => {
     const g = await grant('cd2-business-3'); // allowance 2
     const secrets: Record<number, string> = {};
