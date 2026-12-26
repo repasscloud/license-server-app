@@ -66,9 +66,10 @@ export async function correctPayment(sql: Sql, actor: Actor, entryId: string, re
   return sql.begin(async (tx) => {
     const [e] = await tx<{ order_id: string | null; amount: number; partner_id: string; currency: string; livemode: boolean }[]>`SELECT order_id, amount, partner_id, currency, livemode FROM partner_entries WHERE id = ${entryId} AND kind IN ('payment', 'credit_paid')`;
     if (!e) throw notFound('Payment');
+    const [k] = await tx<{ kind: string }[]>`SELECT kind FROM partners WHERE customer_id = ${e.partner_id} FOR UPDATE`;
+    if (k!.kind !== 'reseller') throw conflict('This partner is not a reseller any more. Make it one again first, because taking this back changes its account.');
     if (!e.order_id) {
       // Credit that never reached their bank is theirs to spend again.
-      await tx`SELECT 1 FROM partners WHERE customer_id = ${e.partner_id} FOR UPDATE`;
       if ((await tx`SELECT 1 FROM partner_entries WHERE corrects = ${entryId}`).length) throw conflict('This payment was already taken back');
       await addEntry(tx, actor, { id: null, partner_id: e.partner_id, currency: e.currency, livemode: e.livemode }, { kind: 'credit_unpaid', amount: e.amount, reference: why, corrects: entryId });
       await audit(tx, actor, { action: 'partner.credit_payout_corrected', resourceType: 'partner', resourceId: e.partner_id, detail: { entryId, amount: e.amount, currency: e.currency, reason: why } });

@@ -26,10 +26,10 @@ export const MoveInput = z.object({
 
 const nameOf = async (db: Db, id: string | null) => (id ? (await db<{ name: string }[]>`SELECT coalesce(organisation_name, display_name) AS name FROM customers WHERE id = ${id}`)[0]!.name : VENDOR);
 
-/** Write the new responsibility and its history. Licences already with `to` are left alone. */
-async function assign(tx: Tx, actor: Actor, duty: Duty, entitlementIds: string[], to: string | null, by: 'customer' | 'partner' | 'staff', reason: string): Promise<{ id: string; from: string | null }[]> {
+/** Write the new responsibility and its history. Licences already with `to` are left alone, and so are ones that `onlyFrom` no longer has once they are locked. */
+async function assign(tx: Tx, actor: Actor, duty: Duty, entitlementIds: string[], to: string | null, by: 'customer' | 'partner' | 'staff', reason: string, onlyFrom: string | null = null): Promise<{ id: string; from: string | null }[]> {
   const col = duty === 'support' ? tx`support_by` : tx`renewal_by`;
-  const moved = await tx<{ id: string; from: string | null }[]>`SELECT id, ${col} AS from FROM entitlements WHERE id IN (SELECT jsonb_array_elements_text(${tx.json(entitlementIds)}::jsonb)) AND ${col} IS DISTINCT FROM ${to}::text ORDER BY id FOR UPDATE`;
+  const moved = await tx<{ id: string; from: string | null }[]>`SELECT id, ${col} AS from FROM entitlements WHERE id IN (SELECT jsonb_array_elements_text(${tx.json(entitlementIds)}::jsonb)) AND ${col} IS DISTINCT FROM ${to}::text AND (${onlyFrom}::text IS NULL OR ${col} = ${onlyFrom}) ORDER BY id FOR UPDATE`;
   for (const m of moved) {
     await tx`UPDATE entitlements SET ${col} = ${to} WHERE id = ${m.id}`;
     await tx`INSERT INTO licence_handovers (id, entitlement_id, duty, from_partner, to_partner, decided_by, actor, reason) VALUES (${newId('lho')}, ${m.id}, ${duty}, ${m.from}, ${to}, ${by}, ${actor.label}, ${reason})`;
@@ -82,7 +82,7 @@ async function close(tx: Tx, config: Config, actor: Actor, r: { id: string; part
   await tx`UPDATE access_grants SET status = CASE status WHEN 'active' THEN 'revoked' ELSE 'rejected' END, revoked_at = CASE status WHEN 'active' THEN now() END WHERE partner_id = ${r.partner_id} AND customer_id = ${r.customer_id} AND status IN ('active', 'requested')`;
   for (const duty of ['support', 'renewals'] as const) {
     const rows = await tx<{ id: string }[]>`SELECT id FROM entitlements WHERE customer_id = ${r.customer_id} AND ${duty === 'support' ? tx`support_by` : tx`renewal_by`} = ${r.partner_id}`;
-    if (rows.length) await assign(tx, actor, duty, rows.map((x) => x.id), null, by, 'They no longer work together');
+    if (rows.length) await assign(tx, actor, duty, rows.map((x) => x.id), null, by, 'They no longer work together', r.partner_id);
   }
   await audit(tx, actor, { action: 'partner.relationship_ended', resourceType: 'customer', resourceId: r.customer_id, detail: { partnerId: r.partner_id, relationshipId: r.id, by, reason } });
   const vars = { partnerName: await nameOf(tx, r.partner_id), organisationName: await nameOf(tx, r.customer_id) };
@@ -110,7 +110,7 @@ export async function endRelationship(sql: Sql, config: Config, actor: Actor, wh
 /** Only resellers can renew. A partner that stops being one hands its renewals to us. The caller holds the partner's row. */
 export async function returnRenewals(tx: Tx, actor: Actor, partnerId: string): Promise<void> {
   const rows = await tx<{ id: string }[]>`SELECT id FROM entitlements WHERE renewal_by = ${partnerId}`;
-  if (rows.length) await assign(tx, actor, 'renewals', rows.map((r) => r.id), null, 'staff', 'This partner no longer sells licences itself');
+  if (rows.length) await assign(tx, actor, 'renewals', rows.map((r) => r.id), null, 'staff', 'This partner no longer sells licences itself', partnerId);
 }
 
 /** Staff ended the partner: every customer keeps its licences. The caller holds the partner's row. */

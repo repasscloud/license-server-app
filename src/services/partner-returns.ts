@@ -164,16 +164,17 @@ export async function lockPaidOrder(tx: Tx, purchaseId: string | null): Promise<
 }
 
 /** The card got money back after a return had already given credit for it. Take that much credit back, once, and tell staff. */
-export async function takeBackCredit(tx: Tx, config: Config, actor: Actor, o: ReturnedOrder, extra: number, why: string): Promise<string> {
-  const [t] = await tx<{ taken: number }[]>`SELECT coalesce(sum(amount), 0)::bigint AS taken FROM partner_entries WHERE order_id = ${o.id} AND kind = 'credit_taken'`;
-  const take = Math.min(extra, o.given) - t!.taken;
+export async function takeBackCredit(tx: Tx, config: Config, actor: Actor, o: ReturnedOrder, /** What this refund or dispute returned in total. */ extra: number, why: string): Promise<string> {
+  const [t] = await tx<{ taken: number; same: number }[]>`SELECT coalesce(sum(amount), 0)::bigint AS taken, coalesce(sum(amount) FILTER (WHERE reference = ${why}), 0)::bigint AS same FROM partner_entries WHERE order_id = ${o.id} AND kind = 'credit_taken'`;
+  // Each refund or dispute counts once, and together they never take more than was given.
+  const take = Math.max(0, Math.min(extra - t!.same, o.given - t!.taken));
   if (take > 0) {
     await addEntry(tx, actor, o, { kind: 'credit_taken', amount: take, reference: why });
     await audit(tx, actor, { action: 'partner.credit_taken', resourceType: 'partner_order', resourceId: o.id, detail: { partnerId: o.partner_id, amount: take, currency: o.currency, why } });
   }
   await raiseAlert(tx, config, actor, { kind: 'refund_after_return', subjectType: 'partner_order', subjectId: o.id, livemode: o.livemode, summary: 'Money went back to a card after a reseller return',
-    action: `${why}: order ${o.id} had already been returned, and the card payment was then refunded or reversed too. ${money(Math.min(extra, o.given), o.currency)} of account credit was taken back. Check the partner's page (${o.partner_id}), and settle any difference with them.` });
-  return `${money(Math.max(0, take), o.currency)} of credit taken back`;
+    action: `${why}: order ${o.id} had already been returned, and the card payment was then refunded or reversed too. ${money(t!.taken + take, o.currency)} of account credit was taken back. Check the partner's page (${o.partner_id}), and settle any difference with them.` });
+  return `${money(take, o.currency)} of credit taken back`;
 }
 
 /** Background job: send the money back to the card. Safe to repeat. */

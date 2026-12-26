@@ -595,7 +595,7 @@ export async function handleInvoice(sql: Sql, config: Config, stripe: StripeClie
 // ---------------------------------------------------------------------------------------------
 
 interface StripeCharge { id: string; payment_intent: string | null; amount: number; amount_refunded: number; refunded: boolean; metadata?: Record<string, string> | null }
-interface StripeDispute { id: string; charge: string; payment_intent: string | null; status: string; reason: string; evidence_details?: { due_by: number | null } | null }
+interface StripeDispute { id: string; amount: number; charge: string; payment_intent: string | null; status: string; reason: string; evidence_details?: { due_by: number | null } | null }
 interface PaidLicence { id: string; license_id: string; snapshot: EffectivePolicy }
 
 /** What a Stripe payment bought: the purchase or renewal invoice, and its licences. */
@@ -751,14 +751,14 @@ async function handleDispute(sql: Sql, config: Config, stripe: StripeClient, act
       // The money came back to us, so the payment stands again.
       if (purchaseId && settled) await tx`UPDATE purchases SET status = CASE WHEN amount_refunded >= amount_total AND amount_total > 0 THEN 'refunded' WHEN amount_refunded > 0 THEN 'partially_refunded' ELSE 'completed' END WHERE id = ${purchaseId} AND status = 'disputed'`;
       await clearAlerts(tx, actor, current.id, `closed: ${current.status}`);
-      if (po?.returned && current.status === 'lost') return takeBackCredit(tx, config, actor, po, po.total, `Dispute ${current.id}`);
+      if (po?.returned && current.status === 'lost') return takeBackCredit(tx, config, actor, po, current.amount, `Dispute ${current.id}`);
       return `dispute closed (${current.status}); flagged for review`;
     }
     // Its closing was handled first: opening it again would leave it open for good.
     if (settled) return `dispute already closed (${current.status})`;
     await raiseAlert(tx, config, actor, { kind: 'dispute_opened', subjectType: 'dispute', subjectId: current.id, checkoutId, livemode: stripe.livemode,
       summary: `A customer disputed a payment (${current.reason.replace(/_/g, ' ')})`, dueAt: fromUnixSeconds(current.evidence_details?.due_by ?? null),
-      action: `Answer dispute ${current.id} in the Stripe dashboard, or accept it. ${held ? `Order ${held.id} was not delivered.` : `Licences affected: ${rows.map((r) => r.license_id).join(', ')}.`}${po?.returned && po.given ? ` The reseller already returned this order for ${money(po.given, po.currency)} of account credit. If we lose, that credit is taken back.` : ''}` });
+      action: `Answer dispute ${current.id} in the Stripe dashboard, or accept it. ${held ? `Order ${held.id} was not delivered.` : `Licences affected: ${rows.map((r) => r.license_id).join(', ')}.`}${po?.returned && po.given ? ` The reseller already returned this order for ${money(po.given, po.currency)} of account credit. If we lose, the amount lost is taken off that credit.` : ''}` });
     if (purchaseId) await tx`UPDATE purchases SET status = 'disputed' WHERE id = ${purchaseId} AND status <> 'refunded'`;
     if (held) return `undelivered order ${held.id} disputed: operator alerted`;
     return (await applyPaymentReversal(tx, config, actor, rows, 'dispute', current.id, true)).join('; ');

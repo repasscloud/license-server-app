@@ -274,8 +274,8 @@ describe('money that moves twice', () => {
   /** A late return of a card order, approved: 756.22 or so of credit. */
   async function lateCard() { const c = await byCard(); await giveBack(c.o, at(8)); await decide(c.o, 'approve'); const given = (await get(c.o)).return!.credit; expect((await account()).credit).toBe(given); return { ...c, given }; }
   const refunded = (charge: Record<string, unknown>, total: number) => { Object.assign(charge, { amount_refunded: total, refunded: total >= (charge.amount as number) }); return hook('charge.refunded', charge); };
-  const dispute = (charge: Record<string, unknown>, status: string, type: string) => {
-    const d = { id: `dp_${charge.id}`, charge: charge.id, payment_intent: charge.payment_intent, status, reason: 'general', evidence_details: null };
+  const dispute = (charge: Record<string, unknown>, status: string, type: string, amount: unknown = charge.amount, no = '') => {
+    const d = { id: `dp_${charge.id}${no}`, amount, charge: charge.id, payment_intent: charge.payment_intent, status, reason: 'general', evidence_details: null };
     fake.disputes.set(d.id, d); return hook(type, d);
   };
   it('a card refund on top of credit takes the credit back, once, and tells staff', async () => {
@@ -302,6 +302,37 @@ describe('money that moves twice', () => {
     expect((await alerts('dispute_opened'))[0]!.action).toMatch(/account credit/);
     await dispute(charge, 'lost', 'charge.dispute.closed'); await hook('charge.dispute.closed', fake.disputes.get(`dp_${charge.id}`)!);
     expect((await account()).credit).toBe(0);
+  });
+  it('losing part of a payment takes back that part, for each dispute once', async () => {
+    const { charge, given } = await lateCard();
+    await dispute(charge, 'lost', 'charge.dispute.closed', 5000); await dispute(charge, 'lost', 'charge.dispute.closed', 5000);
+    expect((await account()).credit).toBe(given - 5000);
+    await dispute(charge, 'lost', 'charge.dispute.closed', 7000, 'b');
+    expect((await account()).credit).toBe(given - 12000);
+  });
+  it('credit given back by an expired payment page stays given back when that payment arrives late', async () => {
+    await credit(); await accounts.payOutCredit(sql, admin, id, { amount: 40000, reference: 'PART' }, false);
+    const o = await order({ payment: 'card' }), used = (await get(o)).credit, s = await sessionOf(o);
+    expect(used).toBeGreaterThan(0);
+    fake.sessions.get(s)!.status = 'expired'; await hook('checkout.session.expired', fake.publicSession(s));
+    expect((await account()).credit).toBe(TOTAL - 40000);
+    await accounts.payOutCredit(sql, admin, id, { amount: TOTAL - 40000, reference: 'THE REST' }, false);
+    fake.completeSession(s, { email: kim.label });
+    for (let i = 0; i < 2; i++) expect(await hook('checkout.session.completed', fake.publicSession(s))).toMatch(/held|credit was already released/);
+    expect((await account()).credit).toBe(0);
+    expect((await get(o)).licence_ids).toEqual([]);
+  });
+  it('an account that stopped reselling cannot gain debt, and can always go back', async () => {
+    const o = await order(); await accounts.recordPayment(sql, config, admin, o, { amount: TOTAL, reference: 'PAID' });
+    const e = (await accounts.staffAccount(sql, admin, id, false)).entries.find((x) => x.kind === 'payment')!;
+    await accounts.setTerms(sql, admin, id, { termsDays: 0, creditLimit: null });
+    const late = await byCard(); await giveBack(late.o, at(8));
+    await expect(updatePartner(sql, admin, id, { kind: 'sales' })).rejects.toThrow(/return/);
+    await decide(late.o, 'decline');
+    await updatePartner(sql, admin, id, { kind: 'sales' });
+    await expect(accounts.correctPayment(sql, admin, e.id, 'Bounced')).rejects.toThrow(/reseller/);
+    await updatePartner(sql, admin, id, { kind: 'reseller' });
+    expect((await accounts.correctPayment(sql, admin, e.id, 'Bounced')).owed).toBe(TOTAL);
   });
   it('an ordinary return within 7 days raises nothing', async () => {
     const before = (await alerts('refund_after_return')).length, { o } = await byCard();

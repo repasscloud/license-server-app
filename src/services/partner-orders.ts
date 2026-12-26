@@ -38,6 +38,8 @@ export interface OrderRow {
   list_unit_amount: number; rate_bps: number; unit_amount: number; subtotal: number; tax: number; total: number; snapshot: CheckoutSnapshot; livemode: boolean;
   status: 'awaiting_payment' | 'delivered' | 'cancelled'; checkout_id: string | null; purchase_id: string | null; created_at: Date; delivered_at: Date | null;
   payment: 'card' | 'terms'; terms_days: number | null; on_account: boolean; due_at: Date | null;
+  /** Its payment page closed unpaid, so its credit was given back and may be spent already. */
+  credit_released_at: Date | null;
   /** Account credit used, out of the total. */
   credit: number;
 }
@@ -229,7 +231,7 @@ export async function deliverPaidOrder(tx: Tx, config: Config, actor: Actor, ord
   if (o.status !== 'awaiting_payment') return `the partner order is ${o.status}`;
   const due = o.total - o.credit, tax = o.credit ? 0 : o.tax;
   if (pay.total !== due || pay.tax !== tax) return `paid ${pay.total} with tax ${pay.tax}, expected ${due} with tax ${tax}`;
-  if (o.credit && (await tx`SELECT 1 FROM checkouts WHERE id = ${o.checkout_id} AND status IN ('expired', 'failed')`).length) return 'its account credit was already released';
+  if (o.credit_released_at) return 'its account credit was already released';
   // Suspending a partner stops new orders, not one that is already paid. A customer who left gets nothing new.
   if (!(await stillWorksTogether(tx, o))) return 'the customer no longer works with this partner';
   const sent = await issueLicences(tx, config, actor, o, { source: 'stripe_checkout', checkoutId: pay.checkoutId, paymentIntentId: pay.paymentIntentId }, now);

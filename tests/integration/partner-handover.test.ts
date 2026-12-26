@@ -225,6 +225,17 @@ describe('replaced licences, other kinds and closed organisations', () => {
     await expect(move('support', B, [two])).rejects.toThrow(/not active/);
     expect(await lic(one)).toMatchObject({ support_name: null, support_email: null });
   });
+  it('ending with A does not undo a move to B that was stored a moment earlier', async () => {
+    let go = () => {}; const wait = new Promise<void>((r) => { go = r; });
+    // The move is stored but not yet visible when the ending looks for A's licences.
+    const moving = sql.begin(async (tx) => { await tx`UPDATE entitlements SET support_by = ${B} WHERE id = (SELECT entitlement_id FROM licenses WHERE id = ${one})`; await wait; });
+    await new Promise((r) => setTimeout(r, 50));
+    const [rel] = await sql<{ id: string }[]>`SELECT id FROM partner_relationships WHERE partner_id = ${A} AND customer_id = ${health}`;
+    const ending = handover.endRelationship(sql, config, hana, { relationshipId: rel!.id, customerId: health }, 'Done');
+    await new Promise((r) => setTimeout(r, 200)); go();
+    await Promise.all([moving, ending]);
+    expect(await lic(one)).toMatchObject({ support_by: B }); expect(await lic(two)).toMatchObject({ support_by: null });
+  });
   it('two people locking in opposite order both succeed', async () => {
     let round = 0; const latch = () => { let resolve = () => {}; const promise = new Promise<void>((r) => { resolve = r; }); return { promise, resolve }; }, gate = { a: latch(), b: latch() };
     const run = (first: string, second: string, mine: 'a' | 'b') => retryDeadlock(() => sql.begin(async (tx) => {
