@@ -40,6 +40,8 @@ export interface Env {
   INVOICE_SELLER_ABN?: string;
   INVOICE_NUMBER_PREFIX?: string;
   MAILERSEND_API_BASE?: string;
+  /** 'true' opens the partner programme (ADR-0007). Anything else keeps it off. */
+  PARTNERS_ENABLED?: string;
   [k: string]: unknown;
 }
 
@@ -72,6 +74,7 @@ export interface Config {
   mailerSendApiBase: string;
   mailTransport: MailTransportKind;
   secureCookies: boolean;
+  partnersEnabled: boolean;
   signingKeks: Keyring;
   appDataKeys: Keyring;
   secret(name: SecretName): string;
@@ -141,6 +144,7 @@ export function loadConfig(env: Env): Config {
     stripePortalLoginUrl: portalLink && Boolean(portalLink[1]) === (stripe.mode === 'test') ? portalLink[0] : null,
     mailerSendApiBase: !deployed && env.MAILERSEND_API_BASE ? env.MAILERSEND_API_BASE : 'https://api.mailersend.com',
     mailTransport,
+    partnersEnabled: env.PARTNERS_ENABLED === 'true',
     secureCookies: publicBaseUrl.protocol === 'https:',
     signingKeks,
     appDataKeys,

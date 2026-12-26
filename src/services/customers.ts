@@ -32,13 +32,16 @@ export const UpdateCustomerInput = z.object({
   status: z.enum(['active', 'disabled']).optional(),
 }).strict();
 
-/** Insert a customer. One customer per billing email: an existing email is a conflict. */
-export async function insertCustomer(tx: Tx, actor: Actor, input: z.infer<typeof CreateCustomerInput>): Promise<string> {
+/**
+ * Insert a customer. The store uses one customer per billing email, its default: a second default is
+ * a conflict. A person's further organisations share the address without being the default.
+ */
+export async function insertCustomer(tx: Tx, actor: Actor, input: z.infer<typeof CreateCustomerInput>, opts: { storeDefault?: boolean } = {}): Promise<string> {
   const id = newId('cus');
-  const inserted = await tx`INSERT INTO customers (id, kind, display_name, organisation_name, billing_email, tax_id, country, marketing_consent, marketing_consent_at)
+  const inserted = await tx`INSERT INTO customers (id, kind, display_name, organisation_name, billing_email, tax_id, country, marketing_consent, marketing_consent_at, store_default)
            VALUES (${id}, ${input.kind}, ${input.displayName}, ${input.organisationName ?? null}, ${input.billingEmail}, ${input.taxId ?? null},
-                   ${input.country ?? null}, ${input.marketingConsent}, ${input.marketingConsent ? new Date() : null})
-           ON CONFLICT (billing_email) DO NOTHING RETURNING id`;
+                   ${input.country ?? null}, ${input.marketingConsent}, ${input.marketingConsent ? new Date() : null}, ${opts.storeDefault ?? true})
+           ON CONFLICT (billing_email) WHERE store_default DO NOTHING RETURNING id`;
   if (!inserted.length) throw conflict('A customer with that email address already exists');
   // The billing contact becomes the owning portal user (passwordless; verified on first login).
   const userId = await ensurePortalUser(tx, input.billingEmail);
@@ -87,7 +90,7 @@ export interface StoreCustomerDetails {
 export async function resolveStoreCustomer(tx: Tx, actor: Actor, d: StoreCustomerDetails): Promise<string> {
   const email = normaliseEmail(d.email);
   const find = async () => (await tx<{ id: string; kind: string; organisation_name: string | null; country: string | null; tax_id: string | null; status: string }[]>`
-    SELECT id, kind, organisation_name, country, tax_id, status FROM customers WHERE billing_email = ${email} FOR UPDATE`)[0];
+    SELECT id, kind, organisation_name, country, tax_id, status FROM customers WHERE billing_email = ${email} AND store_default FOR UPDATE`)[0];
   let c = await find();
   if (!c) {
     try {

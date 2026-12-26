@@ -192,13 +192,15 @@ export async function listMappings(db: Db, livemode: boolean) {
  * Idempotent: the creation key is per database customer, and the link is write-once.
  */
 export async function ensureStripeCustomer(sql: Sql, stripe: StripeClient, customerId: string, actor: Actor = systemActor('stripe-customer')): Promise<string> {
-  const [c] = await sql<{ billing_email: string; display_name: string; organisation_name: string | null; country: string | null; tax_id: string | null; stripe_customer_id: string | null }[]>`
-    SELECT c.billing_email, c.display_name, c.organisation_name, c.country, c.tax_id, s.stripe_customer_id
+  const [c] = await sql<{ billing_email: string; display_name: string; organisation_name: string | null; country: string | null; tax_id: string | null; store_default: boolean; stripe_customer_id: string | null }[]>`
+    SELECT c.store_default, c.billing_email, c.display_name, c.organisation_name, c.country, c.tax_id, s.stripe_customer_id
     FROM customers c LEFT JOIN stripe_customers s ON s.customer_id = c.id AND s.livemode = ${stripe.livemode} WHERE c.id = ${customerId}`;
   if (!c) throw notFound('Customer');
   if (c.stripe_customer_id) return c.stripe_customer_id;
-  const found = await stripe.request<{ data: Array<{ id: string; created: number; deleted?: boolean }> }>('GET', '/v1/customers', { email: c.billing_email, limit: 100 });
-  const existing = found.data.filter((x) => !x.deleted).sort((a, b) => a.created - b.created)[0];
+  // Only the address's default customer may take over a Stripe customer found by email: a person's other
+  // organisations always get their own, or they would share invoices and cards.
+  const found = c.store_default ? await stripe.request<{ data: Array<{ id: string; created: number; deleted?: boolean; metadata?: Record<string, string> }> }>('GET', '/v1/customers', { email: c.billing_email, limit: 100 }) : { data: [] };
+  const existing = found.data.filter((x) => !x.deleted && (x.metadata?.repass_customer_id ?? customerId) === customerId).sort((a, b) => a.created - b.created)[0];
   let stripeId: string;
   let reused = false;
   if (existing) {

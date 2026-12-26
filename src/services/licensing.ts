@@ -79,6 +79,9 @@ export interface NewEntitlement {
   organisationName?: string | null;
   /** The licence this one takes over from (edition upgrades). */
   replacesLicenseId?: string | null;
+  /** The partner that sold it. Default: RePass Cloud directly. Permanent. */
+  suppliedBy?: string | null;
+  unitId?: string | null;
   snapshotReason: string;
 }
 
@@ -149,10 +152,10 @@ export async function createEntitlement(tx: Tx, config: Config, actor: Actor, e:
   const entitlementId = newId('ent');
   await tx`
     INSERT INTO entitlements (id, customer_id, product_major_id, edition_policy_id, purchase_line_id, component_id, subscription_id, policy_snapshot_id,
-                              term_type, starts_at, expires_at, seats, transfer_allowance, organisation_name, customer_name, replaces_license_id)
+                              term_type, starts_at, expires_at, seats, transfer_allowance, organisation_name, customer_name, replaces_license_id, supplied_by, unit_id)
     VALUES (${entitlementId}, ${e.customerId}, ${policy.major.id}, ${policy.edition.policyId}, ${e.purchaseLineId ?? null}, ${e.componentId ?? null},
             ${e.subscriptionId ?? null}, ${snapshotId}, ${policy.term.type}, ${e.startsAt}, ${expiresAt}, ${policy.seats}, ${policy.transferAllowance},
-            ${names.organisationName}, ${names.customerName}, ${e.replacesLicenseId ?? null})`;
+            ${names.organisationName}, ${names.customerName}, ${e.replacesLicenseId ?? null}, ${e.suppliedBy ?? null}, ${e.unitId ?? null})`;
   const licenseId = newId('lic');
   await tx`INSERT INTO licenses (id, entitlement_id) VALUES (${licenseId}, ${entitlementId})`;
   const ak = protocolOf(policy).activation ? await storeNewActivationKey(tx, config, licenseId, actor.label) : null;

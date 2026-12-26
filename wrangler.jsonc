@@ -42,7 +42,8 @@
 		"STRIPE_API_VERSION": "2026-09-30.endive",
 		"SIGNING_KEK_ACTIVE_VERSION": "1",
 		"APP_DATA_KEY_ACTIVE_VERSION": "1",
-		"MAIL_TRANSPORT": "capture"
+		"MAIL_TRANSPORT": "capture",
+		"PARTNERS_ENABLED": "true"
 	},
 	"env": {
 		"staging": {
@@ -79,6 +80,7 @@
 				"SIGNING_KEK_ACTIVE_VERSION": "1",
 				"APP_DATA_KEY_ACTIVE_VERSION": "1",
 				"MAIL_TRANSPORT": "mailersend",
+				"PARTNERS_ENABLED": "true",
 				// Seller details on the paid invoices the server issues.
 				"INVOICE_SELLER_NAME": "RePass Cloud Pty Ltd",
 				"INVOICE_SELLER_ABN": "74642243801",
@@ -121,6 +123,7 @@
 				"SIGNING_KEK_ACTIVE_VERSION": "1",
 				"APP_DATA_KEY_ACTIVE_VERSION": "1",
 				"MAIL_TRANSPORT": "mailersend",
+				"PARTNERS_ENABLED": "false",
 				// Seller details on the paid invoices the server issues.
 				"INVOICE_SELLER_NAME": "RePass Cloud Pty Ltd",
 				"INVOICE_SELLER_ABN": "74642243801",
