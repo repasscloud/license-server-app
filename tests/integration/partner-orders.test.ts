@@ -10,6 +10,7 @@ import { receiveStripeWebhook, reconcileCheckouts } from '../../src/services/bil
 import { createCheckout } from '../../src/services/checkout.ts';
 import { addMember, listCustomerEntitlements } from '../../src/services/customers.ts';
 import { getInvoice, listInvoices, renderInvoicePdf } from '../../src/services/invoices.ts';
+import { getOrder as supportOrder } from '../../src/services/orders.ts';
 import * as orders from '../../src/services/partner-orders.ts';
 import { setPartnerRate } from '../../src/services/partner-rates.ts';
 import { decidePartner } from '../../src/services/partners.ts';
@@ -184,6 +185,27 @@ describe('when things go wrong', () => {
     const r = await order({ idempotencyKey: 'retry-key-000001' });
     expect(r.payUrl).toBeTruthy();
     expect(await sql`SELECT 1 FROM partner_orders WHERE idempotency_key = 'retry-key-000001'`).toHaveLength(1);
+  });
+  it('an order started in test mode is never paid for in live mode', async () => {
+    fake.failNext(/POST \/v1\/checkout\/sessions$/, 500, 5);
+    await expect(order({ idempotencyKey: 'mode-key-0000001' })).rejects.toThrow(/unavailable/);
+    fake.failures.length = 0;
+    const before = fake.sessions.size;
+    const live = new StripeClient({ secretKey: fake.secretKey.replace('sk_test_', 'sk_live_'), apiVersion: 'v', baseUrl: fake.url });
+    expect(live.livemode).toBe(true);
+    await expect(orders.placeOrder(sql, config, live, kim, kimIt, { customerId: health, sku: 'server', unitAmount: PRICE, quantity: 1, reference: 'PO-77', idempotencyKey: 'mode-key-0000001' })).rejects.toThrow(/no longer valid/);
+    expect(fake.sessions.size).toBe(before);
+  });
+  it('support sees the emails to the reseller and to the customer', async () => {
+    const { orderId } = await order();
+    await pay(orderId);
+    const [k] = await sql<{ checkout_id: string }[]>`SELECT checkout_id FROM partner_orders WHERE id = ${orderId}`;
+    const email = async () => { const o = await supportOrder(sql, k!.checkout_id); return { step: o.steps.at(-1)!, templates: o.emails.map((e) => e.template_key).sort() }; };
+    expect(await email()).toEqual({ step: { label: 'Email', state: 'waiting', detail: 'Queued.' }, templates: ['licence_supplied', 'partner_order_delivered', 'partner_order_delivered'] });
+    // One that fails is what support needs to see, even when the others arrived.
+    await sql`UPDATE email_outbox SET status = 'sent' WHERE business_key LIKE ${`%${orderId}%`} AND template_key = 'partner_order_delivered'`;
+    await sql`UPDATE email_outbox SET status = 'dead', last_error = 'mailbox gone' WHERE business_key LIKE ${`%${orderId}%`} AND template_key = 'licence_supplied'`;
+    expect((await email()).step).toMatchObject({ state: 'problem', detail: expect.stringContaining('mailbox gone') });
   });
   it('a different amount, or a customer who left, is held for staff and never delivered', async () => {
     const a = (await order()).orderId, b = (await order()).orderId;

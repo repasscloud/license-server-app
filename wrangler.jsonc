@@ -85,6 +85,8 @@
 				"INVOICE_SELLER_NAME": "RePass Cloud Pty Ltd",
 				"INVOICE_SELLER_ABN": "74642243801",
 				"INVOICE_NUMBER_PREFIX": "RPL",
+				// Printed on resellers' unpaid invoices. Empty: it tells them to ask us for the bank details.
+				"PARTNER_PAYMENT_INSTRUCTIONS": "",
 				// Optional fallback link shown in the portal. Test-mode link until you switch Stripe to live.
 				"STRIPE_CUSTOMER_PORTAL_LOGIN_URL": "https://billing.stripe.com/p/login/test_7sYfZjarp60x3ui17p14400"
 			}
@@ -128,6 +130,8 @@
 				"INVOICE_SELLER_NAME": "RePass Cloud Pty Ltd",
 				"INVOICE_SELLER_ABN": "74642243801",
 				"INVOICE_NUMBER_PREFIX": "RPL",
+				// Printed on resellers' unpaid invoices. Empty: it tells them to ask us for the bank details.
+				"PARTNER_PAYMENT_INSTRUCTIONS": "",
 				// Optional fallback link shown in the portal. Test-mode link until you switch Stripe to live.
 				"STRIPE_CUSTOMER_PORTAL_LOGIN_URL": "https://billing.stripe.com/p/login/test_7sYfZjarp60x3ui17p14400"
 			}

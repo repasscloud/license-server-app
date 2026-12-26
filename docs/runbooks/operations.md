@@ -59,6 +59,19 @@ Open the offer and choose **Back to draft**. New orders stop at once. Buyers alr
 
 To stop a whole product, set the product to private or its major version to closed for sales. To stop everything, see [Taking real payments](deployment.md#52-taking-real-payments).
 
+## Resellers on payment terms
+
+Everything is on the partner's page (**Partners**, then the reseller), and in the API under `/partners/:id/account`.
+
+- **Set terms:** 0 days means a card payment with each order. With days and no limit, we invoice first and issue the licence when you record the
+  payment. With days and a limit (an account), licences are issued at once until the limit is reached.
+- **Bank details:** set `PARTNER_PAYMENT_INSTRUCTIONS` in `wrangler.jsonc`. It is printed on unpaid invoices. While it is empty, invoices ask the
+  reseller to contact support.
+- **Record a payment** only once the money is in the bank. Recording the last of an invoice issues a waiting licence straight away.
+- **Recorded by mistake:** use **Take back** and give a reason. A licence that the payment released stays valid, so revoke it separately if needed.
+- **Overdue:** an overdue invoice stops new invoiced orders, but not card orders. Suspend the reseller to stop both. A suspended reseller still sees
+  what it owes.
+
 ## Email (MailerSend)
 
 | Status | Meaning | Action |

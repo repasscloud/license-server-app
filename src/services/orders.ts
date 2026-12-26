@@ -56,8 +56,10 @@ export function orderSteps(o: Pick<OrderRow, 'status' | 'failure_reason' | 'purc
     : unsigned ? { label: 'Licence', state: 'problem', detail: `${unsigned} of ${licences.length} not signed yet.` }
       : ended.length ? { label: 'Licence', state: 'stopped', detail: `Delivered, now ${ended.join(' and ')}.` }
       : { label: 'Licence', state: 'done', detail: `${licences.length} signed and ready to download.` };
-  const mail = emails.find((e) => e.template_key === 'purchase_confirmation');
-  const sent = !!mail && ['sent', 'delivered'].includes(mail.status);
+  // A reseller's order confirms to the reseller and to its customer: show the one furthest from arriving.
+  const reached = (e: OrderEmail) => (e.status === 'delivered' ? 3 : e.status === 'sent' ? 2 : ['pending', 'sending'].includes(e.status) ? 1 : 0);
+  const mail = emails.filter((e) => ['purchase_confirmation', 'partner_order_delivered', 'licence_supplied'].includes(e.template_key)).sort((a, b) => reached(a) - reached(b))[0];
+  const sent = !!mail && reached(mail) >= 2;
   const email: OrderStep = !mail ? { label: 'Email', state: 'problem', detail: 'No confirmation email was queued.' }
     : sent ? { label: 'Email', state: 'done', detail: mail.status === 'delivered' ? 'Delivered.' : 'Accepted by the mail service.' }
       : ['pending', 'sending'].includes(mail.status) ? { label: 'Email', state: 'waiting', detail: 'Queued.' }
@@ -86,6 +88,7 @@ export async function getOrder(db: Db, id: string) {
   const emails = await db<OrderEmail[]>`
     SELECT id, template_key, status, attempts, last_error, created_at, sent_at, delivered_at FROM email_outbox
     WHERE business_key IN (${`purchase:${order.purchase_id}`}, ${`order_review:${order.id}`}) OR business_key = ANY(SELECT 'refund:' || x FROM jsonb_array_elements_text(${db.json(invoices.map((i) => i.id))}::jsonb) x)
+      OR EXISTS (SELECT 1 FROM partner_orders o WHERE o.checkout_id = ${order.id} AND (starts_with(business_key, 'partner_order:' || o.id || ':') OR starts_with(business_key, 'licence_supplied:' || o.id || ':')))
     ORDER BY created_at`;
   return { ...order, steps: orderSteps(order, licences, emails), licences, invoices, emails, alerts, events };
 }
