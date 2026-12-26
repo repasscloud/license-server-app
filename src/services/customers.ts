@@ -165,8 +165,8 @@ export async function getCustomer(db: Db, id: string) {
   const [c] = await db<{ id: string; kind: string; display_name: string; organisation_name: string | null; billing_email: string; tax_id: string | null; country: string | null; marketing_consent: boolean; status: string; created_at: Date }[]>`
     SELECT id, kind, display_name, organisation_name, billing_email, tax_id, country, marketing_consent, marketing_consent_at, status, created_at, updated_at FROM customers WHERE id = ${id}`;
   if (!c) throw notFound('Customer');
-  const members = await db<{ portal_user_id: string; email: string; role: string; email_verified_at: Date | null }[]>`
-    SELECT m.portal_user_id, u.email, m.role, u.email_verified_at FROM customer_members m JOIN portal_users u ON u.id = m.portal_user_id
+  const members = await db<{ portal_user_id: string; email: string; role: string; email_verified_at: Date | null; mfa: boolean }[]>`
+    SELECT m.portal_user_id, u.email, m.role, u.email_verified_at, u.totp_enrolled_at IS NOT NULL AS mfa FROM customer_members m JOIN portal_users u ON u.id = m.portal_user_id
     WHERE m.customer_id = ${id} ORDER BY m.created_at`;
   const stripeCustomers = await db<{ livemode: boolean; stripe_customer_id: string }[]>`SELECT livemode, stripe_customer_id FROM stripe_customers WHERE customer_id = ${id} ORDER BY livemode DESC`;
   return { ...c, members, stripeCustomers };

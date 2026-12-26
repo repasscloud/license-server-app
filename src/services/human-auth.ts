@@ -177,16 +177,16 @@ async function loadTotpSecret(config: Config, realm: Realm, subjectId: string, r
   return openCompact(config.appDataKeys, toBytes(row.totp_secret_ciphertext), row.totp_key_version, appDataAad(TOTP[realm].aad, subjectId));
 }
 
-/** Begin enrolment for someone who has no authenticator yet. */
-export async function beginTotpEnrolment(sql: Sql, config: Config, session: SessionInfo): Promise<{ otpauthUri: string; secretBase32: string }> {
+/** Begin enrolment for someone who has no authenticator yet. `fresh` replaces a key that an earlier visit may have seen. */
+export async function beginTotpEnrolment(sql: Sql, config: Config, session: SessionInfo, opts: { fresh?: boolean } = {}): Promise<{ otpauthUri: string; secretBase32: string }> {
   const t = TOTP[session.realm];
   const read = async () => (await sql<TotpRow[]>`SELECT totp_secret_ciphertext, totp_key_version, totp_enrolled_at, totp_last_step, email FROM ${sql(t.table)} WHERE id = ${session.subjectId}`)[0];
   let a = await read();
   if (!a) throw new AppError('unauthorized', 'Unknown account');
   if (a.totp_enrolled_at) throw conflict('An authenticator is already enrolled');
-  if (!a.totp_secret_ciphertext) {
+  if (!a.totp_secret_ciphertext || opts.fresh) {
     const sealed = await sealCompact(config.appDataKeys, newTotpSecret(), appDataAad(t.aad, session.subjectId));
-    await sql`UPDATE ${sql(t.table)} SET totp_secret_ciphertext = ${sealed.blob}, totp_key_version = ${sealed.keyVersion} WHERE id = ${session.subjectId} AND totp_secret_ciphertext IS NULL`;
+    await sql`UPDATE ${sql(t.table)} SET totp_secret_ciphertext = ${sealed.blob}, totp_key_version = ${sealed.keyVersion} WHERE id = ${session.subjectId} AND totp_enrolled_at IS NULL ${opts.fresh ? sql`` : sql`AND totp_secret_ciphertext IS NULL`}`;
     a = (await read())!;
   }
   const secret = await loadTotpSecret(config, session.realm, session.subjectId, a);

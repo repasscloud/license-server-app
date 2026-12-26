@@ -25,7 +25,6 @@ import { AuthenticatorForm, Invoices, LicenceCard, PendingOrders, People, Privac
 import { type AppEnv, type Ctx, kickEmailDispatch, logError, pdfResponse, toAppError } from './context.ts';
 import { buyerHash, clearSessionCookie, csrfGuard, formData, loadSession, setSessionCookie } from './session.ts';
 
-
 export const portalUi = new Hono<AppEnv>();
 portalUi.use('*', csrfGuard('customer'));
 
@@ -86,7 +85,7 @@ portalUi.use('*', async (c, next) => {
     clearSessionCookie(c, 'customer');
     return c.redirect('/portal/login', 303);
   }
-  const actor: Actor = { type: 'customer', id: s.subjectId, label: u.email, requestId: c.get('requestId'), ipHash: c.get('ipHash'), mfaAt: s.mfaAt };
+  const actor: Actor = { type: 'customer', id: s.subjectId, label: u.email, requestId: c.get('requestId'), ipHash: c.get('ipHash'), mfaAt: s.mfaAt, partnersOff: !c.get('deps').config.partnersEnabled };
   c.set('actor', actor);
   await next();
 });
@@ -99,7 +98,7 @@ async function mfaPage(c: Ctx, error?: string) {
   const { sql, config } = c.get('deps');
   const s = (await loadSession(c, 'customer', { pending: true }))!;
   const enrolled = await totpEnrolled(sql, 'customer', s.subjectId);
-  const setup = enrolled ? null : await beginTotpEnrolment(sql, config, s);
+  const setup = enrolled ? null : await beginTotpEnrolment(sql, config, s, { fresh: !error });
   return page(c, enrolled ? 'Authenticator code' : 'Set up an authenticator', <AuthenticatorForm csrf={c.get('csrf')} next={safeNext(c.req.query('next'))} setup={setup} supportEmail={config.supportEmail} />, error ? { kind: 'err', text: error } : null, error ? 401 : 200);
 }
 portalUi.get('/mfa', (c) => mfaPage(c));

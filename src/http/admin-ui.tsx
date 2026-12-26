@@ -22,7 +22,7 @@ import { getInvoice, invoiceNumber, listInvoices, renderInvoicePdf } from '../se
 import * as customers from '../services/customers.ts';
 import * as email from '../services/email.ts';
 import { getLicenseDetail, grantEntitlements, previewOfferLicences, replaceLicense, searchLicenses } from '../services/entitlements.ts';
-import { assertCodeShape, beginTotpEnrolment, consumeLoginLink, logout, requestLogin, totpEnrolled, verifyTotpCode } from '../services/human-auth.ts';
+import { assertCodeShape, beginTotpEnrolment, consumeLoginLink, logout, requestLogin, resetPortalTotp, totpEnrolled, verifyTotpCode } from '../services/human-auth.ts';
 import { listJobs, retryDeadJob } from '../services/jobs.ts';
 import * as licensing from '../services/licensing.ts';
 import { getOrder, listOrders, ORDER_STATUSES } from '../services/orders.ts';
@@ -862,7 +862,7 @@ adminUi.get('/customers/:id', async (c) => {
         ) : null}
         <h2>People with access</h2>
         <div class="table-wrap"><table><thead><tr><th>Email</th><th>Role</th><th>Verified</th><th></th></tr></thead><tbody>
-          {cu.members.map((m) => <tr><td>{m.email}</td><td>{words(m.role)}</td><td>{fmt(m.email_verified_at)}</td><td>{can(c, 'customers:write') ? <form class="inline" method="post" action={`/admin/customers/${cu.id}/members/${m.portal_user_id}/remove`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Remove</button></form> : null}</td></tr>)}
+          {cu.members.map((m) => <tr><td>{m.email}</td><td>{words(m.role)}</td><td>{fmt(m.email_verified_at)}</td><td>{can(c, 'customers:write') ? <form class="inline" method="post" action={`/admin/customers/${cu.id}/members/${m.portal_user_id}/remove`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Remove</button></form> : null}{can(c, 'customers:write') && m.mfa ? <form class="inline" method="post" action={`/admin/customers/${cu.id}/members/${m.portal_user_id}/reset-mfa`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Reset lost authenticator</button></form> : null}</td></tr>)}
         </tbody></table></div>
         {can(c, 'customers:write') ? <form method="post" action={`/admin/customers/${cu.id}/members`} class="card"><Csrf token={c.get('csrf')} /><div class="row"><div><label for="me">Add member email</label><input id="me" name="email" type="email" required /></div><div><label for="mr">Role</label><select id="mr" name="role"><option>member</option><option>admin</option><option>billing</option></select></div></div><button type="submit">Add member</button></form> : null}
         <h2>Purchases</h2>
@@ -903,6 +903,10 @@ adminUi.post('/customers/:id/grant', action(async (c, f) => {
 adminUi.post('/customers/:id/members', action(async (c, f) => {
   await customers.addMember(c.get('deps').sql, c.get('actor'), c.req.param('id')!, f.email ?? '', f.role as 'member', c.get('deps').config);
   return back(c, `/admin/customers/${c.req.param('id')}`, 'Member added');
+}));
+adminUi.post('/customers/:id/members/:userId/reset-mfa', action(async (c) => {
+  await resetPortalTotp(c.get('deps').sql, c.get('actor'), c.req.param('userId')!);
+  return back(c, `/admin/customers/${c.req.param('id')}`, 'Authenticator reset. They are signed out everywhere and can set up a new one.');
 }));
 adminUi.post('/customers/:id/members/:userId/remove', action(async (c) => {
   await customers.removeMember(c.get('deps').sql, c.get('actor'), c.req.param('id')!, c.req.param('userId')!);

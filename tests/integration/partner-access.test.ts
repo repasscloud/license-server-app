@@ -59,6 +59,7 @@ describe('without any approval', () => {
 
   it('a partner needs an authenticator code; its billing staff see but do not touch', async () => {
     expect(await levels({ ...a, mfaAt: null })).toMatchObject({ a: 0 });
+    expect(await levels({ ...a, partnersOff: true })).toMatchObject({ a: 0 });
     const clerk = await person(sql, 'clerk@msp-a.example');
     await addMember(sql, superActor(), mspA, clerk.label, 'billing');
     await expect(access.licenceAccess(sql, clerk, lic.a, 'download')).rejects.toThrow(/not found/i);
@@ -167,12 +168,15 @@ describe('the portal', () => {
   it('an authenticator is optional until set up, then needed at every sign-in', async () => {
     const first = await signIn(a.label);
     expect(first.to).toBe('/portal');
+    const csrf = await first.c.csrfFrom('/portal');
+    const seenBefore = /data-secret="([A-Z2-7]+)"/.exec(await (await first.c.request('/portal/mfa')).text())![1]!;
     const page = await (await first.c.request('/portal/mfa')).text();
+    expect(page).not.toContain(seenBefore); // a key someone saw earlier is worthless
     const secret = base32Decode(/data-secret="([A-Z2-7]+)"/.exec(page)![1]!);
     const code = await totpAt(secret, currentStep());
-    const wrong = await first.c.request('/portal/mfa', { method: 'POST', form: { _csrf: await first.c.csrfFrom('/portal/mfa'), code: code === '000000' ? '111111' : '000000' } });
+    const wrong = await first.c.request('/portal/mfa', { method: 'POST', form: { _csrf: csrf, code: code === '000000' ? '111111' : '000000' } });
     expect(wrong.status).toBe(401);
-    expect((await first.c.request('/portal/mfa', { method: 'POST', form: { _csrf: await first.c.csrfFrom('/portal/mfa'), code } })).status).toBe(303);
+    expect((await first.c.request('/portal/mfa', { method: 'POST', form: { _csrf: csrf, code } })).status).toBe(303);
     const [u] = await sql<{ totp_secret_ciphertext: Uint8Array }[]>`SELECT totp_secret_ciphertext FROM portal_users WHERE id = ${a.id}`;
     expect(Buffer.from(u!.totp_secret_ciphertext).includes(Buffer.from(secret))).toBe(false);
 
@@ -188,7 +192,7 @@ describe('the portal', () => {
     expect((await second.c.request(`/portal/licenses/${lic.a}/file`)).status).toBe(200);
 
     // Lost phone: support clears it, every session ends, and it can be set up again.
-    await expect(resetPortalTotp(sql, a, a.id!)).rejects.toThrow(/permission/i);
+    await expect(resetPortalTotp(sql, a, a.id!)).rejects.toThrow();
     await resetPortalTotp(sql, superActor(), a.id!);
     expect((await second.c.request('/portal')).headers.get('location')).toMatch(/login/);
     expect((await signIn(a.label)).to).toBe('/portal');

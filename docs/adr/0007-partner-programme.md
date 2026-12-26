@@ -30,6 +30,12 @@ cost a customer a licence.
 4. **An invitation gives no authority.** Its link works once, for 14 days, only for the invited address, and only for an
    organisation that person manages or creates while accepting. The partner is never told whether the address was known.
 5. **Services check access themselves**, not only the page. Anything not allowed is reported as not found.
+   A partner reaches the licences it supplied, at the level the customer leaves it (`supplied_access`), plus what the customer
+   approved in `access_grants` for chosen licences, a region or the whole organisation. The view `partner_licence_access` is the
+   only definition of that reach, so lists and checks cannot disagree. Levels: `view`; `support` adds files and device releases;
+   `manage` adds activation keys. No level gives invoices, prices or people.
+   Working for a partner needs an authenticator code, and approving or widening access needs one from the last 15 minutes.
+   Taking access away never does.
 6. **Production keeps the programme off** until the owner sets `PARTNERS_ENABLED` to `"true"`. The tables are inert without it.
 
 ## Consequences

@@ -62,8 +62,8 @@ export async function licenceAccess(db: Db, actor: Actor, licenseId: string, use
     JOIN customer_members m ON m.customer_id = e.customer_id AND m.portal_user_id = ${actor.id} JOIN portal_users u ON u.id = m.portal_user_id AND u.status = 'active'
     WHERE l.id = ${licenseId}`;
   if (own && CUSTOMER_ROLES[use].includes(own.role)) return { customerId: own.customer_id, level: MANAGERS.includes(own.role) ? 3 : 2, partner: null };
-  // Working for a partner always needs the authenticator.
-  if (actor.mfaAt) {
+  // Working for a partner always needs the authenticator, and stops the moment the programme is switched off.
+  if (actor.mfaAt && !actor.partnersOff) {
     const rows = await db<{ partner_id: string; customer_id: string; level: number; role: Role; name: string }[]>`
       SELECT a.partner_id, a.customer_id, a.level, m.role, coalesce(c.organisation_name, c.display_name) AS name FROM partner_licence_access a
       JOIN customer_members m ON m.customer_id = a.partner_id AND m.portal_user_id = ${actor.id} JOIN portal_users u ON u.id = m.portal_user_id AND u.status = 'active'
