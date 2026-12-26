@@ -9,6 +9,7 @@ import * as grants from '../services/grants.ts';
 import { invoiceNumber } from '../services/invoices.ts';
 import * as orgs from '../services/organisations.ts';
 import { partnerPrices } from '../services/partner-rates.ts';
+import { accountSummary } from '../services/partner-accounts.ts';
 import * as orders from '../services/partner-orders.ts';
 import * as partners from '../services/partners.ts';
 import * as ws from '../services/workspaces.ts';
@@ -38,7 +39,8 @@ partnerUi.use('/partner/:pid/*', async (c, next) => {
   const here = `/portal/partner/${pid}`;
   let a;
   try { a = await partners.partnerAgreement(deps(c).sql, deps(c).config, me(c), pid); } catch { return next(); } // reported as "not found" by the page itself
-  if (a.status !== 'approved') return page(c, a.name, <PartnerStatusPage name={a.name} status={a.status} supportEmail={deps(c).config.supportEmail} />);
+  if (a.status !== 'approved') return page(c, a.name, <PartnerStatusPage name={a.name} status={a.status} supportEmail={deps(c).config.supportEmail}
+    account={['suspended', 'terminated'].includes(a.status) && a.role !== 'member' ? await accountSummary(deps(c).sql, deps(c).config, me(c), pid) : null} />);
   if (!a.upToDate && new URL(c.req.url).pathname !== `${here}/agreement`) return c.redirect(`${here}/agreement`, 303);
   return next();
 });
@@ -83,15 +85,15 @@ partnerUi.get('/partner/:pid/prices', guarded(async (c) => {
 
 // --- Orders ------------------------------------------------------------------------------------
 const base = (c: Ctx) => `/portal/partner/${c.req.param('pid')}`;
-partnerUi.get('/partner/:pid/orders', guarded(async (c) => page(c, 'Orders', <OrdersPage base={base(c)} orders={await orders.listOrders(deps(c).sql, deps(c).config, me(c), c.req.param('pid')!)} />), base));
+partnerUi.get('/partner/:pid/orders', guarded(async (c) => page(c, 'Orders', <OrdersPage base={base(c)} orders={await orders.listOrders(deps(c).sql, deps(c).config, me(c), c.req.param('pid')!)} account={await accountSummary(deps(c).sql, deps(c).config, me(c), c.req.param('pid')!)} />), base));
 partnerUi.get('/partner/:pid/orders/new', guarded(async (c) => {
   const { sql, config } = deps(c), pid = c.req.param('pid')!;
   const { customers } = await ws.partnerCustomers(sql, config, me(c), pid);
-  return page(c, 'New order', <NewOrderPage base={base(c)} customers={customers} chosen={c.req.query('customer') ?? ''} {...await partnerPrices(sql, config, me(c), pid)} idempotencyKey={newId('req')} csrf={c.get('csrf')} />);
+  return page(c, 'New order', <NewOrderPage base={base(c)} customers={customers} chosen={c.req.query('customer') ?? ''} {...await partnerPrices(sql, config, me(c), pid)} account={await accountSummary(sql, config, me(c), pid)} idempotencyKey={newId('req')} csrf={c.get('csrf')} />);
 }, base));
 partnerUi.post('/partner/:pid/orders', guarded(async (c, f) => {
   const [sku, unitAmount] = (f.offer ?? '').split('|');
-  const r = await orders.placeOrder(deps(c).sql, deps(c).config, deps(c).stripe, me(c), c.req.param('pid')!, { customerId: f.customerId, sku, unitAmount, quantity: f.quantity, reference: f.reference, idempotencyKey: f.idempotencyKey });
+  const r = await orders.placeOrder(deps(c).sql, deps(c).config, deps(c).stripe, me(c), c.req.param('pid')!, { customerId: f.customerId, sku, unitAmount, quantity: f.quantity, reference: f.reference, payment: f.payment || 'card', idempotencyKey: f.idempotencyKey });
   return c.redirect(r.payUrl ?? `${base(c)}/orders/${r.orderId}`, 303);
 }, (c) => `${base(c)}/orders/new`));
 partnerUi.get('/partner/:pid/orders/:oid', guarded(async (c) => {

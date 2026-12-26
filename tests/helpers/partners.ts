@@ -1,5 +1,6 @@
 // Shared set-up for the partner tests: people, organisations and approved partners.
 import type { Config, Env } from '../../src/config.ts';
+import { base32Decode, currentStep, totpAt } from '../../src/auth/totp.ts';
 import { decodeUtf8 } from '../../src/lib/encoding.ts';
 import { appDataAad, openCompact } from '../../src/crypto/aead.ts';
 import { toBytes, type Sql } from '../../src/db/client.ts';
@@ -79,4 +80,16 @@ export async function pricedOffer(sql: Sql, actor: Actor, sku: string, component
 /** The customer accepted this partner. */
 export async function relate(sql: Sql, partnerId: string, customerId: string): Promise<void> {
   await sql`INSERT INTO partner_relationships (id, partner_id, customer_id) VALUES (${newId('prl')}, ${partnerId}, ${customerId})`;
+}
+/** Staff signed in to the admin pages, with a code just entered. */
+export async function signInStaff(env: Env, sql: Sql, config: Config): Promise<Client> {
+  await sql`INSERT INTO admin_users (id, email, display_name) VALUES ('adm_root', 'root@example.test', 'Root') ON CONFLICT DO NOTHING`;
+  await sql`INSERT INTO admin_user_roles (admin_user_id, role_id) VALUES ('adm_root', 'superadmin') ON CONFLICT DO NOTHING`;
+  const c = new Client(env);
+  await c.request('/admin/login', { method: 'POST', form: { _csrf: await c.csrfFrom('/admin/login'), email: 'root@example.test' } });
+  const link = new URL((await lastEmail(sql, config, 'admin_login'))!.vars.loginUrl!);
+  await c.request('/admin/auth/verify', { method: 'POST', form: { _csrf: await c.csrfFrom(link.pathname + link.search), token: link.searchParams.get('token')! } });
+  const secret = /Setup key: <code class="secret">([A-Z2-7]+)<\/code>/.exec(await (await c.request('/admin/mfa')).text())![1]!;
+  await c.request('/admin/mfa', { method: 'POST', form: { _csrf: await c.csrfFrom('/admin/mfa'), code: await totpAt(base32Decode(secret), currentStep()) } });
+  return c;
 }

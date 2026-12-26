@@ -166,7 +166,7 @@ export function renderInvoicePdf(config: Config, inv: { number: number; livemode
   // Bill to / From
   const sellerLines = [s.seller.name, s.seller.abn ? `ABN ${s.seller.abn}` : null, s.seller.email, s.seller.website].filter((v): v is string => !!v);
   const a = s.buyer.address;
-  const buyerLines = [s.buyer.businessName, s.buyer.name, s.buyer.email, a?.line1, a?.line2, a ? [a.city, a.state, a.postal_code].filter(Boolean).join(' ') : null, a?.country,
+  const buyerLines = [s.buyer.businessName, s.buyer.name === s.buyer.businessName ? null : s.buyer.name, s.buyer.email, a?.line1, a?.line2, a ? [a.city, a.state, a.postal_code].filter(Boolean).join(' ') : null, a?.country,
     s.buyer.taxId ? `Business ID: ${s.buyer.taxId}` : null].filter((v): v is string => !!v && v.trim() !== '');
   doc.text('Bill to', L, 655, { size: 10, color: GREY });
   doc.textRight('From', R, 655, { size: 10, color: GREY });

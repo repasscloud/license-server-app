@@ -9,6 +9,8 @@ import type { myInvitations } from '../services/organisations.ts';
 import type { AccessOverview, partnerCustomer, partnerCustomers } from '../services/workspaces.ts';
 import { money } from '../lib/money.ts';
 import { percent, type PartnerPrice } from '../services/partner-rates.ts';
+import type { accountSummary } from '../services/partner-accounts.ts';
+import { AccountCard } from './partner-orders.tsx';
 import { AgreementText } from './agreement.tsx';
 import { Csrf } from './layout.tsx';
 import { LicenceCard, type PortalDevice } from './portal.tsx';
@@ -138,7 +140,7 @@ const STATUS_TEXT: Record<string, [string, string]> = {
   suspended: ['Your partner account is suspended', 'You cannot use the workspace for now. Your customers\' licences keep working.'],
   terminated: ['Your partner account has ended', 'Your customers\' licences keep working. They can ask us or another partner for help.'],
 };
-export const PartnerStatusPage = ({ name, status, supportEmail }: { name: string; status: string; supportEmail: string }) => <div class="card"><p class="muted">{name}</p><h1>{STATUS_TEXT[status]?.[0] ?? status}</h1><p>{STATUS_TEXT[status]?.[1]}</p><p>Questions? <a href={`mailto:${supportEmail}`}>{supportEmail}</a></p></div>;
+export const PartnerStatusPage = ({ name, status, supportEmail, account }: { name: string; status: string; supportEmail: string; account: Awaited<ReturnType<typeof accountSummary>> | null }) => <><div class="card"><p class="muted">{name}</p><h1>{STATUS_TEXT[status]?.[0] ?? status}</h1><p>{STATUS_TEXT[status]?.[1]}</p><p>Questions? <a href={`mailto:${supportEmail}`}>{supportEmail}</a></p></div>{account?.unpaid.length ? <AccountCard a={account} /> : null}</>;
 
 type AgreementView = Awaited<ReturnType<typeof partnerAgreement>>;
 export const AgreementPage = ({ a, partnerId, csrf }: { a: AgreementView; partnerId: string; csrf: string }) => {
