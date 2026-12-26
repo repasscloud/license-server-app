@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Config, Env } from '../../src/config.ts';
 import type { Sql } from '../../src/db/client.ts';
 import type { Actor } from '../../src/services/actor.ts';
+import { setOfferStatus, updateMajor, updateProduct } from '../../src/services/catalogue.ts';
 import { partnerPrices, rateForOffer, RATE_RANGE, setPartnerRate, wholesale } from '../../src/services/partner-rates.ts';
 import * as partners from '../../src/services/partners.ts';
 import { freshDatabase } from '../helpers/db.ts';
@@ -68,6 +69,20 @@ describe('what a reseller pays', () => {
     await set('reseller', cu.productId, null, kimIt);
     expect(await rateForOffer(sql, me, server)).toBe(3000);
     await expect(set('sales', cu.productId, 25, kimIt)).rejects.toThrow(/another kind, not Authorised Sales Partner/);
+  });
+  it('lists only what can be bought now, and says when tax is worked out later', async () => {
+    const skus = async () => (await partnerPrices(sql, config, kim, kimIt)).prices.map((p) => p.sku);
+    const auto = await pricedOffer(sql, admin, 'auto', [{ editionPolicyId: cd.editions.business, termType: 'perpetual', seatsPerUnit: 1 }], 10000, { automaticTax: true }, null);
+    expect(await sql`SELECT 1 FROM offers WHERE id = ${auto} AND automatic_tax`).toHaveLength(1);
+    expect((await partnerPrices(sql, config, kim, kimIt)).prices.find((p) => p.sku === 'auto')!.tax).toBe('tax is worked out at payment');
+    await updateMajor(sql, admin, cd.majorId, { status: 'sales_closed' });
+    expect(await skus()).toEqual(['server']);
+    await updateMajor(sql, admin, cd.majorId, { status: 'active' });
+    await updateProduct(sql, admin, cd.productId, { status: 'retired' });
+    expect(await skus()).toEqual(['server']);
+    await updateProduct(sql, admin, cd.productId, { status: 'active' });
+    expect(await skus()).toEqual(['auto', 'bundle', 'server']);
+    await setOfferStatus(sql, admin, auto, 'archived', false);
   });
   it('commission partners see what they earn instead', async () => {
     const id = await approvedPartner(sql, 'Refer Co', kim, 'referral');
