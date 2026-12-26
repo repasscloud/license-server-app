@@ -278,14 +278,14 @@ export interface OrderView {
   created_at: Date; delivered_at: Date | null; placed_by: string; state: OrderState; pay_url: string | null; invoice_id: string | null; invoice_no: number | null; payment: 'card' | 'terms'; due_at: Date | null; owed: number; overdue: boolean; livemode: boolean; licence_ids: string[];
 }
 
-const orderRows = (db: Db, partnerId: string, orderId: string | null) => db<OrderView[]>`
+const orderRows = (db: Db, partnerId: string, orderId: string | null, unpaidOnly = false) => db<OrderView[]>`
   SELECT o.id, o.customer_id, o.organisation_name, o.snapshot->'offer'->>'name' AS product, o.snapshot->'offer'->>'sku' AS sku, o.reference, o.quantity, o.currency, o.list_unit_amount, o.rate_bps, o.unit_amount, o.subtotal, o.tax, o.snapshot->'price'->>'taxLabel' AS tax_label, o.total,
     o.created_at, o.delivered_at, o.livemode, o.payment, o.due_at, coalesce(b.owed, 0)::bigint AS owed, coalesce(b.owed > 0 AND o.due_at < now(), false) AS overdue, u.email AS placed_by, CASE WHEN k.status = 'open' AND o.status = 'awaiting_payment' THEN k.stripe_checkout_url END AS pay_url, i.id AS invoice_id, i.number AS invoice_no,
     CASE WHEN p.status = 'refunded' OR k.refunded_at IS NOT NULL THEN 'refunded' WHEN p.status = 'partially_refunded' THEN 'part_refunded' WHEN p.status = 'disputed' THEN 'disputed' WHEN o.status = 'delivered' THEN 'delivered' WHEN o.status = 'cancelled' THEN 'cancelled' WHEN o.payment = 'terms' THEN 'invoiced'
       WHEN k.status = 'open' THEN 'to_pay' WHEN k.status = 'awaiting_payment' THEN 'paying' WHEN k.status = 'needs_review' THEN 'checking' ELSE 'not_paid' END AS state,
     coalesce((SELECT jsonb_agg(l.id ORDER BY l.id) FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id JOIN licenses l ON l.entitlement_id = e.id WHERE pl.purchase_id = o.purchase_id), '[]'::jsonb) AS licence_ids
   FROM partner_orders o JOIN portal_users u ON u.id = o.placed_by LEFT JOIN checkouts k ON k.id = o.checkout_id LEFT JOIN purchases p ON p.id = o.purchase_id LEFT JOIN customer_invoices i ON i.kind <> 'refund' AND (i.partner_order_id = o.id OR i.purchase_id = o.purchase_id) LEFT JOIN partner_order_balances b ON b.order_id = o.id
-  WHERE o.partner_id = ${partnerId} AND (${orderId}::text IS NULL OR o.id = ${orderId}) ORDER BY o.created_at DESC LIMIT 200`;
+  WHERE o.partner_id = ${partnerId} AND (${orderId}::text IS NULL OR o.id = ${orderId}) AND (NOT ${unpaidOnly}::boolean OR b.owed > 0) ORDER BY o.created_at DESC LIMIT ${unpaidOnly ? 1000 : 200}`;
 
 export async function listOrders(db: Db, config: Config, actor: Actor, partnerId: string): Promise<OrderView[]> {
   await openPartnerWorkspace(db, config, actor, partnerId, BILLING);
@@ -301,4 +301,9 @@ export async function getOrder(db: Db, config: Config, actor: Actor, partnerId: 
 export async function staffOrders(db: Db, actor: Actor, partnerId: string): Promise<OrderView[]> {
   requirePermission(actor, 'partners:read');
   return [...await orderRows(db, partnerId, null)].map((o) => ({ ...o, pay_url: null }));
+}
+/** Every order that still has money owed on it, however old. */
+export async function staffUnpaidOrders(db: Db, actor: Actor, partnerId: string): Promise<OrderView[]> {
+  requirePermission(actor, 'partners:read');
+  return [...await orderRows(db, partnerId, null, true)].map((o) => ({ ...o, pay_url: null }));
 }

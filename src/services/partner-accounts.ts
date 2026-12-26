@@ -67,6 +67,8 @@ export async function correctPayment(sql: Sql, actor: Actor, entryId: string, re
     if (!e) throw notFound('Payment');
     const o = await lockInvoiced(tx, e.order_id);
     if ((await tx`SELECT 1 FROM partner_entries WHERE corrects = ${entryId}`).length) throw conflict('This payment was already taken back');
+    const [p] = await tx<{ currency: string }[]>`SELECT currency FROM partners WHERE customer_id = ${o.partner_id}`;
+    if (p!.currency !== o.currency) throw conflict(`This invoice is in ${o.currency.toUpperCase()}. Set their currency back to ${o.currency.toUpperCase()} first.`);
     await addEntry(tx, actor, o, { kind: 'correction', amount: -e.amount, reference: why, corrects: entryId });
     await audit(tx, actor, { action: 'partner.payment_corrected', resourceType: 'partner_order', resourceId: e.order_id, detail: { partnerId: o.partner_id, entryId, amount: e.amount, reason: why } });
     return { owed: o.owed + e.amount };

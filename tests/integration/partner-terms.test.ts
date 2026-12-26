@@ -171,6 +171,22 @@ describe('account', () => {
     await expect(updatePartner(sql, admin, id, { kind: 'sales' })).rejects.toThrow(/settle its invoices/);
     await pay(o);
     expect(await updatePartner(sql, admin, id, { currency: 'usd' })).toMatchObject({ currency: 'usd' });
+    // Taking back an AUD payment now would show an AUD debt as USD.
+    const [e] = await sql<{ id: string }[]>`SELECT id FROM partner_entries WHERE order_id = ${o} AND kind = 'payment'`;
+    await expect(accounts.correctPayment(sql, admin, e!.id, 'Wrong order')).rejects.toThrow(/set their currency back to AUD/i);
+    await updatePartner(sql, admin, id, { currency: 'aud' });
+    expect(await accounts.correctPayment(sql, admin, e!.id, 'Wrong order')).toEqual({ owed: TOTAL });
+  });
+  it('an old unpaid invoice stays within reach of staff, however many orders follow', async () => {
+    await terms(30, 1000 * TOTAL);
+    const old = await order();
+    await sql`INSERT INTO partner_orders (id, partner_id, customer_id, organisation_name, placed_by, idempotency_key, offer_id, price_version_id, quantity, currency, list_unit_amount, rate_bps, unit_amount, subtotal, tax, total, snapshot, livemode, status, created_at)
+      SELECT 'por_later_' || ${id} || g, partner_id, customer_id, organisation_name, placed_by, 'later-order-key-' || g, offer_id, price_version_id, quantity, currency, list_unit_amount, rate_bps, unit_amount, subtotal, tax, total, snapshot, livemode, 'cancelled', now() + g * interval '1 second'
+      FROM partner_orders, generate_series(1, 205) g WHERE id = ${old}`;
+    expect((await orders.staffOrders(sql, admin, id)).map((o) => o.id)).not.toContain(old);
+    expect((await orders.staffUnpaidOrders(sql, admin, id)).map((o) => o.id)).toEqual([old]);
+    const c = await signInStaff(env, sql, config);
+    expect(await (await c.request(`/admin/partners/${id}`)).text()).toContain(`/admin/partner-orders/${old}/payments`);
   });
 });
 
