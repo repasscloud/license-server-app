@@ -1,0 +1,274 @@
+// Returns logged by the reseller: everything back within 7 days, account credit after that, and spending that credit.
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { loadConfig, type Config, type Env } from '../../src/config.ts';
+import type { Sql } from '../../src/db/client.ts';
+import { DisabledTransport } from '../../src/integrations/mail.ts';
+import { StripeClient } from '../../src/integrations/stripe.ts';
+import { drainJobs } from '../../src/jobs/runner.ts';
+import type { Actor } from '../../src/services/actor.ts';
+import { receiveStripeWebhook } from '../../src/services/billing.ts';
+import { listCustomerEntitlements } from '../../src/services/customers.ts';
+import { getInvoice, listInvoices, renderInvoicePdf } from '../../src/services/invoices.ts';
+import * as accounts from '../../src/services/partner-accounts.ts';
+import * as orders from '../../src/services/partner-orders.ts';
+import * as returns from '../../src/services/partner-returns.ts';
+import { setPartnerRate } from '../../src/services/partner-rates.ts';
+import { updatePartner } from '../../src/services/partners.ts';
+import { freshDatabase } from '../helpers/db.ts';
+import { FakeStripe } from '../helpers/fake-providers.ts';
+import { seedServerProduct, superActor, testEnv } from '../helpers/fixtures.ts';
+import { httpEnv } from '../helpers/http.ts';
+import { approvedPartner, lastEmail, organisation, person, pricedOffer, relate, signIn, signInStaff, submit } from '../helpers/partners.ts';
+
+let sql: Sql, drop: () => Promise<void>, env: Env, config: Config, fake: FakeStripe, stripe: StripeClient;
+let kim: Actor, hana: Actor, id: string, health: string, n = 0;
+const admin = superActor(), DAY = 86_400_000, PRICE = 70000, TOTAL = 77000;
+const at = (days: number) => new Date(Date.now() + days * DAY);
+
+const order = (over: Record<string, unknown> = {}) => orders.placeOrder(sql, config, stripe, kim, id, { customerId: health, sku: 'server', unitAmount: PRICE, quantity: 1, payment: 'terms', idempotencyKey: `return-order-key-${++n}`, ...over }).then((r) => r.orderId);
+const get = (o: string) => orders.getOrder(sql, config, kim, id, o);
+const sessionOf = async (o: string) => (await sql<{ s: string }[]>`SELECT k.stripe_checkout_session_id AS s FROM partner_orders o JOIN checkouts k ON k.id = o.checkout_id WHERE o.id = ${o}`)[0]!.s;
+const jobs = () => drainJobs({ sql, config, stripe, mail: new DisabledTransport(), log: () => {} }, 10);
+async function hook(type: string, object: Record<string, unknown>) {
+  const ev = await fake.event(type, object);
+  await receiveStripeWebhook(sql, config, ev.body, ev.signature, false);
+  await jobs();
+  return (await sql<{ outcome: string }[]>`SELECT outcome FROM stripe_events WHERE id = ${ev.id}`)[0]!.outcome;
+}
+async function byCard(over: Record<string, unknown> = {}) {
+  const o = await order({ payment: 'card', ...over }), s = await sessionOf(o);
+  fake.completeSession(s, { email: kim.label });
+  expect(await hook('checkout.session.completed', fake.publicSession(s))).toMatch(/^fulfilled/);
+  return { o, charge: fake.charges.get(`ch_for_${fake.sessions.get(s)!.payment_intent}`)! };
+}
+const giveBack = (o: string, now = new Date(), over: Record<string, unknown> = {}, who = kim) => returns.requestReturn(sql, config, stripe, who, id, o, { reason: 'Does not suit them', removed: true, ...over }, now);
+const decide = (o: string, decision: 'approve' | 'decline', note = 'Checked') => get(o).then((v) => returns.decideReturn(sql, config, admin, v.return!.id, { decision, note }));
+const account = () => accounts.accountSummary(sql, config, kim, id, false);
+const licence = async (o: string) => { const l = (await get(o)).licence_ids[0]; return (await listCustomerEntitlements(sql, health)).find((e) => e.license_id === l)!.status; };
+/** Credit from a paid invoice that was returned in time. */
+async function credit() { const o = await order(); await accounts.recordPayment(sql, config, admin, o, { amount: TOTAL, reference: `B-${++n}` }); await giveBack(o); }
+
+beforeAll(async () => {
+  let url: string;
+  ({ sql, drop, url } = await freshDatabase());
+  const base = testEnv({ PARTNERS_ENABLED: 'true', MAIL_TRANSPORT: 'disabled', OPERATOR_ALERT_EMAIL: 'ops@example.test' });
+  fake = await new FakeStripe(base.STRIPE_WEBHOOK_SECRET as string).start();
+  env = httpEnv(url, { ...base, STRIPE_API_BASE: fake.url });
+  config = loadConfig(env);
+  stripe = new StripeClient({ secretKey: fake.secretKey, apiVersion: 'v', baseUrl: fake.url });
+  const cu = await seedServerProduct(sql, config, admin);
+  await pricedOffer(sql, admin, 'server', [{ editionPolicyId: cu.editions.business, termType: 'perpetual', concurrentUsersPerUnit: 25 }], 100000);
+  await pricedOffer(sql, admin, 'small', [{ editionPolicyId: cu.editions.business, termType: 'perpetual', concurrentUsersPerUnit: 1 }], 1000);
+  await setPartnerRate(sql, admin, { kind: 'reseller', productId: cu.productId, percent: 30 });
+  kim = await person(sql, 'kim@kim.example'); hana = await person(sql, 'hana@health.example');
+  health = await organisation(sql, 'Department of Health', hana);
+});
+afterAll(async () => { await fake?.stop(); await drop?.(); });
+beforeEach(async () => {
+  id = await approvedPartner(sql, `Kim IT ${++n}`, kim);
+  await relate(sql, id, health);
+  await accounts.setTerms(sql, admin, id, { termsDays: 30, creditLimit: 10 * TOTAL });
+});
+
+describe('within 7 days', () => {
+  it('a card payment goes back to the card once, and the licence ends', async () => {
+    const { o, charge } = await byCard();
+    await giveBack(o);
+    expect(await get(o)).toMatchObject({ state: 'refunded', return: { status: 'done', refund: TOTAL, credit: 0, off: 0, cost: 0 } });
+    expect(await licence(o)).toBe('revoked');
+    expect((await lastEmail(sql, config, 'entitlement_revoked'))).toMatchObject({ to: hana.label });
+    const [note] = await listInvoices(sql, id);
+    expect(note).toMatchObject({ kind: 'refund', total: TOTAL });
+    expect(await lastEmail(sql, config, 'partner_return')).toMatchObject({ to: kim.label, invoiceId: note!.id, vars: { outcome: expect.stringContaining('770.00 AUD goes back to your card') } });
+    expect(charge.amount_refunded).toBe(0); // sent by a background job, so a Stripe outage cannot lose it
+    fake.failNext(/POST \/v1\/refunds$/, 500, 5);
+    await jobs();
+    expect(charge.amount_refunded).toBe(0);
+    fake.failures.length = 0;
+    await sql`UPDATE outbox_jobs SET run_after = now() WHERE status <> 'done'`;
+    await jobs();
+    expect(charge).toMatchObject({ amount_refunded: TOTAL, refunded: true });
+    expect(await hook('charge.refunded', charge)).toMatch(/already returned/);
+    expect(await listInvoices(sql, id)).toHaveLength(2);
+    await expect(giveBack(o)).rejects.toThrow(/cannot be returned/);
+  });
+  it('an unpaid invoice comes off what is owed; money already paid becomes credit in full', async () => {
+    const a = await order(), b = await order();
+    await giveBack(a);
+    expect(await get(a)).toMatchObject({ state: 'refunded', owed: 0, return: { off: TOTAL, credit: 0, refund: 0 } });
+    expect(await account()).toMatchObject({ owed: TOTAL, credit: 0 });
+    await accounts.recordPayment(sql, config, admin, b, { amount: 20000, reference: 'PART' });
+    await giveBack(b);
+    expect((await get(b)).return).toMatchObject({ off: 57000, credit: 20000 });
+    expect(await account()).toMatchObject({ owed: 0, credit: 20000 });
+  });
+  it('only a delivered order, once, by the right people, with the file removed', async () => {
+    const o = await order();
+    await expect(giveBack(o, new Date(), { removed: false })).rejects.toThrow();
+    await expect(giveBack(o, new Date(), { reason: '' })).rejects.toThrow();
+    await expect(giveBack(o, new Date(), {}, hana)).rejects.toThrow(/not found/i);
+    const both = await Promise.allSettled([giveBack(o), giveBack(o)]);
+    expect(both.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    await accounts.setTerms(sql, admin, id, { termsDays: 14, creditLimit: null });
+    await expect(giveBack(await order())).rejects.toThrow(/cannot be returned/); // invoiced, no licence yet: cancel it
+  });
+  it('not while the customer has left, or the payment is disputed', async () => {
+    const o = await order();
+    await sql`UPDATE partner_relationships SET status = 'ended', ended_at = now() WHERE partner_id = ${id}`;
+    await expect(giveBack(o)).rejects.toThrow(/no longer works with you/);
+    await sql`UPDATE partner_relationships SET status = 'active', ended_at = NULL WHERE partner_id = ${id}`;
+    await sql`UPDATE purchases SET status = 'disputed' WHERE id = (SELECT purchase_id FROM partner_orders WHERE id = ${o})`;
+    await expect(giveBack(o)).rejects.toThrow(/cannot be returned/);
+  });
+});
+
+describe('after 7 days', () => {
+  it('waits for staff, then gives credit less the card processing cost', async () => {
+    const { o, charge } = await byCard();
+    await giveBack(o, at(6.9), { removed: false }).catch(() => null);
+    await giveBack(o, at(7.1));
+    expect(await get(o)).toMatchObject({ state: 'delivered', return: { status: 'requested', refund: 0, credit: TOTAL - 1379, cost: 1379 } }); // 1.75% + 30c, from Stripe
+    expect(await licence(o)).toBe('active');
+    expect(await account()).toMatchObject({ credit: 0 });
+    expect((await lastEmail(sql, config, 'operator_alert'))!.vars.summary).toMatch(/return/i);
+    await expect(giveBack(o, at(8))).rejects.toThrow(/already asked/);
+    await decide(o, 'approve');
+    expect(await get(o)).toMatchObject({ state: 'refunded', return: { status: 'done' } });
+    expect(await licence(o)).toBe('revoked');
+    expect(await account()).toMatchObject({ credit: TOTAL - 1379 });
+    expect((await listInvoices(sql, id))[0]).toMatchObject({ kind: 'refund', total: TOTAL - 1379 });
+    await jobs();
+    expect(charge.amount_refunded).toBe(0);
+    expect(await sql`SELECT 1 FROM operator_alerts WHERE kind = 'return_waiting' AND resolved_at IS NULL`).toHaveLength(0);
+    await expect(returns.decideReturn(sql, config, admin, (await get(o)).return!.id, { decision: 'approve', note: 'x' })).rejects.toThrow(/already decided/);
+  });
+  it('declined: the licence stays, the reseller is told why and may ask again', async () => {
+    const o = await order();
+    await giveBack(o, at(20));
+    await decide(o, 'decline', 'Used for 20 days');
+    expect(await get(o)).toMatchObject({ state: 'delivered', owed: TOTAL, return: { status: 'declined', note: 'Used for 20 days' } });
+    expect((await lastEmail(sql, config, 'partner_return'))!.vars.outcome).toMatch(/Used for 20 days/);
+    await giveBack(o, at(21));
+    // Paid while waiting: decided on what is true at that moment. No card, so no cost.
+    await accounts.recordPayment(sql, config, admin, o, { amount: TOTAL, reference: 'LATE' });
+    await decide(o, 'approve');
+    expect((await get(o)).return).toMatchObject({ off: 0, credit: TOTAL, cost: 0 });
+  });
+  it('only staff with permission and a fresh code decide', async () => {
+    const o = await order();
+    await giveBack(o, at(20));
+    const r = (await get(o)).return!.id;
+    await expect(returns.decideReturn(sql, config, kim, r, { decision: 'approve', note: 'me' })).rejects.toThrow(/permission/);
+    await expect(returns.decideReturn(sql, config, { ...admin, mfaAt: new Date(0) }, r, { decision: 'approve', note: 'x' })).rejects.toThrow(/step-up/);
+  });
+  it('Stripe is down: nothing is logged, so asking again works', async () => {
+    const { o } = await byCard();
+    fake.failNext(/GET \/v1\/payment_intents/, 500, 5);
+    await expect(giveBack(o, at(9))).rejects.toThrow(/unavailable/);
+    fake.failures.length = 0;
+    expect((await get(o)).return).toBeNull();
+    await giveBack(o, at(9));
+  });
+});
+
+describe('spending credit', () => {
+  it('is used first on an invoice, which shows it', async () => {
+    await credit();
+    const o = await order({ quantity: 1 });
+    expect(await get(o)).toMatchObject({ state: 'delivered', credit: TOTAL, owed: 0 });
+    expect(await account()).toMatchObject({ credit: 0, owed: 0 });
+    const inv = await getInvoice(sql, (await get(o)).invoice_id!);
+    expect(inv.snapshot).toMatchObject({ total: TOTAL, tax: 7000, credit: TOTAL });
+    expect(new TextDecoder('latin1').decode(renderInvoicePdf(config, inv))).toMatch(/PAID/);
+  });
+  it('covers all of a card order without Stripe, or part of it', async () => {
+    await credit();
+    const sessions = fake.sessions.size;
+    const small = await order({ sku: 'small', unitAmount: 700, payment: 'card' });
+    expect(await get(small)).toMatchObject({ state: 'delivered', credit: 770, pay_url: null });
+    expect(fake.sessions.size).toBe(sessions);
+    expect((await account()).credit).toBe(TOTAL - 770);
+    // 762.30 credit against 770.00: Stripe refuses tiny charges, so at least 10.00 stays on the card.
+    const { o, charge } = await byCard();
+    expect(await get(o)).toMatchObject({ state: 'delivered', credit: TOTAL - 1000 });
+    expect(charge.amount).toBe(1000);
+    expect((await getInvoice(sql, (await get(o)).invoice_id!)).snapshot).toMatchObject({ total: TOTAL, tax: 7000, credit: TOTAL - 1000 });
+    expect((await account()).credit).toBe(230);
+    // Returned in time: each part goes back where it came from.
+    await giveBack(o);
+    expect((await get(o)).return).toMatchObject({ refund: 1000, credit: TOTAL - 1000 });
+    expect((await account()).credit).toBe(TOTAL - 770);
+  });
+  it('comes back when the order is cancelled or its payment page expires', async () => {
+    await credit();
+    const big = { quantity: 1, payment: 'card' as const };
+    await sql`UPDATE partner_orders SET status = status WHERE false`;
+    await accounts.payOutCredit(sql, admin, id, { amount: 40000, reference: 'BANK-OUT' }, false);
+    const a = await order(big);
+    expect((await account()).credit).toBe(0);
+    await orders.cancelOrder(sql, config, stripe, kim, id, a);
+    expect((await account()).credit).toBe(37000);
+    const b = await order(big);
+    expect((await account()).credit).toBe(0);
+    fake.sessions.get(await sessionOf(b))!.status = 'expired';
+    await hook('checkout.session.expired', fake.publicSession(await sessionOf(b)));
+    expect((await account()).credit).toBe(37000);
+  });
+  it('orders placed at once never spend it twice', async () => {
+    await credit();
+    const made = await Promise.all(Array.from({ length: 5 }, () => order()));
+    const used = await Promise.all(made.map((o) => get(o).then((v) => v.credit)));
+    expect(used.reduce((a, b) => a + b, 0)).toBe(TOTAL);
+    expect((await account()).credit).toBe(0);
+  });
+  it('paid out by bank: never more than there is, and it keeps the currency fixed', async () => {
+    await credit();
+    await accounts.setTerms(sql, admin, id, { termsDays: 0, creditLimit: null });
+    await expect(updatePartner(sql, admin, id, { currency: 'usd' })).rejects.toThrow(/credit/);
+    await expect(accounts.payOutCredit(sql, admin, id, { amount: TOTAL + 1, reference: 'X' }, false)).rejects.toThrow(/Only 770\.00 AUD/);
+    const r = await Promise.allSettled([1, 2].map((i) => accounts.payOutCredit(sql, admin, id, { amount: TOTAL, reference: `OUT-${i}` }, false)));
+    expect(r.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+    expect((await account()).credit).toBe(0);
+    await expect(accounts.payOutCredit(sql, kim, id, { amount: 1, reference: 'X' }, false)).rejects.toThrow(/permission/);
+  });
+  it('a refund made by staff in Stripe also gives the credit back, once', async () => {
+    await credit();
+    await accounts.payOutCredit(sql, admin, id, { amount: 40000, reference: 'OUT' }, false);
+    const { o, charge } = await byCard();
+    expect((await get(o)).credit).toBe(37000);
+    Object.assign(charge, { amount_refunded: charge.amount, refunded: true });
+    await hook('charge.refunded', charge);
+    await hook('charge.refunded', charge);
+    expect((await account()).credit).toBe(37000);
+    expect((await listInvoices(sql, id))[0]).toMatchObject({ kind: 'refund', total: TOTAL });
+    expect(await licence(o)).toBe('revoked');
+  });
+  it('credit from test orders is never spent on live ones', async () => {
+    await credit();
+    expect((await accounts.accountSummary(sql, config, kim, id, true)).credit).toBe(0);
+  });
+});
+
+describe('pages', () => {
+  it('the reseller returns an order, and staff decide a late one', async () => {
+    const o = await order(), late = await order();
+    const { c } = await signIn(env, sql, config, kim.label, { mfa: true });
+    const p = `/portal/partner/${id}/orders`;
+    expect(await (await c.request(`${p}/${o}`)).text()).toMatch(/Return this order[\s\S]*everything back/);
+    expect(await submit(c, `${p}/${o}`, `${p}/${o}/return`, { reason: 'No fit' })).not.toMatch(/ok=/);
+    expect(await submit(c, `${p}/${o}`, `${p}/${o}/return`, { reason: 'No fit', removed: 'on' })).toMatch(/ok=/);
+    expect(await (await c.request(`${p}/${o}`)).text()).toMatch(/770\.00 AUD comes off what you owe/);
+    await sql`ALTER TABLE partner_orders DISABLE TRIGGER USER`;
+    await sql`UPDATE partner_orders SET delivered_at = now() - interval '10 days' WHERE id = ${late}`;
+    await sql`ALTER TABLE partner_orders ENABLE TRIGGER USER`;
+    expect(await (await c.request(`${p}/${late}`)).text()).toMatch(/account credit/);
+    await submit(c, `${p}/${late}`, `${p}/${late}/return`, { reason: 'Late', removed: 'on' });
+    const s = await signInStaff(env, sql, config), page = `/admin/partners/${id}`;
+    const html = await (await s.request(page)).text();
+    expect(html).toMatch(/Returns to decide[\s\S]*Late/);
+    const r = /partner-returns\/(prr_[^/"]+)/.exec(html)![1]!;
+    expect(await submit(s, page, `/admin/partner-returns/${r}`, { partnerId: id, decision: 'approve', note: 'Fine' })).toMatch(/Return approved/);
+    expect((await get(late)).state).toBe('refunded');
+    expect((await get(late)).owed).toBe(0);
+  });
+});
