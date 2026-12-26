@@ -19,6 +19,12 @@ import { superActor, testEnv, VECTORS } from '../helpers/fixtures.ts';
 import { bootstrapAdminToken, Client, httpEnv } from '../helpers/http.ts';
 
 const CSV = readFileSync(new URL('../../docs/catalogue/custodia.csv', import.meta.url), 'utf8');
+/** The same file as it was before the other currencies were priced. */
+const AUD_ONLY = (() => {
+  const { headers, rows } = parseCsv(CSV);
+  const blank = (h: string, v: string) => (h.startsWith('_ls:price:') && h !== '_ls:price:aud' && v !== '0' ? '' : v);
+  return [headers.join(','), ...rows.map((r) => headers.map((h) => `"${blank(h, r.values[h] ?? '').replaceAll('"', '""')}"`).join(','))].join('\n');
+})();
 let sql: Sql, drop: () => Promise<void>, env: Env, config: Config, stripe: FakeStripe, mail: FakeMailerSend, admin: Client, token: string;
 const KEY = 'vector-p256';
 
@@ -78,7 +84,7 @@ afterAll(async () => { await stripe?.stop(); await mail?.stop(); await drop?.();
 
 describe('the Custodia catalogue CSV', () => {
   it('imports the approved editions and prices as unpublished drafts', async () => {
-    const p = await ok('POST', '/catalogue/imports', { csv: CSV, fileName: 'custodia.csv' });
+    const p = await ok('POST', '/catalogue/imports', { csv: AUD_ONLY, fileName: 'custodia.csv' });
     expect(p.plan.rows.flatMap((r: any) => r.errors).concat(p.plan.entities.flatMap((e: any) => e.errors))).toEqual([]);
     expect(p.plan.rows.map((r: any) => [r.sku, r.warnings.some((w: string) => /no active price for USD, EUR/.test(w))])).toEqual([['custodia1-trial', false], ['custodia1-small-business', true], ['custodia1-business', true], ['custodia1-professional', true], ['custodia1-enterprise', true]]);
     await ok('POST', `/catalogue/imports/${p.id}/apply`, {});
@@ -89,9 +95,9 @@ describe('the Custodia catalogue CSV', () => {
       ['custodia1-trial', 'draft', 5, 0, null], ['custodia1-small-business', 'draft', 5, 99900, 1000], ['custodia1-business', 'draft', 25, 249900, 1000],
       ['custodia1-professional', 'draft', 100, 499900, 1000], ['custodia1-enterprise', 'draft', 'unlimited', 999900, 1000]]);
     // Importing the same file again changes nothing.
-    const again = await ok('POST', '/catalogue/imports', { csv: CSV, fileName: 'custodia.csv' });
+    const again = await ok('POST', '/catalogue/imports', { csv: AUD_ONLY, fileName: 'custodia.csv' });
     expect(again.plan.rows.map((r: any) => r.action)).toEqual(Array(5).fill('unchanged'));
-    const changed = await ok('POST', '/catalogue/imports', { csv: CSV.replace(',25,no,', ',30,no,'), fileName: 'custodia.csv' });
+    const changed = await ok('POST', '/catalogue/imports', { csv: AUD_ONLY.replace('"25","no"', '"30","no"'), fileName: 'custodia.csv' });
     expect(changed.plan.rows[2].errors[0]).toMatch(/concurrent users per unit: licence server 25, CSV 30.*use a new SKU/);
   });
 
@@ -110,9 +116,8 @@ describe('the Custodia catalogue CSV', () => {
     await setKeyTrust(sql, superActor(), { keyId: KEY, productMajorId: m!.id, trustedSinceVersion: '1.0.0' });
     expect(JSON.stringify((await api('POST', `/offers/${id('custodia1-trial')}/status`, { status: 'active' })).body)).toMatch(/no signing key/);
     await setKeyEligibility(sql, superActor(), { keyId: KEY, productMajorId: m!.id, eligible: true });
-    // Filling in the blank currency columns is all the CSV needs.
-    const { headers, rows } = parseCsv(CSV);
-    const filled = [headers.join(','), ...rows.map((r) => headers.map((h) => `"${h.startsWith('_ls:price:') && !r.values[h] ? '100000' : h === '_ls:activate' ? 'yes' : r.values[h] ?? ''}"`).join(','))].join('\n');
+    // The shipped file prices every currency, so turning on _ls:activate is all it needs.
+    const filled = CSV.replaceAll(',public,no,', ',public,yes,');
     const p = await ok('POST', '/catalogue/imports', { csv: filled, fileName: 'custodia.csv' });
     expect(p.plan.rows.flatMap((r: any) => r.errors)).toEqual([]);
     await ok('POST', `/catalogue/imports/${p.id}/apply`, {});
