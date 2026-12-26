@@ -183,7 +183,7 @@ async function finish(tx: Tx, config: Config, actor: Actor, o: LockedOrder, retu
 async function decline(tx: Tx, config: Config, actor: Actor, o: LockedOrder, returnId: string, note: string, text: string, action: string, now: Date): Promise<void> {
   await tx`UPDATE partner_returns SET status = 'declined', decided_by = ${actor.label}, decided_at = ${now}, note = ${note} WHERE id = ${returnId}`;
   await tell(tx, config, o, returnId, 'declined', text, 'The licence has not changed.', null);
-  await tellManaging(tx, config, o, returnId, 'declined', 'The return was not accepted. The licence has not changed.');
+  await tellManaging(tx, config, o, returnId, 'declined', 'The return was not accepted. The licence has not changed.', await endingIds(tx, o));
   await audit(tx, actor, { action, resourceType: 'partner_order', resourceId: o.id, detail: { partnerId: o.partner_id, returnId, note } });
 }
 
@@ -193,17 +193,27 @@ async function needsCustomer(tx: Tx, config: Config, o: LockedOrder): Promise<bo
   if (!x!.open) throw conflict(`This customer's account is closed, so it cannot be asked. Contact ${config.supportEmail} about this order.`);
   return x!.moved || !(await stillWorksTogether(tx, o));
 }
+/** The licences that a return of this purchase ends: the ones it paid for, and any that later replaced them. */
+const ending = (db: Db, purchase: ReturnType<Db>) => db`
+  WITH RECURSIVE chain AS (
+    SELECT e.id, l.id AS license_id, e.status, e.customer_id FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id JOIN licenses l ON l.entitlement_id = e.id WHERE pl.purchase_id = ${purchase}
+    UNION SELECT e.id, l.id, e.status, e.customer_id FROM chain c JOIN entitlements e ON e.replaces_license_id = c.license_id JOIN licenses l ON l.entitlement_id = e.id)
+  SELECT license_id, customer_id FROM chain WHERE status <> 'revoked'`;
+const endingIds = async (tx: Tx, o: LockedOrder) => (await tx<{ license_id: string }[]>`SELECT license_id FROM (${ending(tx, tx`${o.purchase_id}`)}) x ORDER BY license_id`).map((l) => l.license_id);
 const licencesOf = async (tx: Tx, o: LockedOrder) => (await tx<{ id: string }[]>`SELECT l.id FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id JOIN licenses l ON l.entitlement_id = e.id WHERE pl.purchase_id = ${o.purchase_id} ORDER BY l.id`).map((l) => l.id);
 
 async function askCustomer(tx: Tx, config: Config, actor: Actor, o: LockedOrder, returnId: string, reason: string, now: Date): Promise<void> {
   await audit(tx, actor, { action: 'partner.return_customer_asked', resourceType: 'partner_order', resourceId: o.id, detail: { partnerId: o.partner_id, returnId, customerId: o.customer_id } });
+  const ids = await endingIds(tx, o);
   await emailManagers(tx, config, o.customer_id, `return_approval:${returnId}`, 'return_approval', { partnerName: await nameOf(tx, o.partner_id), organisationName: await nameOf(tx, o.customer_id), productSummary: o.snapshot.offer.name, reason,
-    licenceIds: (await licencesOf(tx, o)).join(', '), answerBy: longDate(new Date(now.getTime() + ANSWER_DAYS * 86_400_000)), accessUrl: new URL('/portal/access', config.publicBaseUrl).href });
-  await tellManaging(tx, config, o, returnId, 'asked', 'Its seller asked to return it. The customer decides. Until then the licence works as before.');
+    licenceIds: ids.join(', '), answerBy: longDate(new Date(now.getTime() + ANSWER_DAYS * 86_400_000)), accessUrl: new URL('/portal/access', config.publicBaseUrl).href });
+  await tellManaging(tx, config, o, returnId, 'asked', 'Its seller asked to return it. The customer decides. Until then the licence works as before.', ids);
 }
 /** The partners that look after these licences now, when that is no longer the seller. They never learn who sold it, or for how much. */
-async function tellManaging(tx: Tx, config: Config, o: LockedOrder, returnId: string, result: string, outcome: string): Promise<void> {
-  const who = await tx<{ id: string; licences: string }[]>`SELECT x.id, string_agg(DISTINCT l.id, ', ' ORDER BY l.id) AS licences FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id JOIN licenses l ON l.entitlement_id = e.id CROSS JOIN LATERAL (VALUES (e.support_by), (e.renewal_by)) x(id) WHERE pl.purchase_id = ${o.purchase_id} AND x.id IS NOT NULL AND x.id <> ${o.partner_id} GROUP BY x.id`;
+async function tellManaging(tx: Tx, config: Config, o: LockedOrder, returnId: string, result: string, outcome: string, licenceIds: string[]): Promise<void> {
+  const who = await tx<{ id: string; licences: string }[]>`
+    SELECT x.id, string_agg(DISTINCT l.id, ', ' ORDER BY l.id) AS licences FROM licenses l JOIN entitlements e ON e.id = l.entitlement_id CROSS JOIN LATERAL (VALUES (e.support_by), (e.renewal_by)) x(id)
+    WHERE l.id IN (SELECT jsonb_array_elements_text(${tx.json(licenceIds)}::jsonb)) AND x.id IS NOT NULL AND x.id <> ${o.partner_id} GROUP BY x.id`;
   for (const w of who) await emailManagers(tx, config, w.id, `return_moved:${returnId}:${result}:${w.id}`, 'return_of_moved_licence', { organisationName: await nameOf(tx, o.customer_id), productSummary: o.snapshot.offer.name, result, outcome, licenceIds: w.licences });
 }
 
@@ -224,10 +234,7 @@ async function settle(tx: Tx, config: Config, actor: Actor, o: LockedOrder, retu
   if (s.refund) await enqueueJob(tx, 'partner.refund_card', `partner.refund_card:${returnId}`, { returnId });
   // Includes a licence that later replaced one of these.
   const licences = await tx<{ license_id: string; email: string }[]>`
-    WITH RECURSIVE chain AS (
-      SELECT e.id, l.id AS license_id, e.status, e.customer_id FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id JOIN licenses l ON l.entitlement_id = e.id WHERE pl.purchase_id = ${o.purchase_id}
-      UNION SELECT e.id, l.id, e.status, e.customer_id FROM chain c JOIN entitlements e ON e.replaces_license_id = c.license_id JOIN licenses l ON l.entitlement_id = e.id)
-    SELECT chain.license_id, c.billing_email AS email FROM chain JOIN customers c ON c.id = chain.customer_id WHERE chain.status <> 'revoked' ORDER BY chain.license_id`;
+    SELECT x.license_id, c.billing_email AS email FROM (${ending(tx, tx`${o.purchase_id}`)}) x JOIN customers c ON c.id = x.customer_id ORDER BY x.license_id`;
   for (const l of licences) {
     const r = await revokeInTx(tx, actor, l.license_id, { reason: 'returned by the reseller', source: 'partner_return', sourceRef: returnId });
     if (r.changed) await enqueueEmail(tx, config, { businessKey: `revoked:${l.license_id}:${returnId}`, templateKey: 'entitlement_revoked', category: 'security', to: l.email, vars: { licenseId: l.license_id, reason: `returned by ${await nameOf(tx, o.partner_id)}` } });
@@ -235,7 +242,7 @@ async function settle(tx: Tx, config: Config, actor: Actor, o: LockedOrder, retu
   const back = s.refund + s.off + s.credit;
   const note = back ? await issueRefundRecord(tx, config, { purchaseId: o.purchase_id, stripeInvoiceId: null, partnerOrderId: o.id, chargeId: returnId, refundedTotal: back, now, lineText: 'Returned', settlement: 'See your order for how this was settled.' }) : null;
   await tell(tx, config, o, returnId, 'accepted', outcomeText(s, o.currency), `This ends licence ${licences.map((l) => l.license_id).join(', ')}. Make sure it is removed from your customer's computers and servers.`, note?.id ?? null);
-  await tellManaging(tx, config, o, returnId, 'accepted', 'The customer agreed to its return, so this licence has ended.');
+  await tellManaging(tx, config, o, returnId, 'accepted', 'The customer agreed to its return, so this licence has ended.', licences.map((l) => l.license_id));
 }
 
 async function tell(tx: Tx, config: Config, o: LockedOrder, returnId: string, result: string, outcome: string, licenceText: string, invoiceId: string | null): Promise<void> {
@@ -297,6 +304,6 @@ export interface ReturnToAnswer { id: string; partner_name: string; product: str
 /** Returns this customer must answer. Never with a price: that is between the seller and us. The caller checked who asks. */
 export const returnsToAnswer = async (db: Db, customerId: string, now = new Date()): Promise<ReturnToAnswer[]> => [...await db<ReturnToAnswer[]>`
   SELECT r.id, coalesce(c.organisation_name, c.display_name) AS partner_name, o.snapshot->'offer'->>'name' AS product, r.reason, r.customer_asked_at AS asked_at,
-    (SELECT coalesce(jsonb_agg(l.id ORDER BY l.id), '[]') FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id JOIN licenses l ON l.entitlement_id = e.id WHERE pl.purchase_id = o.purchase_id) AS licence_ids
+    (SELECT coalesce(jsonb_agg(x.license_id ORDER BY x.license_id), '[]') FROM (${ending(db, db`o.purchase_id`)}) x) AS licence_ids
   FROM partner_returns r JOIN partner_orders o ON o.id = r.order_id JOIN customers c ON c.id = r.partner_id
   WHERE o.customer_id = ${customerId} AND r.status = 'customer' AND r.customer_asked_at >= ${new Date(now.getTime() - ANSWER_DAYS * 86_400_000)} ORDER BY r.customer_asked_at`];

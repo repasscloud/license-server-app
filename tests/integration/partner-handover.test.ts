@@ -15,7 +15,7 @@ import { listInvoices } from '../../src/services/invoices.ts';
 import * as accounts from '../../src/services/partner-accounts.ts';
 import * as orders from '../../src/services/partner-orders.ts';
 import { setPartnerRate } from '../../src/services/partner-rates.ts';
-import { answerReturn, decideReturn, lapseReturns, requestReturn } from '../../src/services/partner-returns.ts';
+import { answerReturn, decideReturn, lapseReturns, requestReturn, returnsToAnswer } from '../../src/services/partner-returns.ts';
 import { decidePartner, updatePartner } from '../../src/services/partners.ts';
 import { partnerCustomer, partnerCustomers } from '../../src/services/workspaces.ts';
 import { freshDatabase } from '../helpers/db.ts';
@@ -329,8 +329,13 @@ describe('replaced licences, other kinds and closed organisations', () => {
     await move('support', B, [next]);
     expect(await askReturn()).toMatchObject({ done: false, waitsFor: 'customer' });
     expect(await lic(next)).toMatchObject({ status: 'active' });
+    // Everyone is told about the licence that would really end, not the one it replaced.
+    expect((await lastEmail(sql, config, 'return_approval'))!.vars.licenceIds).toBe(next);
+    expect((await lastEmail(sql, config, 'return_of_moved_licence'))!.vars.licenceIds).toBe(next);
+    expect((await returnsToAnswer(sql, health))[0]!.licence_ids).toEqual([next]);
     await answer('approve');
     expect(await lic(next)).toMatchObject({ status: 'revoked' });
+    expect(await lastEmail(sql, config, 'return_of_moved_licence')).toMatchObject({ vars: { licenceIds: next, result: 'accepted' } });
   });
   it('restoring the old licence keeps what the customer decided', async () => {
     const next = await replace(one);
