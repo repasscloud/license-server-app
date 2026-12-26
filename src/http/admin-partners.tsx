@@ -57,14 +57,15 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
           <input name="percent" type="number" step="0.01" min={RATE_RANGE[k][0] / 100} max={RATE_RANGE[k][1] / 100} value={r ? String(r.rate_bps / 100) : ''} placeholder={u ? `${u.rate_bps / 100} (usual)` : 'None'} aria-label={`${t} rate for ${p.name}, percent`} /><button class="secondary" type="submit">Save</button></form> : r ? percent(r.rate_bps) : u ? `${percent(u.rate_bps)} (usual)` : 'None'}</td>; })}</tr>)}
     </tbody></table></div>;
   };
-  /** Terms, what is owed, and every order of one reseller. */
-  const account = async (c: Ctx, id: string) => {
+  /** Terms, what is owed, and every order of a reseller, or of a partner that used to be one. */
+  const account = async (c: Ctx, id: string, kind: PartnerKind) => {
     const [a, orders] = [await accounts.staffAccount(db(c), c.get('actor'), id, c.get('deps').stripe.livemode), await staffOrders(db(c), c.get('actor'), id)];
-    const edit = can(c, 'partners:manage'), csrf = c.get('csrf');
+    const reseller = kind === 'reseller', edit = can(c, 'partners:manage'), csrf = c.get('csrf');
+    if (!reseller && !orders.length && !a.entries.length) return null;
     const KIND: Record<string, string> = { payment: 'Payment', correction: 'Taken back', cancelled: 'Order cancelled', returned: 'Returned', credit_added: 'Credit added', credit_taken: 'Credit taken back', credit_paid: 'Credit paid out', credit_unpaid: 'Payout taken back' };
     return <>
-      <h2>Payment terms</h2><p>{termsText(a)} Owes <strong>{money(a.owed, a.currency)}</strong>{a.overdue ? <>, <strong class="danger-text">{money(a.overdue, a.currency)} overdue</strong></> : null}.</p>
-      {edit ? <form class="card" method="post" action={`/admin/partners/${id}/terms`}><Csrf token={csrf} /><div class="row">
+      <h2>{reseller ? 'Payment terms' : 'From when they were a reseller'}</h2><p>{reseller ? termsText(a) : null} Owes <strong>{money(a.owed, a.currency)}</strong>{a.overdue ? <>, <strong class="danger-text">{money(a.overdue, a.currency)} overdue</strong></> : null}.</p>
+      {edit && reseller ? <form class="card" method="post" action={`/admin/partners/${id}/terms`}><Csrf token={csrf} /><div class="row">
         <div><label for="td">Days to pay (0: with each order)</label><input id="td" name="termsDays" type="number" min={0} max={365} value={String(a.termsDays)} required list="usual-terms" /><datalist id="usual-terms"><option value="0" /><option value="14" /><option value="30" /></datalist></div>
         <div><label for="cl">Credit limit, {a.currency.toUpperCase()} (empty: no account)</label><input id="cl" name="creditLimit" inputmode="decimal" value={a.creditLimit === null ? '' : moneyInput(a.creditLimit, a.currency)} /></div></div>
         <p class="muted">With an account, licences are issued before payment, up to the limit. Without one, an invoiced licence is issued when you record its payment. Changes apply to new orders.</p><button type="submit">Save terms</button></form> : null}
@@ -191,7 +192,7 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
       {can(c, 'partners:manage') ? <details class="card"><summary>Change kind, currency or support email</summary><form method="post" action={`/admin/partners/${p.customer_id}`}><Csrf token={c.get('csrf')} />
         <div class="row"><div><label for="kind">Kind (they must accept that agreement)</label><select id="kind" name="kind">{KINDS.map(([k, t]) => <option value={k} selected={k === p.kind}>{t}</option>)}</select></div><div><label for="se">Support email</label><input id="se" name="supportEmail" type="email" value={p.support_email ?? ''} /></div><div><label for="cu">Currency</label><input id="cu" name="currency" value={p.currency.toUpperCase()} pattern="[A-Za-z]{3}" maxlength={3} required /></div></div><button type="submit">Save</button></form></details> : null}
       {p.status === 'applied' || p.status === 'rejected' ? null : <><h2>Rates for this partner</h2><p class="muted">Leave a box empty to use the usual rate.</p>{await rateTable(c, KINDS.filter(([k]) => k === p.kind), p.customer_id)}</>}
-      {p.kind === 'reseller' ? await account(c, p.customer_id) : null}
+      {await account(c, p.customer_id, p.kind)}
       {await commission(c, p.customer_id, p.kind)}
       <h2>Agreements accepted</h2>
       {p.acceptances.length ? <div class="table-wrap"><table><thead><tr><th>Agreement</th><th>Accepted by</th><th>When</th></tr></thead><tbody>{p.acceptances.map((a) => <tr><td>{a.title}, version {a.version}</td><td>{a.accepted_name}<br />{a.accepted_email}</td><td class="nowrap">{fmt(a.accepted_at)}</td></tr>)}</tbody></table></div> : <p>None yet.</p>}

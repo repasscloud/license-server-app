@@ -343,6 +343,28 @@ describe('money that moves twice', () => {
     const [e] = await sql`SELECT e.supplied_by, e.support_by, e.renewal_by FROM entitlements e JOIN purchase_lines pl ON pl.id = e.purchase_line_id JOIN partner_orders o ON o.purchase_id = pl.purchase_id WHERE o.id = ${o}`;
     expect(e).toEqual({ supplied_by: id, support_by: id, renewal_by: null });
   });
+  it('a late return cannot be approved once the customer chose someone else to help', async () => {
+    const { o } = await byCard(); await giveBack(o, at(8));
+    const l = (await get(o)).licence_ids[0]!;
+    await sql`UPDATE entitlements SET support_by = NULL WHERE id = (SELECT entitlement_id FROM licenses WHERE id = ${l})`;
+    await expect(decide(o, 'approve')).rejects.toThrow(/someone else looks after/);
+    expect(await licence(o)).toBe('active');
+    await decide(o, 'decline');
+  });
+  it('staff still see the account of a partner that stopped reselling', async () => {
+    await accounts.setTerms(sql, admin, id, { termsDays: 0, creditLimit: null });
+    const { o } = await byCard();
+    await updatePartner(sql, admin, id, { kind: 'sales' });
+    await approvedPartner(sql, 'Publishes the sales agreement', kim, 'sales');
+    await sql`INSERT INTO partner_agreement_acceptances (partner_id, agreement_id, accepted_by, accepted_email, accepted_name) VALUES (${id}, current_partner_agreement('sales'), ${kim.id}, ${kim.label}, 'Kim')`;
+    await giveBack(o, at(8));
+    const s = await signInStaff(env, sql, config), page = `/admin/partners/${id}`, html = await (await s.request(page)).text(), r = (await get(o)).return!.id;
+    expect(html).toContain('Returns to decide'); expect(html).not.toContain('Save terms');
+    expect(await submit(s, page, `/admin/partner-returns/${r}`, { partnerId: id, decision: 'approve', note: 'Fine' })).toMatch(/Return approved/);
+    expect(await (await s.request(page)).text()).toContain('Pay it to their bank instead');
+    const never = await approvedPartner(sql, 'Never Sold', kim, 'referral');
+    expect(await (await s.request(`/admin/partners/${never}`)).text()).not.toContain('Payment terms');
+  });
   it('an ordinary return within 7 days raises nothing', async () => {
     const before = (await alerts('refund_after_return')).length, { o } = await byCard();
     await giveBack(o); await jobs();

@@ -79,8 +79,7 @@ export async function requestReturn(sql: Sql, config: Config, stripe: StripeClie
     if (open?.status === 'requested') throw conflict('You already asked to return this order. We are checking it.');
     await assertReturnable(tx, config, o);
     if (!(await stillWorksTogether(tx, o))) throw conflict(`This customer no longer works with you. Contact ${config.supportEmail} about this order.`);
-    const [moved] = await tx`SELECT 1 FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id WHERE pl.purchase_id = ${o.purchase_id} AND e.support_by IS DISTINCT FROM ${partnerId}`;
-    if (moved) throw conflict(`The customer chose that someone else looks after this licence. Contact ${config.supportEmail} about this order.`);
+    if (await lookedAfterElsewhere(tx, o)) throw conflict(`The customer chose that someone else looks after this licence. Contact ${config.supportEmail} about this order.`);
     const returnId = newId('prr'), s = split(o, inTime, cost);
     await tx`INSERT INTO partner_returns (id, order_id, partner_id, status, reason, refund, off, credit, cost, requested_by, requested_at, decided_by, decided_at)
              VALUES (${returnId}, ${orderId}, ${partnerId}, ${inTime ? 'done' : 'requested'}, ${input.reason}, ${s.refund}, ${s.off}, ${s.credit}, ${s.cost}, ${actor.label}, ${now}, ${inTime ? actor.label : null}, ${inTime ? now : null})`;
@@ -105,6 +104,7 @@ export async function decideReturn(sql: Sql, config: Config, actor: Actor, retur
     const status = input.decision === 'approve' ? 'done' as const : 'declined' as const;
     if (status === 'done') {
       await assertReturnable(tx, config, o);
+      if (await lookedAfterElsewhere(tx, o)) throw conflict('The customer has since chosen that someone else looks after this licence, so this return would end it against their wishes. Decline it.');
       const s = split(o, false, r!.cost);
       await tx`UPDATE partner_returns SET status = 'done', refund = ${s.refund}, off = ${s.off}, credit = ${s.credit}, cost = ${s.cost}, decided_by = ${actor.label}, decided_at = ${now}, note = ${input.note} WHERE id = ${returnId}`;
       await settle(tx, config, actor, o, returnId, s, now);
@@ -117,6 +117,10 @@ export async function decideReturn(sql: Sql, config: Config, actor: Actor, retur
     return { status };
   }));
 }
+
+/** The customer moved support of these licences, or stopped working with the reseller. Call it with the licences locked. */
+const lookedAfterElsewhere = async (tx: Tx, o: LockedOrder) =>
+  (await tx`SELECT 1 FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id WHERE pl.purchase_id = ${o.purchase_id} AND e.support_by IS DISTINCT FROM ${o.partner_id}`).length > 0;
 
 async function assertReturnable(tx: Tx, config: Config, o: LockedOrder): Promise<void> {
   const [p] = await tx<{ status: string }[]>`SELECT status FROM purchases WHERE id = ${o.purchase_id} FOR UPDATE`;
