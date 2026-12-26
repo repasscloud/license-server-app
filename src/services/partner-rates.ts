@@ -9,6 +9,7 @@ import { newId } from '../lib/ids.ts';
 import { KIND_TEXT, type PartnerKind } from './access.ts';
 import { requireHighRisk, requirePermission, type Actor } from './actor.ts';
 import { audit } from './audit.ts';
+import { listPublicCatalogue } from './catalogue.ts';
 import { openPartnerWorkspace } from './workspaces.ts';
 
 /** Agreed ranges, in 1/100 of a percent. The database enforces the same numbers. */
@@ -71,8 +72,8 @@ export async function rateForOffer(db: Db, partner: { id: string; kind: PartnerK
 }
 
 /** Whether tax comes on top, as the agreement promises to show. */
-export const taxText = (p: { tax_label: string | null; tax_rate_bps: number | null; tax_behavior: string }) =>
-  p.tax_rate_bps && p.tax_label ? `plus ${p.tax_label} ${percent(p.tax_rate_bps)}` : p.tax_behavior === 'inclusive' ? 'tax included' : 'no tax added';
+export const taxText = (p: { tax_label: string | null; tax_rate_bps: number | null; tax_behavior: string; automatic_tax: boolean }) =>
+  p.automatic_tax ? 'tax is worked out at payment' : p.tax_rate_bps && p.tax_label ? `plus ${p.tax_label} ${percent(p.tax_rate_bps)}` : p.tax_behavior === 'inclusive' ? 'tax included' : 'no tax added';
 
 export interface PartnerPrice { offerId: string; sku: string; name: string; billing: string; unitAmount: number; rateBps: number; partnerAmount: number; tax: string; minQuantity: number; maxQuantity: number }
 
@@ -80,13 +81,15 @@ export interface PartnerPrice { offerId: string; sku: string; name: string; bill
 export async function partnerPrices(db: Db, config: Config, actor: Actor, partnerId: string): Promise<{ kind: PartnerKind; currency: string; prices: PartnerPrice[] }> {
   const ws = await openPartnerWorkspace(db, config, actor, partnerId);
   const [p] = await db<{ currency: string }[]>`SELECT currency FROM partners WHERE customer_id = ${partnerId}`;
-  const offers = await db<{ id: string; sku: string; name: string; billing: string; unit_amount: number; tax_label: string | null; tax_rate_bps: number | null; tax_behavior: string; min_quantity: number; max_quantity: number }[]>`
-    SELECT o.id, o.sku, o.name, o.billing, v.unit_amount, v.tax_label, v.tax_rate_bps, v.tax_behavior, o.min_quantity, o.max_quantity FROM offers o JOIN price_versions v ON v.offer_id = o.id AND v.status = 'active' AND v.currency = ${p!.currency}
+  const offers = await db<{ id: string; sku: string; name: string; billing: string; unit_amount: number; tax_label: string | null; tax_rate_bps: number | null; tax_behavior: string; automatic_tax: boolean; min_quantity: number; max_quantity: number }[]>`
+    SELECT o.id, o.sku, o.name, o.billing, v.unit_amount, v.tax_label, v.tax_rate_bps, v.tax_behavior, o.automatic_tax, o.min_quantity, o.max_quantity FROM offers o JOIN price_versions v ON v.offer_id = o.id AND v.status = 'active' AND v.currency = ${p!.currency}
       AND (v.effective_from IS NULL OR v.effective_from <= now()) AND (v.effective_until IS NULL OR v.effective_until > now())
     WHERE o.status = 'active' AND o.visibility = 'public' AND o.billing <> 'free' AND v.unit_amount > 0 AND (o.available_from IS NULL OR o.available_from <= now()) AND (o.available_until IS NULL OR o.available_until > now())
       ${ws.kind === 'reseller' ? db`AND o.billing = 'one_time'` : db``} ORDER BY o.name`;
+  // The store decides what is on sale, so partners are never quoted something nobody can buy.
+  const onSale = new Set((await listPublicCatalogue(db, new Date())).map((o) => o.sku));
   const prices: PartnerPrice[] = [];
-  for (const o of offers) {
+  for (const o of offers.filter((x) => onSale.has(x.sku))) {
     const rate = await rateForOffer(db, ws, o.id);
     if (rate === null) continue;
     const cut = o.unit_amount - wholesale(o.unit_amount, rate);

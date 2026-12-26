@@ -69,10 +69,10 @@ export async function submit(c: Client, from: string, action: string, form: Reco
   return decodeURIComponent(res.headers.get('location') ?? `status ${res.status}`);
 }
 /** An active offer priced the same in every store currency, plus 10% GST in Australian dollars. */
-export async function pricedOffer(sql: Sql, actor: Actor, sku: string, components: Record<string, unknown>[], amount: number, extra: Record<string, unknown> = {}): Promise<string> {
+export async function pricedOffer(sql: Sql, actor: Actor, sku: string, components: Record<string, unknown>[], amount: number, extra: Record<string, unknown> = {}, gst: number | null = 10): Promise<string> {
   const { id } = await makeOffer(sql, actor, sku, components, extra) as unknown as { id: string };
   await catalogue.createPriceSet(sql, actor, id, { recurringInterval: extra.billing === 'recurring' ? 'year' : null,
-    prices: catalogue.STORE_CURRENCIES.map((currency) => ({ currency, unitAmount: amount, ...(currency === 'aud' ? { taxRatePercent: 10, taxLabel: 'GST' } : {}) })) });
+    prices: catalogue.STORE_CURRENCIES.map((currency) => ({ currency, unitAmount: amount, ...(currency === 'aud' && gst ? { taxRatePercent: gst, taxLabel: 'GST' } : {}) })) });
   await catalogue.setOfferStatus(sql, actor, id, 'active', false);
   return id;
 }
