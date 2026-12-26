@@ -75,15 +75,18 @@ export async function rateForOffer(db: Db, partner: { id: string; kind: PartnerK
 export const taxText = (p: { tax_label: string | null; tax_rate_bps: number | null; tax_behavior: string; automatic_tax: boolean }) =>
   p.automatic_tax ? 'tax is worked out at payment' : p.tax_rate_bps && p.tax_label ? `plus ${p.tax_label} ${percent(p.tax_rate_bps)}` : p.tax_behavior === 'inclusive' ? 'tax included' : 'no tax added';
 
-export interface PartnerPrice { offerId: string; sku: string; name: string; billing: string; unitAmount: number; rateBps: number; partnerAmount: number; tax: string; minQuantity: number; maxQuantity: number }
+export interface PartnerPrice { offerId: string; sku: string; name: string; billing: string; unitAmount: number; rateBps: number; partnerAmount: number;
+  /** Commission on a price that includes tax we do not know yet: the real amount is a little lower. */
+  estimate: boolean; tax: string; minQuantity: number; maxQuantity: number }
 
 /** What this partner can sell, with its own rate. Resellers: one-time licences only, at their price. Others: their commission. */
 export async function partnerPrices(db: Db, config: Config, actor: Actor, partnerId: string): Promise<{ kind: PartnerKind; currency: string; prices: PartnerPrice[] }> {
   const ws = await openPartnerWorkspace(db, config, actor, partnerId);
   const [p] = await db<{ currency: string }[]>`SELECT currency FROM partners WHERE customer_id = ${partnerId}`;
   const offers = await db<{ id: string; sku: string; name: string; billing: string; unit_amount: number; tax_label: string | null; tax_rate_bps: number | null; tax_behavior: string; automatic_tax: boolean; min_quantity: number; max_quantity: number }[]>`
-    SELECT o.id, o.sku, o.name, o.billing, v.unit_amount, v.tax_label, v.tax_rate_bps, v.tax_behavior, o.automatic_tax, o.min_quantity, o.max_quantity FROM offers o JOIN price_versions v ON v.offer_id = o.id AND v.status = 'active' AND v.currency = ${p!.currency}
-      AND (v.effective_from IS NULL OR v.effective_from <= now()) AND (v.effective_until IS NULL OR v.effective_until > now())
+    SELECT o.id, o.sku, o.name, o.billing, v.unit_amount, v.tax_label, v.tax_rate_bps, v.tax_behavior, o.automatic_tax, o.min_quantity, o.max_quantity FROM offers o JOIN LATERAL (
+      SELECT * FROM price_versions WHERE offer_id = o.id AND status = 'active' AND currency = ${p!.currency} AND (effective_from IS NULL OR effective_from <= now()) AND (effective_until IS NULL OR effective_until > now())
+      ORDER BY created_at DESC LIMIT 1) v ON true -- the price checkout uses
     WHERE o.status = 'active' AND o.visibility = 'public' AND o.billing <> 'free' AND v.unit_amount > 0 AND (o.available_from IS NULL OR o.available_from <= now()) AND (o.available_until IS NULL OR o.available_until > now())
       ${ws.kind === 'reseller' ? db`AND o.billing = 'one_time' AND NOT o.automatic_tax` : db``} ORDER BY o.name`;
   // The store decides what is on sale, so partners are never quoted something nobody can buy.
@@ -94,6 +97,7 @@ export async function partnerPrices(db: Db, config: Config, actor: Actor, partne
     if (rate === null) continue;
     const cut = o.unit_amount - wholesale(o.unit_amount, rate);
     prices.push({ offerId: o.id, sku: o.sku, name: o.name, billing: o.billing, unitAmount: o.unit_amount, rateBps: rate, partnerAmount: ws.kind === 'reseller' ? o.unit_amount - cut : cut,
+      estimate: ws.kind !== 'reseller' && o.tax_behavior === 'inclusive' && !o.tax_rate_bps,
       tax: taxText(o), minQuantity: o.min_quantity, maxQuantity: o.max_quantity });
   }
   return { kind: ws.kind, currency: p!.currency, prices };
