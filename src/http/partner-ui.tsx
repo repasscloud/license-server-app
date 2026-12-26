@@ -6,8 +6,9 @@ import { Hono } from 'hono';
 import { requirePartnersEnabled } from '../services/access.ts';
 import * as grants from '../services/grants.ts';
 import * as orgs from '../services/organisations.ts';
+import * as partners from '../services/partners.ts';
 import * as ws from '../services/workspaces.ts';
-import { AccessPage, InvitationsPage, PartnerCustomerPage, PartnerHome } from '../views/partner.tsx';
+import { AccessPage, AgreementPage, ApplyPage, InvitationsPage, PartnerStatusPage, PartnerCustomerPage, PartnerHome } from '../views/partner.tsx';
 import type { AppEnv, Ctx } from './context.ts';
 import { back, guarded, mfaUrl, page } from './portal-page.tsx';
 import { strOrNull } from './session.ts';
@@ -17,7 +18,7 @@ const deps = (c: Ctx) => c.get('deps');
 const me = (c: Ctx) => c.get('actor');
 const freshMfa = (c: Ctx) => !!me(c).mfaAt && Date.now() - me(c).mfaAt!.getTime() < 14 * 60_000;
 
-for (const path of ['/partner/*', '/access', '/access/*', '/invitations', '/invitations/*', '/licenses/:id/unit'])
+for (const path of ['/partner/*', '/partner-application', '/access', '/access/*', '/invitations', '/invitations/*', '/licenses/:id/unit'])
   partnerUi.use(path, async (c, next) => (deps(c).config.partnersEnabled ? next() : c.redirect('/portal', 303)));
 
 partnerUi.use('/partner/*', async (c, next) => {
@@ -26,6 +27,33 @@ partnerUi.use('/partner/*', async (c, next) => {
 });
 
 const home = () => '/portal';
+// Nothing in the workspace opens until the partner is active and has accepted the current agreement.
+partnerUi.use('/partner/:pid/*', async (c, next) => {
+  const pid = c.req.param('pid')!;
+  const here = `/portal/partner/${pid}`;
+  let a;
+  try { a = await partners.partnerAgreement(deps(c).sql, deps(c).config, me(c), pid); } catch { return next(); } // reported as "not found" by the page itself
+  if (a.status !== 'approved') return page(c, a.name, <PartnerStatusPage name={a.name} status={a.status} supportEmail={deps(c).config.supportEmail} />);
+  if (!a.upToDate && new URL(c.req.url).pathname !== `${here}/agreement`) return c.redirect(`${here}/agreement`, 303);
+  return next();
+});
+partnerUi.get('/partner/:pid/agreement', guarded(async (c) => {
+  const a = await partners.partnerAgreement(deps(c).sql, deps(c).config, me(c), c.req.param('pid')!);
+  return page(c, a.current?.title ?? 'Agreement', <AgreementPage a={a} partnerId={c.req.param('pid')!} csrf={c.get('csrf')} />);
+}, home));
+partnerUi.post('/partner/:pid/agreement', guarded(async (c, f) => {
+  const here = `/portal/partner/${c.req.param('pid')}`;
+  if (f.agree !== 'yes') return back(c, 'Tick the box to accept the agreement.', 'err', `${here}/agreement`);
+  await partners.acceptAgreement(deps(c).sql, deps(c).config, me(c), c.req.param('pid')!, f.agreementId ?? '', f.name ?? '');
+  return back(c, 'Thank you. Your agreement is recorded.', 'ok', here);
+}, (c) => `/portal/partner/${c.req.param('pid')}/agreement`));
+
+partnerUi.get('/partner-application', guarded(async (c) => page(c, 'Become a partner', <ApplyPage organisations={await orgs.managedOrganisations(deps(c).sql, me(c))} csrf={c.get('csrf')} supportEmail={deps(c).config.supportEmail} />), home));
+partnerUi.post('/partner-application', guarded(async (c, f) => {
+  const r = await partners.applyAsPartner(deps(c).sql, deps(c).config, me(c), f.organisation && f.organisation !== 'new' ? { customerId: f.organisation } : { create: { name: f.name ?? '', country: f.country ?? '', taxId: f.taxId ?? '' } },
+    { kind: f.kind, supportEmail: f.supportEmail ?? '', about: f.about ?? '', website: f.website });
+  return back(c, 'Application sent. We will email you when we have decided.', 'ok', me(c).mfaAt ? `/portal/partner/${r.partnerId}` : '/portal');
+}, () => '/portal/partner-application'));
 partnerUi.get('/partner/:pid', guarded(async (c) => {
   const pid = c.req.param('pid')!;
   const { sql, config } = deps(c);

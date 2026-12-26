@@ -31,6 +31,7 @@ import * as stripeSync from '../services/stripe-sync.ts';
 import { DetailDialog } from '../views/dialog.tsx';
 import { billingLabel, Fact, Facts, Id, limitLabel, termLabel, words } from '../views/console.tsx';
 import { Badge, Csrf, fmt, Layout, money } from '../views/layout.tsx';
+import { partnerAdmin } from './admin-partners.tsx';
 import { type AppEnv, type Ctx, kickEmailDispatch, logError, pdfResponse, toAppError } from './context.ts';
 import { bool, clearSessionCookie, csrfGuard, formData, loadSession, numOrNull, setSessionCookie, strOrNull, type RealmSession } from './session.ts';
 
@@ -140,7 +141,7 @@ adminUi.post('/auth/verify', async (c) => {
 /** What each page needs, matching the admin API. Changes are checked again by the services. */
 const READS: ReadonlyArray<readonly [string, Permission]> = [
   ['/admin/products', 'products:read'], ['/admin/majors', 'products:read'], ['/admin/offers', 'products:read'], ['/admin/catalogue', 'products:read'],
-  ['/admin/orders', 'checkouts:read'], ['/admin/customers', 'customers:read'], ['/admin/invoices', 'customers:read'], ['/admin/licenses', 'licenses:read'],
+  ['/admin/orders', 'checkouts:read'], ['/admin/customers', 'customers:read'], ['/admin/invoices', 'customers:read'], ['/admin/partners', 'partners:read'], ['/admin/licenses', 'licenses:read'],
   ['/admin/billing', 'webhooks:read'], ['/admin/email', 'email:read'], ['/admin/keys', 'signing_keys:read_public'], ['/admin/audit', 'audit:read'],
 ];
 
@@ -804,6 +805,8 @@ adminUi.get('/orders/:id', action(async (c) => {
 // --------------------------------------------------------------------------------------------
 // Customers
 // --------------------------------------------------------------------------------------------
+
+partnerAdmin(adminUi, { render, action, back, can });
 
 adminUi.get('/customers', async (c) => {
   const rows = await customers.listCustomers(c.get('deps').sql, { search: c.req.query('q'), limit: 100 });

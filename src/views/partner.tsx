@@ -3,15 +3,17 @@
 
 import { COUNTRIES } from '../lib/countries.ts';
 import { longDate } from '../lib/dates.ts';
+import { KIND_TEXT, type PartnerKind } from '../services/access.ts';
+import type { partnerAgreement } from '../services/partners.ts';
 import type { myInvitations } from '../services/organisations.ts';
 import type { AccessOverview, partnerCustomer, partnerCustomers } from '../services/workspaces.ts';
+import { AgreementText } from './agreement.tsx';
 import { Csrf } from './layout.tsx';
 import { LicenceCard, type PortalDevice } from './portal.tsx';
 
-const LEVELS = [['view', 'See licence details'], ['support', 'Also download files and release devices'], ['manage', 'Also see and change activation keys']] as const;
+const LEVELS = [['view', 'See licence details'], ['support', 'See details, download files and release devices'], ['manage', 'Do all of that and change activation keys']] as const;
 const LEVEL_TEXT: Record<string, string> = { view: 'can see licence details', support: 'can download files and release devices', manage: 'can manage licences, including activation keys' };
 const ASK_SCOPE: Record<string, string> = { organisation: 'every licence', unit: 'one region', licence: 'chosen licences' };
-export const KIND_TEXT: Record<string, string> = { referral: 'Referral Partner', sales: 'Authorised Sales Partner', reseller: 'Authorised Reseller' };
 
 const Levels = ({ id, name, value, none, label }: { id: string; name: string; value?: string; none?: boolean; label?: string }) => (
   <select id={id} name={name} aria-label={label}>{none ? <option value="none" selected={value === 'none'}>Nothing</option> : null}{LEVELS.map(([v, t]) => <option value={v} selected={v === value}>{t}</option>)}</select>);
@@ -19,10 +21,10 @@ const Post = ({ action, csrf, label, danger }: { action: string; csrf: string; l
   <form class="inline" method="post" action={action}><Csrf token={csrf} /><button class={danger ? 'danger' : 'secondary'} type="submit">{label}</button></form>);
 
 type Lists = Awaited<ReturnType<typeof partnerCustomers>>;
-export const PartnerHome = ({ w, customers, invitations, csrf }: { w: { id: string; name: string; kind: string; role: string } ; csrf: string } & Lists) => {
+export const PartnerHome = ({ w, customers, invitations, csrf }: { w: { id: string; name: string; kind: PartnerKind; role: string }; csrf: string } & Lists) => {
   const manage = w.role === 'owner' || w.role === 'admin';
   return <>
-    <div class="page-head"><div><h1>{w.name}</h1><p class="muted">{KIND_TEXT[w.kind]}</p></div></div>
+    <div class="page-head"><div><h1>{w.name}</h1><p class="muted">{KIND_TEXT[w.kind]} · <a href={`/portal/partner/${w.id}/agreement`}>Agreement</a></p></div></div>
     <section class="card"><h2>Customers</h2>
       {customers.length ? <div class="table-wrap"><table><thead><tr><th>Customer</th><th>Licences you can see</th><th>Since</th></tr></thead><tbody>
         {customers.map((c) => <tr><td><a href={`/portal/partner/${w.id}/customers/${c.customer_id}`}>{c.name}</a>{c.waiting ? <span class="muted"> · request waiting</span> : null}</td><td>{c.licences}</td><td class="nowrap">{longDate(c.since)}</td></tr>)}
@@ -61,12 +63,12 @@ export const PartnerCustomerPage = ({ d, customerId, devices, csrf, supportEmail
 export const AccessPage = ({ views, csrf, fresh }: { views: AccessOverview[]; csrf: string; fresh: boolean }) => <>
   <h1>Partners and access</h1>
   <p class="muted">See who can reach your licences, and change it. Partners never see your invoices or people.</p>
-  <p><a href="/portal/invitations">Invitations from partners</a></p>
+  <p><a href="/portal/invitations">Invitations from partners</a> · <a href="/portal/partner-application">Become a partner</a></p>
   {views.length ? null : <p>You do not manage an organisation yet. Accepting an invitation lets you create one.</p>}
   {views.map((v) => <section class="account"><div class="page-head"><h2>{v.name}</h2></div>
     {v.grants.filter((g) => g.status === 'requested').map((g) => <article class="card" aria-labelledby={`g-${g.id}`}>
       <h3 id={`g-${g.id}`}>{g.partner_name} asks for access</h3>
-      <p>{g.asked_by} asks for {ASK_SCOPE[g.requested_scope]}. They want to: {LEVELS.find(([l]) => l === g.requested_level)![1].toLowerCase()}.</p><p>Reason: {g.reason}</p>
+      <p>{g.asked_by} asks to {LEVELS.find(([l]) => l === g.requested_level)![1].toLowerCase()}, for {ASK_SCOPE[g.requested_scope]}.</p><p>Reason: {g.reason}</p>
       {fresh ? <form method="post" action={`/portal/access/grants/${g.id}/approve`}><Csrf token={csrf} />
         <fieldset><legend>Allow access to</legend>
           <p><label><input type="radio" name="scope" value="licence" checked={g.requested_scope === 'licence'} required /> The licences ticked here</label></p>
@@ -108,3 +110,47 @@ export const InvitationsPage = ({ invitations, organisations, who, csrf }: { inv
       <button type="submit">Accept</button></form>
     <Post action={`/portal/invitations/${i.id}/decline`} csrf={csrf} label="Decline" /></section>; })}
 </>;
+
+export const ApplyPage = ({ organisations, csrf, supportEmail }: { organisations: { customerId: string; name: string }[]; csrf: string; supportEmail: string }) => <>
+  <h1>Become a partner</h1>
+  <p>Sell or recommend RePass Cloud software. We review every application and email you the answer.</p>
+  <form class="card" method="post" action="/portal/partner-application"><Csrf token={csrf} />
+    <fieldset><legend>How do you want to work with us?</legend>
+      {([['referral', 'You introduce customers. They buy from us, and you earn a commission.'], ['sales', 'You help customers choose and install. They buy from us, and you earn a higher commission.'], ['reseller', 'You buy at a discount, set your own prices and invoice your customers yourself.']] as const).map(([k, t]) =>
+        <p><label><input type="radio" name="kind" value={k} required /> <span><strong>{KIND_TEXT[k]}.</strong> {t}</span></label></p>)}</fieldset>
+    <fieldset><legend>Which organisation is applying?</legend>
+      {organisations.map((o) => <p><label><input type="radio" name="organisation" value={o.customerId} required /> {o.name}</label></p>)}
+      <p><label><input type="radio" name="organisation" value="new" checked={!organisations.length} required /> A new organisation:</label></p>
+      <div class="row"><div><label for="ap-n">Legal name</label><input id="ap-n" name="name" maxlength={200} autocomplete="organization" /></div><div><label for="ap-c">Country</label><select id="ap-c" name="country">{COUNTRIES.map((c) => <option value={c.code} selected={c.code === 'AU'}>{c.name}</option>)}</select></div>
+        <div><label for="ap-t">ABN or tax number</label><input id="ap-t" name="taxId" maxlength={64} /></div></div></fieldset>
+    <div class="row"><div><label for="ap-s">Support email your customers can use</label><input id="ap-s" name="supportEmail" type="email" required /></div><div><label for="ap-w">Website (optional)</label><input id="ap-w" name="website" type="url" placeholder="https://" /></div></div>
+    <label for="ap-a">About your business and your customers</label><textarea id="ap-a" name="about" rows={5} required minlength={10} maxlength={2000}></textarea>
+    <p class="muted">You will need an authenticator app, and must accept a partner agreement once approved. Questions: <a href={`mailto:${supportEmail}`}>{supportEmail}</a></p>
+    <button type="submit">Send application</button></form>
+</>;
+
+const STATUS_TEXT: Record<string, [string, string]> = {
+  applied: ['We are reviewing your application', 'We will email you when we have decided. You do not need to do anything now.'],
+  rejected: ['Your application was not approved', 'You can apply again when your situation changes.'],
+  suspended: ['Your partner account is suspended', 'You cannot use the workspace for now. Your customers\' licences keep working.'],
+  terminated: ['Your partner account has ended', 'Your customers\' licences keep working. They can ask us or another partner for help.'],
+};
+export const PartnerStatusPage = ({ name, status, supportEmail }: { name: string; status: string; supportEmail: string }) => <div class="card"><p class="muted">{name}</p><h1>{STATUS_TEXT[status]?.[0] ?? status}</h1><p>{STATUS_TEXT[status]?.[1]}</p><p>Questions? <a href={`mailto:${supportEmail}`}>{supportEmail}</a></p></div>;
+
+type AgreementView = Awaited<ReturnType<typeof partnerAgreement>>;
+export const AgreementPage = ({ a, partnerId, csrf }: { a: AgreementView; partnerId: string; csrf: string }) => {
+  if (!a.current) return <div class="card"><h1>The agreement is not ready yet</h1><p>We will email you when you can accept it.</p></div>;
+  const manage = a.role === 'owner' || a.role === 'admin';
+  const before = a.accepted.find((x) => x.agreement_id !== a.current!.id);
+  return <>
+    {a.upToDate ? <p><a href={`/portal/partner/${partnerId}`}>← {a.name}</a></p> : null}
+    <div class="card"><h1>{a.current.title}</h1><p class="muted">For {a.name}. Version {a.current.version}, published {longDate(a.current.published_at!)}.</p>
+      {!a.upToDate && before ? <p><strong>We updated this agreement.</strong> {a.current.changes ? `What changed: ${a.current.changes}` : ''}</p> : null}
+      <AgreementText body={a.current.body} /></div>
+    {a.upToDate ? <p>Accepted by {a.accepted.find((x) => x.agreement_id === a.current!.id)!.accepted_name} on {longDate(a.accepted.find((x) => x.agreement_id === a.current!.id)!.accepted_at)}.</p>
+      : manage ? <form class="card" method="post" action={`/portal/partner/${partnerId}/agreement`}><Csrf token={csrf} /><input type="hidden" name="agreementId" value={a.current.id} />
+        <h2>Accept for {a.name}</h2><p><label class="check"><input type="checkbox" name="agree" value="yes" required /> <span>I have read this agreement, accept it for {a.name}, and am allowed to do so.</span></label></p>
+        <label for="ag-name">Your full name</label><input id="ag-name" name="name" required minlength={2} maxlength={200} autocomplete="name" /><button type="submit">Accept</button></form>
+      : <p class="card">An owner or administrator of {a.name} needs to accept this before your team can continue.</p>}
+  </>;
+};

@@ -8,7 +8,7 @@ import type { Permission } from '../auth/permissions.ts';
 const ADMIN_NAV: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, string, Permission?]>]> = [
   ['Today', [['/admin', 'Overview']]],
   ['Catalogue', [['/admin/products', 'Products', 'products:read'], ['/admin/offers', 'Offers', 'products:read'], ['/admin/catalogue/imports', 'Import', 'products:write']]],
-  ['Sales', [['/admin/orders', 'Orders', 'checkouts:read'], ['/admin/customers', 'Customers', 'customers:read'], ['/admin/licenses', 'Licences', 'licenses:read']]],
+  ['Sales', [['/admin/orders', 'Orders', 'checkouts:read'], ['/admin/customers', 'Customers', 'customers:read'], ['/admin/licenses', 'Licences', 'licenses:read'], ['/admin/partners', 'Partners', 'partners:read']]],
   ['System', [['/admin/billing', 'Payments', 'webhooks:read'], ['/admin/email', 'Email', 'email:read'], ['/admin/keys', 'Signing keys', 'signing_keys:read_public'], ['/admin/access', 'Access'], ['/admin/audit', 'Audit', 'audit:read']]],
 ];
 

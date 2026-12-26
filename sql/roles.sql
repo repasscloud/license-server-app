@@ -29,7 +29,7 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO repass_runtime;
 
 -- Append-only history: insert/select only.
 REVOKE UPDATE ON audit_events, license_issuances, transfer_events, revocations, key_lifecycle_events,
-  entitlement_policy_snapshots, purchase_lines, access_grant_licences, partner_licence_access FROM repass_runtime;
+  entitlement_policy_snapshots, purchase_lines, access_grant_licences, partner_agreement_acceptances, partner_licence_access FROM repass_runtime;
 
 REVOKE INSERT ON partner_licence_access FROM repass_runtime; -- a view
 

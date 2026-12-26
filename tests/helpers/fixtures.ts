@@ -1,4 +1,5 @@
 // Test fixtures. Uses the PUBLIC test-vector seeds for signing keys (never for production).
+import { ALL_PERMISSIONS } from '../../src/auth/permissions.ts';
 import { readFileSync } from 'node:fs';
 import { loadConfig, type Config, type Env } from '../../src/config.ts';
 import type { SignatureAlgorithm } from '../../src/crypto/algorithms.ts';
@@ -42,13 +43,7 @@ export function testConfig(overrides: Partial<Env> = {}): { env: Env; config: Co
   return { env, config: loadConfig(env) };
 }
 
-const ALL = [
-  'products:read', 'products:write', 'prices:read', 'prices:write', 'stripe:sync', 'customers:read', 'customers:write',
-  'entitlements:read', 'entitlements:issue', 'entitlements:revoke', 'licenses:read', 'licenses:issue', 'licenses:renew',
-  'activations:read', 'activations:release', 'transfers:write', 'subscriptions:read', 'subscriptions:manage', 'checkouts:read',
-  'signing_keys:read_public', 'signing_keys:manage', 'email:read', 'email:retry', 'email:templates', 'webhooks:read',
-  'webhooks:reconcile', 'audit:read', 'tokens:manage', 'admins:manage',
-];
+const ALL = ALL_PERMISSIONS;
 
 export function superActor(): Actor {
   return { type: 'admin', id: 'adm_test', label: 'test-admin', permissions: new Set(ALL), mfaAt: new Date() };
