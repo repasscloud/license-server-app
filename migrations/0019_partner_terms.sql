@@ -25,6 +25,7 @@ CREATE TABLE partner_entries (
   amount      bigint NOT NULL,                          -- in minor units; what it takes off the order
   reference   text NOT NULL CHECK (length(reference) BETWEEN 1 AND 200),
   corrects    text UNIQUE REFERENCES partner_entries(id),   -- the payment this takes back, once
+  livemode    boolean NOT NULL,                         -- as the order: test money never settles a real invoice
   created_by  text NOT NULL,
   created_at  timestamptz NOT NULL DEFAULT now(),
   CHECK (CASE WHEN kind = 'correction' THEN amount < 0 AND corrects IS NOT NULL ELSE amount > 0 AND corrects IS NULL END)

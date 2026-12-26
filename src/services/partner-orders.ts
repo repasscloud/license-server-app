@@ -183,9 +183,9 @@ export async function lockInvoiced(tx: Tx, orderId: string): Promise<OrderRow & 
   const [b] = await tx<{ owed: number }[]>`SELECT owed FROM partner_order_balances WHERE order_id = ${orderId}`;
   return { ...o!, owed: b!.owed };
 }
-export async function addEntry(tx: Tx, actor: Actor, o: { id: string; partner_id: string; currency: string }, e: { kind: 'payment' | 'correction' | 'cancelled'; amount: number; reference: string; corrects?: string }): Promise<string> {
+export async function addEntry(tx: Tx, actor: Actor, o: { id: string; partner_id: string; currency: string; livemode: boolean }, e: { kind: 'payment' | 'correction' | 'cancelled'; amount: number; reference: string; corrects?: string }): Promise<string> {
   const id = newId('ple');
-  await tx`INSERT INTO partner_entries (id, partner_id, order_id, kind, currency, amount, reference, corrects, created_by) VALUES (${id}, ${o.partner_id}, ${o.id}, ${e.kind}, ${o.currency}, ${e.amount}, ${e.reference}, ${e.corrects ?? null}, ${actor.label})`;
+  await tx`INSERT INTO partner_entries (id, partner_id, order_id, kind, currency, amount, reference, corrects, livemode, created_by) VALUES (${id}, ${o.partner_id}, ${o.id}, ${e.kind}, ${o.currency}, ${e.amount}, ${e.reference}, ${e.corrects ?? null}, ${o.livemode}, ${actor.label})`;
   return id;
 }
 /** What a reseller owes on its invoices, and how much of it is late. */
