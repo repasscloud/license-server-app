@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import type { Config } from '../config.ts';
 import { retryDeadlock, type Db, type Sql, type Tx } from '../db/client.ts';
-import { AppError, conflict, notFound } from '../lib/errors.ts';
+import { conflict, notFound } from '../lib/errors.ts';
 import { newId } from '../lib/ids.ts';
 import { MANAGERS, requireFreshMfa, requireMembership, requirePartnersEnabled } from './access.ts';
 import { requirePermission, type Actor } from './actor.ts';
@@ -13,12 +13,13 @@ import { emailManagers } from './grants.ts';
 import { lockReplacementChains } from './licensing.ts';
 
 type Duty = 'support' | 'renewals';
-const DUTY_TEXT: Record<Duty, string> = { support: 'support', renewals: 'renewals' };
+const DUTY_TEXT: Record<Duty | 'both', string> = { support: 'support', renewals: 'renewals', both: 'support and renewals' };
 const VENDOR = 'RePass Cloud';
 const reasonText = z.string().trim().min(1, 'Say why').max(500);
 
 export const MoveInput = z.object({
-  duty: z.enum(['support', 'renewals']),
+  /** `both` hands over the whole licence, as when a customer changes partner. */
+  duty: z.enum(['support', 'renewals', 'both']),
   /** A partner the customer already works with, or `direct` for RePass Cloud. */
   to: z.string().min(1),
   licenseIds: z.array(z.string()).min(1, 'Choose at least one licence').max(500),
@@ -38,7 +39,7 @@ async function assign(tx: Tx, actor: Actor, duty: Duty, entitlementIds: string[]
   return [...moved];
 }
 
-/** The customer chooses who supports, or renews, some of its licences. Moving one never moves the other. */
+/** The customer chooses who supports, or renews, some of its licences, or both at once. Past sales and commission never move. */
 export async function moveDuty(sql: Sql, config: Config, actor: Actor, customerId: string, raw: unknown): Promise<{ moved: number }> {
   requirePartnersEnabled(config);
   const input = MoveInput.parse(raw);
@@ -50,26 +51,33 @@ export async function moveDuty(sql: Sql, config: Config, actor: Actor, customerI
       const [p] = await tx<{ status: string; kind: string }[]>`SELECT CASE WHEN c.status = 'active' THEN p.status ELSE c.status END AS status, p.kind FROM partner_relationships r JOIN partners p ON p.customer_id = r.partner_id JOIN customers c ON c.id = r.partner_id WHERE r.partner_id = ${to} AND r.customer_id = ${customerId} AND r.status = 'active' FOR SHARE OF r, p`;
       if (!p) throw notFound('Partner');
       if (p.status !== 'approved') throw conflict('This partner is not active at the moment');
-      if (input.duty === 'renewals' && p.kind !== 'reseller') throw new AppError('invalid_request', 'Only resellers can renew licences. With this partner you buy from us directly.');
     }
     const ids = [...new Set(input.licenseIds)];
-    const ents = await tx<{ id: string; license_id: string }[]>`SELECT e.id, l.id AS license_id FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE e.customer_id = ${customerId} AND l.id IN (SELECT jsonb_array_elements_text(${tx.json(ids)}::jsonb))`;
+    const find = (l: string[]) => tx<{ id: string; license_id: string }[]>`SELECT e.id, l.id AS license_id FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE e.customer_id = ${customerId} AND l.id IN (SELECT jsonb_array_elements_text(${tx.json(l)}::jsonb))`;
+    const ents = [...await find(ids)];
     if (ents.length !== ids.length) throw notFound('Licence');
-    // Licences that these replaced, or that replaced them, follow: restoring an old one must not undo the customer's decision.
-    const chain = await lockReplacementChains(tx, ids);
-    const moved = (await assign(tx, actor, input.duty, chain.map((e) => e.entitlement_id), to, 'customer', input.reason)).filter((m) => ents.some((e) => e.id === m.id));
+    const moved: { id: string; from: string | null }[] = [];
+    for (const duty of input.duty === 'both' ? ['support', 'renewals'] as const : [input.duty]) {
+      // One payment renews every licence of a subscription, so their renewals move together.
+      const paid = duty === 'renewals' ? await tx<{ id: string; license_id: string }[]>`SELECT e.id, l.id AS license_id FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE e.customer_id = ${customerId} AND e.subscription_id IN (SELECT x.subscription_id FROM entitlements x JOIN licenses y ON y.entitlement_id = x.id WHERE y.id IN (SELECT jsonb_array_elements_text(${tx.json(ids)}::jsonb)))` : [];
+      for (const e of paid) if (!ents.some((x) => x.id === e.id)) ents.push(e);
+      // Licences that these replaced, or that replaced them, follow: restoring an old one must not undo the customer's decision.
+      const chain = await lockReplacementChains(tx, [...new Set([...ids, ...paid.map((e) => e.license_id)])]);
+      const now = (await assign(tx, actor, duty, chain.map((e) => e.entitlement_id), to, 'customer', input.reason)).filter((m) => ents.some((e) => e.id === m.id));
+      if (now.length) await audit(tx, actor, { action: `licence.${duty}_moved`, resourceType: 'customer', resourceId: customerId, detail: { to: to ?? 'direct', from: [...new Set(now.map((m) => m.from ?? 'direct'))], licenseIds: now.map((m) => ents.find((e) => e.id === m.id)!.license_id), reason: input.reason } });
+      for (const m of now) if (!moved.some((x) => x.id === m.id && x.from === m.from)) moved.push(m);
+    }
     if (!moved.length) throw conflict('Nothing to change: they already look after these licences');
-    const licences = moved.map((m) => ents.find((e) => e.id === m.id)!.license_id);
-    await audit(tx, actor, { action: `licence.${input.duty}_moved`, resourceType: 'customer', resourceId: customerId, detail: { to: to ?? 'direct', from: [...new Set(moved.map((m) => m.from ?? 'direct'))], licenseIds: licences, reason: input.reason } });
     const key = `licence_handover:${newId('req')}`, toName = await nameOf(tx, to), organisationName = await nameOf(tx, customerId);
+    const one = (rows: typeof moved) => [...new Set(rows.map((r) => r.id))];
     const send = async (who: string, rows: typeof moved, from: string, now: string) => emailManagers(tx, config, who, `${key}:${who}`, 'licence_handover', {
-      duty: DUTY_TEXT[input.duty], organisationName, count: rows.length === 1 ? 'one licence' : `${rows.length} licences`, fromName: from, toName: now, licenceIds: rows.map((r) => ents.find((e) => e.id === r.id)!.license_id).join(', ') });
+      duty: DUTY_TEXT[input.duty], organisationName, count: one(rows).length === 1 ? 'one licence' : `${one(rows).length} licences`, fromName: from, toName: now, licenceIds: one(rows).map((r) => ents.find((e) => e.id === r)!.license_id).join(', ') });
     const before = [...new Set(moved.map((m) => m.from))];
     await send(customerId, moved, (await Promise.all(before.map((b) => nameOf(tx, b)))).join(', '), toName);
     // A partner hears about its own licences only, and never who came before or after it.
     if (to) await send(to, moved, 'someone else', toName);
     for (const b of before) if (b) await send(b, moved.filter((m) => m.from === b), await nameOf(tx, b), 'someone else');
-    return { moved: moved.length };
+    return { moved: one(moved).length };
   }));
 }
 
@@ -108,12 +116,12 @@ export async function endRelationship(sql: Sql, config: Config, actor: Actor, wh
   }));
 }
 
-/** Only resellers can renew. A partner that stops being one hands its renewals to us. The caller holds the partner's row. */
-export async function returnRenewals(tx: Tx, actor: Actor, partnerId: string): Promise<void> {
+/** A partner that ended, or stopped being a reseller, hands its renewals to us. The caller holds the partner's row. */
+export async function returnRenewals(tx: Tx, actor: Actor, partnerId: string, why = 'This partner no longer sells licences itself'): Promise<void> {
   for (;;) {
     const rows = await tx<{ id: string }[]>`SELECT id FROM entitlements WHERE renewal_by = ${partnerId}`;
     if (!rows.length) return;
-    await assign(tx, actor, 'renewals', rows.map((r) => r.id), null, 'staff', 'This partner no longer sells licences itself', partnerId);
+    await assign(tx, actor, 'renewals', rows.map((r) => r.id), null, 'staff', why, partnerId);
   }
 }
 
@@ -121,6 +129,7 @@ export async function returnRenewals(tx: Tx, actor: Actor, partnerId: string): P
 export async function endAllRelationships(tx: Tx, config: Config, actor: Actor, partnerId: string, reason: string): Promise<number> {
   const rels = await tx<{ id: string; partner_id: string; customer_id: string }[]>`SELECT id, partner_id, customer_id FROM partner_relationships WHERE partner_id = ${partnerId} AND status = 'active' ORDER BY id FOR UPDATE`;
   for (const r of rels) await close(tx, config, actor, r, 'staff', reason);
+  await returnRenewals(tx, actor, partnerId, reason);
   await tx`UPDATE partner_invitations SET status = 'cancelled' WHERE partner_id = ${partnerId} AND status = 'pending'`;
   return rels.length;
 }

@@ -35,7 +35,7 @@ const buy = async (who: Actor, partner: string, customer = health) => {
 const list = () => listCustomerEntitlements(sql, health);
 const lic = async (id: string) => (await list()).find((l) => l.license_id === id)!;
 const sees = async (who: Actor, partner: string) => (await partnerCustomer(sql, config, who, partner, health)).licences.map((l) => l.license_id).sort();
-const move = (what: 'support' | 'renewals', to: string, ids: string[], who = hana) => handover.moveDuty(sql, config, who, health, { duty: what, to, licenseIds: ids, reason: 'New help desk' });
+const move = (what: 'support' | 'renewals' | 'both', to: string, ids: string[], who = hana) => handover.moveDuty(sql, config, who, health, { duty: what, to, licenseIds: ids, reason: 'New help desk' });
 
 beforeAll(async () => {
   let url: string;
@@ -77,14 +77,15 @@ describe('moving a duty', () => {
     expect((await lastEmail(sql, config, 'licence_handover'))!.vars.duty).toMatch(/support/);
     expect((await sql`SELECT 1 FROM audit_events WHERE action = 'licence.support_moved' AND resource_id = ${health}`)).toHaveLength(1);
   });
-  it('renewals move on their own, only to a reseller, and give no access', async () => {
+  it('renewals move on their own, to any partner, and give no access', async () => {
     await move('renewals', B, [one]);
     expect(await lic(one)).toMatchObject({ renewal_by: B, support_email: 'help@a.example' });
     expect(await sees(bo, B)).toEqual([]);
     const sales = await approvedPartner(sql, 'Sales', bo, 'sales');
     await relate(sql, sales, health);
-    await expect(move('renewals', sales, [one])).rejects.toThrow(/only resellers/i);
-    await move('support', sales, [one]);
+    await move('both', sales, [one]);
+    expect(await lic(one)).toMatchObject({ supplied_by: A, support_by: sales, renewal_by: sales, renewal_name: 'RePass Cloud, through Sales' });
+    expect(await lastEmail(sql, config, 'licence_handover')).toMatchObject({ vars: { duty: 'support and renewals', count: 'one licence' } });
     await move('renewals', 'direct', [one]);
     expect(await lic(one)).toMatchObject({ renewal_by: null });
   });

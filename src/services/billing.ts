@@ -16,7 +16,7 @@
 import type { Config } from '../config.ts';
 import type { Db, Sql, Tx } from '../db/client.ts';
 import { editionLabel } from '../lib/editions.ts';
-import { recordCommission } from './commissions.ts';
+import { recordCommission, renewalManagersAt, renewalReferral, renewedFrom } from './commissions.ts';
 import { EffectivePolicySchema, type EffectivePolicy } from '../domain/policy.ts';
 import { StripeClient, StripeError, verifyStripeSignature, WebhookSignatureError, type VerifiedStripeEvent } from '../integrations/stripe.ts';
 import { z } from 'zod';
@@ -269,7 +269,11 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
     await tx`INSERT INTO purchase_lines (id, purchase_id, position, offer_id, price_version_id, quantity, currency, unit_amount, snapshot)
              VALUES (${lineId}, ${purchaseId}, 0, ${chk.snapshot.offer.id}, ${chk.snapshot.price.id}, ${chk.quantity}, ${chk.currency}, ${chk.snapshot.price.unitAmount}, ${tx.json(chk.snapshot as never)})`;
 
-    if (chk.snapshot.referral) await recordCommission(tx, actor, chk.snapshot.referral, { purchaseId, livemode, currency: chk.currency, total: session.amount_total ?? chk.expected_subtotal, tax: session.total_details?.amount_tax ?? 0 }, now);
+    // A code on the order decides. Without one, buying the same product again renews the licence, for the partner that manages it.
+    const productIds = [...new Set(chk.snapshot.components.map((c) => c.policy.product.id))];
+    const manager = chk.snapshot.referral || chk.snapshot.codeGiven ? null : await renewedFrom(tx, customerId, productIds, livemode, now);
+    const seller = chk.snapshot.referral ?? (manager ? await renewalReferral(tx, actor, manager, customerId, chk.snapshot.offer.id) : null);
+    if (seller) await recordCommission(tx, actor, seller, { purchaseId, renewal: !!manager, livemode, currency: chk.currency, total: session.amount_total ?? chk.expected_subtotal, tax: session.total_details?.amount_tax ?? 0 }, now);
 
     let subscriptionId: string | null = null;
     let periodEnd: Date | null = null;
@@ -295,6 +299,9 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
       const [major] = await tx<{ install_instructions: string }[]>`SELECT install_instructions FROM product_majors WHERE id = ${policy.major.id}`;
       items.push({ policy, licenseId: ent.licenseId, activationKey: ent.activationKey, expiresAt: computeExpiry(policy, now, periodEnd), installInstructions: major!.install_instructions });
     }
+    // Whoever managed the renewals keeps them, also when it could not earn on this one.
+    const renewals = seller?.partnerId ?? manager;
+    if (renewals) await tx`UPDATE entitlements SET renewal_by = ${renewals} WHERE purchase_line_id = ${lineId}`;
     await tx`UPDATE checkouts SET status = 'completed', completed_at = now(), failure_reason = NULL, customer_id = ${customerId} WHERE id = ${checkoutId}`;
     await clearAlerts(tx, actor, checkoutId, 'delivered');
     await audit(tx, actor, { action: 'purchase.completed', resourceType: 'purchase', resourceId: purchaseId, detail: { checkoutId, customerId, amountTotal: session.amount_total, currency: chk.currency, licenseIds: items.map((i) => i.licenseId) } });
@@ -595,6 +602,12 @@ export async function handleInvoice(sql: Sql, config: Config, stripe: StripeClie
       const [orig] = await tx<{ snapshot: CheckoutSnapshot | null }[]>`
         SELECT k.snapshot FROM subscriptions s LEFT JOIN checkouts k ON k.id = s.checkout_id WHERE s.id = ${sub.id}`;
       const sp = orig?.snapshot?.price;
+      // Licences paid in one subscription always move together, so there is one partner at most.
+      // It may be handled long after it was paid. Stripe gives whole seconds, so the end of that second counts.
+      const paid = new Date(Math.min(Date.now(), ((inv.status_transitions?.paid_at ?? Infinity) + 1) * 1000 - 1));
+      const [manager, ...others] = await renewalManagersAt(tx, ents.map((e) => e.id), paid);
+      const seller = manager && !others.length && orig?.snapshot ? await renewalReferral(tx, actor, manager, sub.customer_id, orig.snapshot.offer.id, paid) : null;
+      if (seller) await recordCommission(tx, actor, seller, { invoiceId: String(applied[0]!.id), renewal: true, livemode: inv.livemode ?? false, currency: inv.currency, total: inv.amount_paid, tax }, paid);
       const summary = orig?.snapshot?.offer.name ?? [...new Set(ents.map((e) => e.product))].join(', ');
       const period = `Service period ${new Date((inv.lines?.data?.[0]?.period?.start ?? 0) * 1000).toISOString().slice(0, 10)} to ${periodEnd.toISOString().slice(0, 10)}`;
       const lines = (inv.lines?.data ?? []).filter((l) => (l.amount ?? 0) > 0).map((l) => {
@@ -690,6 +703,13 @@ async function applyPaymentReversal(tx: Tx, config: Config, actor: Actor, rows: 
   return out;
 }
 
+/** A refund or dispute can arrive before the renewal it belongs to. Then it must wait, or the renewal would count as fully paid. */
+async function waitForRenewal(tx: Tx, stripe: StripeClient, stripeInvoiceId: string | null): Promise<void> {
+  if (!stripeInvoiceId || (await tx`SELECT 1 FROM invoices WHERE stripe_invoice_id = ${stripeInvoiceId}`).length) return;
+  const subId = invoiceSubscriptionId(await stripe.request<StripeInvoice>('GET', `/v1/invoices/${stripeInvoiceId}`));
+  if (subId && (await tx`SELECT 1 FROM subscriptions WHERE stripe_subscription_id = ${subId}`).length) throw new RetryLater('refund or dispute arrived before its renewal invoice');
+}
+
 /** A paid order without a licence: held for review, or refunded before we processed it. */
 async function undeliveredOrder(tx: Tx, paymentIntentId: string | null, stripeInvoiceId: string | null, checkoutId?: string | null): Promise<{ id: string } | undefined> {
   const [chk] = await tx<{ id: string }[]>`
@@ -715,12 +735,15 @@ async function handleRefund(sql: Sql, config: Config, stripe: StripeClient, acto
       // Read again under the lock: of two refunds handled at once, the last to be stored must be the newest.
       await tx`SELECT 1 FROM purchases WHERE id = ${purchaseId} FOR UPDATE`;
       current = await stripe.request<StripeCharge>('GET', `/v1/charges/${charge.id}`);
+    } else if (stripeInvoiceId && (await tx`SELECT 1 FROM invoices WHERE stripe_invoice_id = ${stripeInvoiceId} FOR UPDATE`).length) {
+      current = await stripe.request<StripeCharge>('GET', `/v1/charges/${charge.id}`);
+      await tx`UPDATE invoices SET amount_refunded = ${current.amount_refunded} WHERE stripe_invoice_id = ${stripeInvoiceId}`;
     }
     const full = current.refunded || current.amount_refunded >= current.amount;
     if (!rows.length) {
       // An order that was held, or refunded before we processed it: never deliver it afterwards.
       const chk = await undeliveredOrder(tx, current.payment_intent, stripeInvoiceId, current.metadata?.repass_checkout_id);
-      if (!chk) return 'ignored: not a payment to this server';
+      if (!chk) { await waitForRenewal(tx, stripe, stripeInvoiceId); return 'ignored: not a payment to this server'; }
       await linkOrder(tx, actor, [], chk);
       // Remembered so that a later failure of this refund is recognised as ours.
       await tx`UPDATE checkouts SET stripe_payment_ref = coalesce(stripe_payment_ref, ${current.payment_intent}) WHERE id = ${chk.id}`;
@@ -766,7 +789,7 @@ async function handleRefundFailed(sql: Sql, config: Config, stripe: StripeClient
   return sql.begin(async (tx) => {
     const { rows, stripeInvoiceId } = await findPayment(tx, stripe, r.payment_intent);
     const held = rows.length ? undefined : await undeliveredOrder(tx, r.payment_intent, stripeInvoiceId);
-    if (!rows.length && !held) return 'ignored: not a payment to this server';
+    if (!rows.length && !held) { await waitForRenewal(tx, stripe, stripeInvoiceId); return 'ignored: not a payment to this server'; }
     const checkoutId = await linkOrder(tx, actor, rows, held);
     await raiseAlert(tx, config, actor, { kind: 'refund_failed', subjectType: 'refund', subjectId: r.id, checkoutId, livemode: stripe.livemode,
       summary: 'A refund did not reach the customer', action: `Stripe could not complete refund ${r.id} for payment ${r.payment_intent}. Arrange another way to pay the customer back, then resolve this alert.` });
@@ -779,7 +802,7 @@ async function handleDispute(sql: Sql, config: Config, stripe: StripeClient, act
   return sql.begin(async (tx) => {
     const { purchaseId, stripeInvoiceId, rows } = await findPayment(tx, stripe, current.payment_intent);
     const held = rows.length ? undefined : await undeliveredOrder(tx, current.payment_intent, stripeInvoiceId);
-    if (!rows.length && !held) return 'ignored: not a payment to this server';
+    if (!rows.length && !held) { await waitForRenewal(tx, stripe, stripeInvoiceId); return 'ignored: not a payment to this server'; }
     const checkoutId = await linkOrder(tx, actor, rows, held);
     const po = await lockPaidOrder(tx, purchaseId), settled = ['won', 'warning_closed'].includes(current.status);
     if (type === 'charge.dispute.closed') {
@@ -787,6 +810,7 @@ async function handleDispute(sql: Sql, config: Config, stripe: StripeClient, act
       for (const r of rows) await tx`UPDATE entitlements SET review_required = true, review_reason = ${`dispute ${current.id} closed: ${current.status}`} WHERE id = ${r.id}`;
       // The money came back to us, so the payment stands again.
       if (purchaseId && settled) await tx`UPDATE purchases SET status = CASE WHEN amount_refunded >= amount_total AND amount_total > 0 THEN 'refunded' WHEN amount_refunded > 0 THEN 'partially_refunded' ELSE 'completed' END WHERE id = ${purchaseId} AND status = 'disputed'`;
+      if (!purchaseId && settled) await tx`UPDATE invoices SET disputed = false WHERE stripe_invoice_id = ${stripeInvoiceId}`;
       await clearAlerts(tx, actor, current.id, `closed: ${current.status}`);
       if (po?.returned && current.status === 'lost') return takeBackCredit(tx, config, actor, po, current.amount, `Dispute ${current.id}`);
       return `dispute closed (${current.status}); flagged for review`;
@@ -797,6 +821,7 @@ async function handleDispute(sql: Sql, config: Config, stripe: StripeClient, act
       summary: `A customer disputed a payment (${current.reason.replace(/_/g, ' ')})`, dueAt: fromUnixSeconds(current.evidence_details?.due_by ?? null),
       action: `Answer dispute ${current.id} in the Stripe dashboard, or accept it. ${held ? `Order ${held.id} was not delivered.` : `Licences affected: ${rows.map((r) => r.license_id).join(', ')}.`}${po?.returned && po.given ? ` The reseller already returned this order for ${money(po.given, po.currency)} of account credit. If we lose, the amount lost is taken off that credit.` : ''}` });
     if (purchaseId) await tx`UPDATE purchases SET status = 'disputed' WHERE id = ${purchaseId} AND status <> 'refunded'`;
+    else await tx`UPDATE invoices SET disputed = true WHERE stripe_invoice_id = ${stripeInvoiceId}`;
     if (held) return `undelivered order ${held.id} disputed: operator alerted`;
     return (await applyPaymentReversal(tx, config, actor, rows, 'dispute', current.id, true)).join('; ');
   });

@@ -195,7 +195,7 @@ export async function listCustomerEntitlements(db: Db, customerId: string, opts:
     SELECT e.id AS entitlement_id, l.id AS license_id, p.slug AS product_slug, p.name AS product_name, m.major_version, ed.wire_id AS edition, ep.display_name AS edition_name,
       ep.activation_model, e.term_type, e.expires_at, e.seats, e.status, e.review_required, e.subscription_id, l.current_issued_at, e.created_at,
       ps.snapshot->'concurrentUsers' AS concurrent_users, e.organisation_name, m.install_instructions,
-      e.supplied_by, coalesce(sc.organisation_name, sc.display_name) AS supplier_name, e.support_by, CASE WHEN sp.status = 'approved' AND hc.status = 'active' THEN coalesce(hc.organisation_name, hc.display_name) END AS support_name, CASE WHEN sp.status = 'approved' AND hc.status = 'active' THEN sp.support_email END AS support_email, e.renewal_by, coalesce(rc.organisation_name, rc.display_name) AS renewal_name, e.unit_id, un.name AS unit_name, ${opts.partnerId ? db`pa.level` : db`0`} AS access_level,
+      e.supplied_by, coalesce(sc.organisation_name, sc.display_name) AS supplier_name, e.support_by, CASE WHEN sp.status = 'approved' AND hc.status = 'active' THEN coalesce(hc.organisation_name, hc.display_name) END AS support_name, CASE WHEN sp.status = 'approved' AND hc.status = 'active' THEN sp.support_email END AS support_email, e.renewal_by, CASE WHEN rp.kind <> 'reseller' THEN 'RePass Cloud, through ' ELSE '' END || coalesce(rc.organisation_name, rc.display_name) AS renewal_name, e.unit_id, un.name AS unit_name, ${opts.partnerId ? db`pa.level` : db`0`} AS access_level,
       (SELECT nl.id FROM entitlements ne JOIN licenses nl ON nl.entitlement_id = ne.id WHERE ne.replaces_license_id = l.id) AS replaced_by_license_id,
       (SELECT count(*)::int FROM activations a WHERE a.license_id = l.id AND a.status = 'active') AS active_activations,
       (SELECT k.key_hint FROM activation_keys k WHERE k.license_id = l.id AND k.status = 'active') AS key_hint,
@@ -203,7 +203,7 @@ export async function listCustomerEntitlements(db: Db, customerId: string, opts:
     FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id JOIN entitlement_policy_snapshots ps ON ps.id = e.policy_snapshot_id
     JOIN product_majors m ON m.id = e.product_major_id JOIN products p ON p.id = m.product_id
     JOIN product_edition_policies ep ON ep.id = e.edition_policy_id JOIN edition_definitions ed ON ed.id = ep.edition_id
-    LEFT JOIN partners sp ON sp.customer_id = e.support_by LEFT JOIN customers hc ON hc.id = e.support_by LEFT JOIN customers rc ON rc.id = e.renewal_by LEFT JOIN customers sc ON sc.id = e.supplied_by LEFT JOIN organisation_units un ON un.id = e.unit_id
+    LEFT JOIN partners sp ON sp.customer_id = e.support_by LEFT JOIN customers hc ON hc.id = e.support_by LEFT JOIN customers rc ON rc.id = e.renewal_by LEFT JOIN partners rp ON rp.customer_id = e.renewal_by LEFT JOIN customers sc ON sc.id = e.supplied_by LEFT JOIN organisation_units un ON un.id = e.unit_id
     ${opts.partnerId ? db`JOIN partner_licence_access pa ON pa.entitlement_id = e.id AND pa.partner_id = ${opts.partnerId}` : db``}
     WHERE e.customer_id = ${customerId} ORDER BY e.created_at DESC`;
 }

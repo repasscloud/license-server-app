@@ -44,13 +44,16 @@ cost a customer a licence.
    payments, corrections and cancellations against it. The view `partner_order_balances` adds them up. Orders on account lock the partner's row first,
    so two orders at once cannot pass the credit limit.
 9. **Who supplied a licence is history; who looks after it can change.** `entitlements.supplied_by` never changes. `support_by` and
-   `renewal_by` start with the supplier and move by two separate customer decisions, each recorded in `licence_handovers`. A
+   `renewal_by` start with the supplier (`renewal_by` also with a referring partner) and move by customer decisions, together or apart, each recorded in `licence_handovers`. A
    partner reaches the licences it supports now, plus any the customer granted. Ending a relationship hands both duties to
    RePass Cloud and revokes grants, but never touches a licence, an order or what is owed.
 10. **Commission is read from the payment, never stored as a balance.** A code on the order freezes the partner and its rate in the
    checkout. When the order is paid, `partner_commissions` records it once. The view `partner_commission_values` works out what it
    is worth now, so a refund or dispute counts however late it comes. `commission_payments` is an append-only list of what staff paid.
-   Only the first payment of an order earns commission: renewals, and orders that start with a free trial, earn none.
+   Each renewal is a sale of its own (`partner_commissions.renewal`), for the partner in `entitlements.renewal_by` when it is paid, at
+   that partner's rate on that day. An automatic renewal is tied to its Stripe invoice. Buying the same product again without a code
+   within 90 days of the licence's end counts as a renewal; with a code, the code decides. Moving a licence never moves what was
+   already earned. Resellers earn their margin on their own orders, so a customer's direct renewal pays them no commission.
 
 11. **Account credit is reserved, then used or released, never both.** Placing an order reserves credit. Delivering it uses the credit.
    Cancelling it, or its payment page closing, releases the credit for good: the database refuses to undo a release, or to deliver

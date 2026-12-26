@@ -61,12 +61,14 @@ export async function listRates(db: Db, actor: Actor, partnerId: string | null =
     WHERE r.ended_at IS NULL AND r.partner_id IS NOT DISTINCT FROM ${partnerId} ORDER BY p.name, r.kind`];
 }
 
-/** The rate for an offer: the lowest of its products, so a bundle never gives more than any part of it. Null when any product has none. */
-export async function rateForOffer(db: Db, partner: { id: string; kind: PartnerKind }, offerId: string): Promise<number | null> {
+/** The rate for an offer: the lowest of its products, so a bundle never gives more than any part of it. Null when any product has none.
+ * With `at`, the rate at that moment. */
+export async function rateForOffer(db: Db, partner: { id: string; kind: PartnerKind }, offerId: string, at: Date | null = null): Promise<number | null> {
+  const valid = at ? db`created_at <= ${at} AND (ended_at IS NULL OR ended_at > ${at})` : db`ended_at IS NULL`;
   const [r] = await db<{ rate: number | null }[]>`
     SELECT CASE WHEN bool_and(x.rate IS NOT NULL) THEN min(x.rate) END AS rate FROM (
-      SELECT coalesce((SELECT rate_bps FROM partner_rates WHERE ended_at IS NULL AND kind = ${partner.kind} AND product_id = m.product_id AND partner_id = ${partner.id}),
-                      (SELECT rate_bps FROM partner_rates WHERE ended_at IS NULL AND kind = ${partner.kind} AND product_id = m.product_id AND partner_id IS NULL)) AS rate
+      SELECT coalesce((SELECT rate_bps FROM partner_rates WHERE ${valid} AND kind = ${partner.kind} AND product_id = m.product_id AND partner_id = ${partner.id}),
+                      (SELECT rate_bps FROM partner_rates WHERE ${valid} AND kind = ${partner.kind} AND product_id = m.product_id AND partner_id IS NULL)) AS rate
       FROM offer_entitlement_components c JOIN product_edition_policies ep ON ep.id = c.edition_policy_id JOIN product_majors m ON m.id = ep.product_major_id WHERE c.offer_id = ${offerId}) x`;
   return r?.rate ?? null;
 }

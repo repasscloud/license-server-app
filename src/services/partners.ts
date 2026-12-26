@@ -95,7 +95,7 @@ export async function updatePartner(sql: Sql, actor: Actor, partnerId: string, r
     if (change && (await tx`SELECT 1 FROM partner_returns WHERE partner_id = ${partnerId} AND status = 'requested'`).length) throw conflict('Decide the return that this partner is waiting for first');
     if (change && (p.terms_days > 0 || (await tx`SELECT 1 FROM partner_order_balances WHERE partner_id = ${partnerId} AND owed > 0`).length || (await tx`SELECT 1 FROM partner_credit WHERE partner_id = ${partnerId} AND currency = ${p.currency} AND balance <> 0`).length)) throw conflict('Set this partner back to paying with each order, settle its invoices and pay out its credit before you change its kind or currency');
     await tx`UPDATE partners SET kind = ${input.kind ?? p.kind}, support_email = ${input.supportEmail ?? p.support_email}, currency = ${input.currency ?? p.currency} WHERE customer_id = ${partnerId}`;
-    if ((input.kind ?? p.kind) !== 'reseller') await returnRenewals(tx, actor, partnerId);
+    if (p.kind === 'reseller' && (input.kind ?? p.kind) !== 'reseller') await returnRenewals(tx, actor, partnerId);
     await audit(tx, actor, { action: 'partner.updated', resourceType: 'partner', resourceId: partnerId, detail: { kindFrom: p.kind, kindTo: input.kind ?? p.kind, currencyFrom: p.currency, currencyTo: input.currency ?? p.currency, supportEmailChanged: !!input.supportEmail && input.supportEmail !== p.support_email } });
     return { partnerId, kind: input.kind ?? p.kind, supportEmail: input.supportEmail ?? p.support_email, currency: input.currency ?? p.currency };
   });
