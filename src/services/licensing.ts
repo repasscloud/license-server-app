@@ -151,12 +151,15 @@ export async function createEntitlement(tx: Tx, config: Config, actor: Actor, e:
   const snapshotId = newId('eps');
   await tx`INSERT INTO entitlement_policy_snapshots (id, snapshot, reason, created_by) VALUES (${snapshotId}, ${tx.json(policy as never)}, ${e.snapshotReason}, ${actor.label})`;
   const entitlementId = newId('ent');
+  // Only resellers renew. One that stopped reselling after the order was placed still supplied and supports it.
+  const [seller] = e.suppliedBy ? await tx<{ kind: string }[]>`SELECT kind FROM partners WHERE customer_id = ${e.suppliedBy} FOR SHARE` : [];
+  const renewalBy = seller?.kind === 'reseller' ? e.suppliedBy! : null;
   await tx`
     INSERT INTO entitlements (id, customer_id, product_major_id, edition_policy_id, purchase_line_id, component_id, subscription_id, policy_snapshot_id,
                               term_type, starts_at, expires_at, seats, transfer_allowance, organisation_name, customer_name, replaces_license_id, supplied_by, support_by, renewal_by, unit_id)
     VALUES (${entitlementId}, ${e.customerId}, ${policy.major.id}, ${policy.edition.policyId}, ${e.purchaseLineId ?? null}, ${e.componentId ?? null},
             ${e.subscriptionId ?? null}, ${snapshotId}, ${policy.term.type}, ${e.startsAt}, ${expiresAt}, ${policy.seats}, ${policy.transferAllowance},
-            ${names.organisationName}, ${names.customerName}, ${e.replacesLicenseId ?? null}, ${e.suppliedBy ?? null}, ${e.suppliedBy ?? null}, ${e.suppliedBy ?? null}, ${e.unitId ?? null})`;
+            ${names.organisationName}, ${names.customerName}, ${e.replacesLicenseId ?? null}, ${e.suppliedBy ?? null}, ${e.suppliedBy ?? null}, ${renewalBy}, ${e.unitId ?? null})`;
   const licenseId = newId('lic');
   await tx`INSERT INTO licenses (id, entitlement_id) VALUES (${licenseId}, ${entitlementId})`;
   const ak = protocolOf(policy).activation ? await storeNewActivationKey(tx, config, licenseId, actor.label) : null;

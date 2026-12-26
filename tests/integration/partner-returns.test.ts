@@ -334,6 +334,15 @@ describe('money that moves twice', () => {
     await updatePartner(sql, admin, id, { kind: 'reseller' });
     expect((await accounts.correctPayment(sql, admin, e.id, 'Bounced')).owed).toBe(TOTAL);
   });
+  it('a payment that arrives after a partner stopped reselling is delivered, but renewals are with us', async () => {
+    await accounts.setTerms(sql, admin, id, { termsDays: 0, creditLimit: null });
+    const o = await order({ payment: 'card' }), s = await sessionOf(o);
+    await updatePartner(sql, admin, id, { kind: 'sales' });
+    fake.completeSession(s, { email: kim.label });
+    expect(await hook('checkout.session.completed', fake.publicSession(s))).toMatch(/^fulfilled/);
+    const [e] = await sql`SELECT e.supplied_by, e.support_by, e.renewal_by FROM entitlements e JOIN purchase_lines pl ON pl.id = e.purchase_line_id JOIN partner_orders o ON o.purchase_id = pl.purchase_id WHERE o.id = ${o}`;
+    expect(e).toEqual({ supplied_by: id, support_by: id, renewal_by: null });
+  });
   it('an ordinary return within 7 days raises nothing', async () => {
     const before = (await alerts('refund_after_return')).length, { o } = await byCard();
     await giveBack(o); await jobs();

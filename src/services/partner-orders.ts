@@ -226,6 +226,8 @@ export interface CardPayment { checkoutId: string; paymentIntentId: string | nul
 
 /** The reseller paid by card. Returns why it cannot be delivered, or null once it is. The caller holds the checkout lock. */
 export async function deliverPaidOrder(tx: Tx, config: Config, actor: Actor, orderId: string, pay: CardPayment, now: Date): Promise<string | null> {
+  // The partner first, as everywhere else.
+  await tx`SELECT 1 FROM partners WHERE customer_id = (SELECT partner_id FROM partner_orders WHERE id = ${orderId}) FOR UPDATE`;
   const [o] = await tx<OrderRow[]>`SELECT * FROM partner_orders WHERE id = ${orderId} FOR UPDATE`;
   if (!o || o.checkout_id !== pay.checkoutId) return 'the partner order does not match this payment';
   if (o.status !== 'awaiting_payment') return `the partner order is ${o.status}`;
