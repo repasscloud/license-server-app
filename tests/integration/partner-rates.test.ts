@@ -74,14 +74,17 @@ describe('what a reseller pays', () => {
     const skus = async () => (await partnerPrices(sql, config, kim, kimIt)).prices.map((p) => p.sku);
     const auto = await pricedOffer(sql, admin, 'auto', [{ editionPolicyId: cd.editions.business, termType: 'perpetual', seatsPerUnit: 1 }], 10000, { automaticTax: true }, null);
     expect(await sql`SELECT 1 FROM offers WHERE id = ${auto} AND automatic_tax`).toHaveLength(1);
-    expect((await partnerPrices(sql, config, kim, kimIt)).prices.find((p) => p.sku === 'auto')!.tax).toBe('tax is worked out at payment');
+    // A reseller pays an amount we state beforehand, so it cannot order this one.
+    const sales = await approvedPartner(sql, 'Sales Tax Co', kim, 'sales');
+    for (const p of [cu, cd]) await set('sales', p.productId, 20);
+    expect((await partnerPrices(sql, config, kim, sales)).prices.find((p) => p.sku === 'auto')!.tax).toBe('tax is worked out at payment');
     await updateMajor(sql, admin, cd.majorId, { status: 'sales_closed' });
     expect(await skus()).toEqual(['server']);
     await updateMajor(sql, admin, cd.majorId, { status: 'active' });
     await updateProduct(sql, admin, cd.productId, { status: 'retired' });
     expect(await skus()).toEqual(['server']);
     await updateProduct(sql, admin, cd.productId, { status: 'active' });
-    expect(await skus()).toEqual(['auto', 'bundle', 'server']);
+    expect(await skus()).toEqual(['bundle', 'server']);
     await setOfferStatus(sql, admin, auto, 'archived', false);
   });
   it('commission partners see what they earn instead', async () => {

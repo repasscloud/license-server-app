@@ -85,7 +85,7 @@ export async function partnerPrices(db: Db, config: Config, actor: Actor, partne
     SELECT o.id, o.sku, o.name, o.billing, v.unit_amount, v.tax_label, v.tax_rate_bps, v.tax_behavior, o.automatic_tax, o.min_quantity, o.max_quantity FROM offers o JOIN price_versions v ON v.offer_id = o.id AND v.status = 'active' AND v.currency = ${p!.currency}
       AND (v.effective_from IS NULL OR v.effective_from <= now()) AND (v.effective_until IS NULL OR v.effective_until > now())
     WHERE o.status = 'active' AND o.visibility = 'public' AND o.billing <> 'free' AND v.unit_amount > 0 AND (o.available_from IS NULL OR o.available_from <= now()) AND (o.available_until IS NULL OR o.available_until > now())
-      ${ws.kind === 'reseller' ? db`AND o.billing = 'one_time'` : db``} ORDER BY o.name`;
+      ${ws.kind === 'reseller' ? db`AND o.billing = 'one_time' AND NOT o.automatic_tax` : db``} ORDER BY o.name`;
   // The store decides what is on sale, so partners are never quoted something nobody can buy.
   const onSale = new Set((await listPublicCatalogue(db, new Date())).map((o) => o.sku));
   const prices: PartnerPrice[] = [];

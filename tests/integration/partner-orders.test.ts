@@ -48,7 +48,7 @@ beforeAll(async () => {
   config = loadConfig(env);
   stripe = new StripeClient({ secretKey: fake.secretKey, apiVersion: 'v', baseUrl: fake.url });
   const cu = await seedServerProduct(sql, config, admin), cd = await seedProduct(sql, config, admin);
-  await pricedOffer(sql, admin, 'server', [{ editionPolicyId: cu.editions.business, termType: 'perpetual', concurrentUsersPerUnit: 25 }], 249900, { allowPromotionCodes: true, maxQuantity: 5 });
+  await pricedOffer(sql, admin, 'server', [{ editionPolicyId: cu.editions.business, termType: 'perpetual', concurrentUsersPerUnit: 25, quantityScalesSeats: true }], 249900, { allowPromotionCodes: true, maxQuantity: 5 });
   await pricedOffer(sql, admin, 'desktop', [{ editionPolicyId: cd.editions.business, termType: 'perpetual', seatsPerUnit: 3 }], 10000);
   await pricedOffer(sql, admin, 'yearly', [{ editionPolicyId: cd.editions.business, termType: 'subscription', seatsPerUnit: 1 }], 10000, { billing: 'recurring' });
   for (const p of [cu, cd]) await setPartnerRate(sql, admin, { kind: 'reseller', productId: p.productId, percent: 30 });
@@ -65,7 +65,7 @@ describe('from order to licence', () => {
     const { c } = await signIn(env, sql, config, kim.label, { mfa: true });
     const form = `/portal/partner/${kimIt}/orders/new?customer=${health}`;
     const html = await (await c.request(form)).text();
-    expect(html).toMatch(/server: \S*1,749\.30 plus GST 10%/);
+    expect(html).toMatch(/server: 1,749\.30 AUD plus GST 10%/);
     expect(html).not.toMatch(/yearly/);
     const key = /name="idempotencyKey" value="([^"]+)"/.exec(html)![1]!;
     const fields = { customerId: health, offer: `server|${PRICE}`, quantity: '1', reference: 'PO-1', idempotencyKey: key };
@@ -83,7 +83,7 @@ describe('from order to licence', () => {
     expect(await pay(o!.id)).toMatch(/^fulfilled partner order/);
     const done = await get(o!.id);
     expect(done).toMatchObject({ state: 'delivered' });
-    expect(await (await c.request(`/portal/partner/${kimIt}/orders/${o!.id}`)).text()).toMatch(/Delivered[\s\S]*INV/);
+    expect(await (await c.request(`/portal/partner/${kimIt}/orders/${o!.id}`)).text()).toMatch(/Delivered[\s\S]*TEST-\S+ \(PDF\)/);
 
     // The licence is the customer's, in its legal name, supplied by the reseller.
     const [e] = await listCustomerEntitlements(sql, health);
@@ -104,8 +104,7 @@ describe('from order to licence', () => {
     const portal = await (await h.c.request('/portal')).text();
     expect(portal).toMatch(/Kim IT/);
     expect(portal).not.toMatch(/1,?749|1,?924|por_/);
-    expect(await submit(h.c, '/portal', `/portal/invoices/${inv.id}.pdf`)).not.toMatch(/pdf/);
-    expect((await h.c.request(`/portal/invoices/${inv.id}.pdf`)).status).toBe(302);
+    expect((await h.c.request(`/portal/invoices/${inv.id}.pdf`)).headers.get('location')).toMatch(/err=Invoice/);
   });
 
   it('activation keys are not emailed', async () => {
