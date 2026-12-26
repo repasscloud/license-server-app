@@ -33,11 +33,11 @@ export const UpdateCustomerInput = z.object({
 }).strict();
 
 /** Insert a customer. One customer per billing email: an existing email is a conflict. */
-export async function insertCustomer(tx: Tx, actor: Actor, input: z.infer<typeof CreateCustomerInput> & { stripeCustomerId?: string | null }): Promise<string> {
+export async function insertCustomer(tx: Tx, actor: Actor, input: z.infer<typeof CreateCustomerInput>): Promise<string> {
   const id = newId('cus');
-  const inserted = await tx`INSERT INTO customers (id, kind, display_name, organisation_name, billing_email, tax_id, country, stripe_customer_id, marketing_consent, marketing_consent_at)
+  const inserted = await tx`INSERT INTO customers (id, kind, display_name, organisation_name, billing_email, tax_id, country, marketing_consent, marketing_consent_at)
            VALUES (${id}, ${input.kind}, ${input.displayName}, ${input.organisationName ?? null}, ${input.billingEmail}, ${input.taxId ?? null},
-                   ${input.country ?? null}, ${input.stripeCustomerId ?? null}, ${input.marketingConsent}, ${input.marketingConsent ? new Date() : null})
+                   ${input.country ?? null}, ${input.marketingConsent}, ${input.marketingConsent ? new Date() : null})
            ON CONFLICT (billing_email) DO NOTHING RETURNING id`;
   if (!inserted.length) throw conflict('A customer with that email address already exists');
   // The billing contact becomes the owning portal user (passwordless; verified on first login).
@@ -156,12 +156,14 @@ export async function removeMember(sql: Sql, actor: Actor, customerId: string, p
 }
 
 export async function getCustomer(db: Db, id: string) {
-  const [c] = await db<{ id: string; kind: string; display_name: string; organisation_name: string | null; billing_email: string; tax_id: string | null; country: string | null; stripe_customer_id: string | null; marketing_consent: boolean; status: string; created_at: Date }[]>`SELECT * FROM customers WHERE id = ${id}`;
+  const [c] = await db<{ id: string; kind: string; display_name: string; organisation_name: string | null; billing_email: string; tax_id: string | null; country: string | null; marketing_consent: boolean; status: string; created_at: Date }[]>`
+    SELECT id, kind, display_name, organisation_name, billing_email, tax_id, country, marketing_consent, marketing_consent_at, status, created_at, updated_at FROM customers WHERE id = ${id}`;
   if (!c) throw notFound('Customer');
   const members = await db<{ portal_user_id: string; email: string; role: string; email_verified_at: Date | null }[]>`
     SELECT m.portal_user_id, u.email, m.role, u.email_verified_at FROM customer_members m JOIN portal_users u ON u.id = m.portal_user_id
     WHERE m.customer_id = ${id} ORDER BY m.created_at`;
-  return { ...c, members };
+  const stripeCustomers = await db<{ livemode: boolean; stripe_customer_id: string }[]>`SELECT livemode, stripe_customer_id FROM stripe_customers WHERE customer_id = ${id} ORDER BY livemode DESC`;
+  return { ...c, members, stripeCustomers };
 }
 
 export async function listCustomers(db: Db, opts: { search?: string; limit?: number; offset?: number } = {}) {
@@ -180,13 +182,16 @@ export async function listCustomerEntitlements(db: Db, customerId: string) {
     entitlement_id: string; license_id: string; product_slug: string; product_name: string; major_version: number; edition: string; edition_name: string;
     activation_model: string; term_type: string; expires_at: Date | null; seats: number | null; status: string; review_required: boolean;
     active_activations: number; subscription_id: string | null; current_issued_at: Date | null; key_hint: string | null; key_revealable: boolean; created_at: Date;
+    concurrent_users: number | 'unlimited' | null; organisation_name: string | null; install_instructions: string; replaced_by_license_id: string | null;
   }[]>`
     SELECT e.id AS entitlement_id, l.id AS license_id, p.slug AS product_slug, p.name AS product_name, m.major_version, ed.wire_id AS edition, ep.display_name AS edition_name,
       ep.activation_model, e.term_type, e.expires_at, e.seats, e.status, e.review_required, e.subscription_id, l.current_issued_at, e.created_at,
+      ps.snapshot->'concurrentUsers' AS concurrent_users, e.organisation_name, m.install_instructions,
+      (SELECT nl.id FROM entitlements ne JOIN licenses nl ON nl.entitlement_id = ne.id WHERE ne.replaces_license_id = l.id) AS replaced_by_license_id,
       (SELECT count(*)::int FROM activations a WHERE a.license_id = l.id AND a.status = 'active') AS active_activations,
       (SELECT k.key_hint FROM activation_keys k WHERE k.license_id = l.id AND k.status = 'active') AS key_hint,
       coalesce((SELECT k.reveal_ciphertext IS NOT NULL AND (k.reveal_expires_at IS NULL OR k.reveal_expires_at > now()) FROM activation_keys k WHERE k.license_id = l.id AND k.status = 'active'), false) AS key_revealable
-    FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id
+    FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id JOIN entitlement_policy_snapshots ps ON ps.id = e.policy_snapshot_id
     JOIN product_majors m ON m.id = e.product_major_id JOIN products p ON p.id = m.product_id
     JOIN product_edition_policies ep ON ep.id = e.edition_policy_id JOIN edition_definitions ed ON ed.id = ep.edition_id
     WHERE e.customer_id = ${customerId} ORDER BY e.created_at DESC`;

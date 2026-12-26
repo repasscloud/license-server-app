@@ -12,6 +12,7 @@ import { makeDeps } from '../../src/http/context.ts';
 import { drainJobs } from '../../src/jobs/runner.ts';
 import { base64UrlDecode, base64UrlEncode, hexDecode } from '../../src/lib/encoding.ts';
 import { dispatchEmails } from '../../src/services/email.ts';
+import { getProtocol } from '../../src/domain/protocols.ts';
 import { importSigningKey, publishSigningKey, usableSigningKeyIds } from '../../src/services/signing-keys.ts';
 import { freshDatabase } from '../helpers/db.ts';
 import { FakeMailerSend, FakeStripe } from '../helpers/fake-providers.ts';
@@ -165,11 +166,11 @@ describe('catalogue onboarding through the admin API (no redeploy, data only)', 
     const Rollback = new Error('rollback');
     const major = ids.major!;
     await sql.begin(async (tx) => {
-      expect((await usableSigningKeyIds(tx, major)).sort()).toEqual(['vector-ed25519', 'vector-mldsa65']);
+      expect((await usableSigningKeyIds(tx, major, getProtocol('repass-v1')!)).sort()).toEqual(['vector-ed25519', 'vector-mldsa65']);
       // Compatibility row stays `eligible`, but the trust interval no longer covers the minimum release.
       await tx`UPDATE key_compatibilities SET trusted_until_version = '2.5.0' WHERE product_major_id = ${major} AND signing_key_id = 'vector-ed25519'`;
       await tx`UPDATE product_releases SET version = '2.6.0' WHERE product_major_id = ${major} AND is_minimum_supported`;
-      expect(await usableSigningKeyIds(tx, major)).toEqual(['vector-mldsa65']);
+      expect(await usableSigningKeyIds(tx, major, getProtocol('repass-v1')!)).toEqual(['vector-mldsa65']);
       throw Rollback;
     }).catch((e) => { if (e !== Rollback) throw e; });
   });
@@ -274,7 +275,7 @@ describe('server-created checkout and verified fulfilment', () => {
     // Visiting the success URL does not issue anything.
     const shopper = new Client(env);
     const ret = await shopper.request(`/checkout/${checkoutIdOf(sid)}/return?session_id=${sid}`);
-    expect(await ret.text()).toMatch(/waiting for confirmation/);
+    expect(await ret.text()).toMatch(/Confirming your payment/);
     expect((await sql`SELECT 1 FROM entitlements`).length).toBe(0);
   });
 
@@ -707,7 +708,7 @@ describe('admin API tokens: scopes, revocation, idempotency, audit', () => {
 describe('store: one customer per email, flat tax, prices registered from Stripe', () => {
   const EMAIL = 'office@school.example';
   const custRows = (email: string) => sql<{ id: string; organisation_name: string | null; country: string | null; tax_id: string | null; stripe_customer_id: string | null }[]>`
-    SELECT id, organisation_name, country, tax_id, stripe_customer_id FROM customers WHERE billing_email = ${email}`;
+    SELECT c.id, c.organisation_name, c.country, c.tax_id, s.stripe_customer_id FROM customers c LEFT JOIN stripe_customers s ON s.customer_id = c.id AND NOT s.livemode WHERE c.billing_email = ${email}`;
   const sessionParams = () => stripe.requests.filter((r) => r.path === '/v1/checkout/sessions').at(-1)!.params as any;
 
   it('prices every currency in the database, with a flat tax per currency', async () => {
@@ -720,17 +721,18 @@ describe('store: one customer per email, flat tax, prices registered from Stripe
     // Fully priced but never created in Stripe (database first): activatable; its Stripe product
     // is created at the first checkout.
     await ok('POST', `/offers/${ids.offer_edu}/status`, { status: 'active' });
-    expect((await sql`SELECT stripe_product_id FROM stripe_product_mappings WHERE offer_id = ${ids.offer_edu!}`)[0]!.stripe_product_id).toBeNull();
+    expect((await sql`SELECT m.stripe_product_id FROM offers o LEFT JOIN stripe_product_mappings m ON m.offer_id = o.id WHERE o.id = ${ids.offer_edu!}`)[0]!.stripe_product_id).toBeNull();
   });
 
   it('shows every currency from the database, with tax added on top', async () => {
     const html = await (await new Client(env).request('/store/products/cursedelete?currency=usd&sku=cd2-education')).text();
     expect(html).toMatch(/<option value="usd" selected/);
-    expect(html).toMatch(/data-price="usd"><b>70\.00 USD<\/b>/);
-    expect(html).toMatch(/data-price="aud" hidden=""><b>110\.00 AUD<\/b> incl\. GST/);
-    expect(html).toMatch(/100\.00 AUD \+ GST 10% \(10\.00 AUD\)/);
+    expect(html).toMatch(/data-out="total">\$70\.00 USD</);
+    const aud = await (await new Client(env).request('/store/products/cursedelete?currency=aud&sku=cd2-education')).text();
+    expect(aud).toMatch(/data-out="total">\$110\.00 AUD</);
+    expect(aud).toMatch(/data-out="net">\$100\.00 AUD<.*GST 10%<\/dt><dd data-out="tax">\$10\.00 AUD</s);
     expect(html).toMatch(/name="businessName" required/); // education needs business details
-    expect(html).toMatch(/98 JPY|9,800 JPY/); // zero-decimal currency
+    expect(await (await new Client(env).request('/store/products/cursedelete?currency=jpy&sku=cd2-education')).text()).toMatch(/data-out="total">¥(98|9,800) JPY</); // zero-decimal currency
     const js = await new Client(env).request('/assets/app.js');
     expect(js.headers.get('content-type')).toMatch(/javascript/);
     expect(await js.text()).toMatch(/toLowerCase/);

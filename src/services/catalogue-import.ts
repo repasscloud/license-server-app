@@ -19,7 +19,7 @@
 
 import type { Db, Sql } from '../db/client.ts';
 import { sha256Hex } from '../crypto/hashing.ts';
-import { computeEffectivePolicy, validateOfferShape, validatePolicy, validatePrice, type PolicyRows } from '../domain/policy.ts';
+import { computeEffectivePolicy, probeComponent, validateOfferShape, validatePolicy, validatePrice, type PolicyRows } from '../domain/policy.ts';
 import { getProtocol, implementedProtocolIds } from '../domain/protocols.ts';
 import { StripeError, type StripeClient } from '../integrations/stripe.ts';
 import { parseCsv } from '../lib/csv.ts';
@@ -28,8 +28,9 @@ import { newId } from '../lib/ids.ts';
 import { requirePermission, type Actor } from './actor.ts';
 import { audit } from './audit.ts';
 import {
-  ComponentInput, createMajor, createOffer, createPriceSet, createProduct, setOfferStatus, STORE_CURRENCIES, updateOffer, upsertEditionPolicy,
+  ComponentInput, createMajor, CreateMajorInput, createOffer, createPriceSet, createProduct, setOfferStatus, STORE_CURRENCIES, updateOffer, upsertEditionPolicy,
 } from './catalogue.ts';
+import { usableSigningKeyIds } from './signing-keys.ts';
 import { getStripeProduct, linkStripeProduct, PRODUCT_ID, searchStripeProducts, type StripeProduct } from './stripe-sync.ts';
 
 const MAX_ROWS = 500;
@@ -42,13 +43,16 @@ const SKU = /^[A-Za-z0-9_.-]{1,100}$/;
  * business and enterprise, so a corporate-named edition is one of those (usually enterprise).
  */
 const EDITION_NAMES = ['community', 'education', 'business', 'enterprise', 'corporate'] as const;
+/** Server editions (concurrent users) add the names Custodia sells. */
+const SERVER_EDITION_NAMES = ['small business', 'business', 'professional', 'enterprise', 'trial'] as const;
 
 /** Every `_ls:` column the importer understands (anything else with the prefix is a typo). */
 export const LS_COLUMNS = new Set([
   'import', 'sku', 'name', 'description', 'stripe_product_id',
   'product', 'product_name', 'major', 'protocol', 'major_transfer_allowance', 'major_activation_key_email',
+  'major_install_instructions', 'major_licence_file_name',
   'edition', 'edition_name', 'edition_activation_model', 'edition_ownership', 'edition_offline_policy', 'edition_certificate_lifetime_days', 'edition_transfer_allowance',
-  'billing', 'term', 'interval', 'interval_count', 'seats_per_unit', 'quantity_scales_seats', 'min_quantity', 'max_quantity', 'trial_days', 'grace_days',
+  'billing', 'term', 'interval', 'interval_count', 'seats_per_unit', 'concurrent_users', 'quantity_scales_seats', 'min_quantity', 'max_quantity', 'trial_days', 'grace_days',
   'transfer_allowance', 'refund_action', 'dispute_action', 'visibility', 'customer_kind', 'activate',
   ...STORE_CURRENCIES.flatMap((c) => [`price:${c}`, `tax_percent:${c}`, `tax_label:${c}`]),
 ]);
@@ -120,7 +124,7 @@ export interface CatalogueImport {
 // ---------------------------------------------------------------------------------------------
 
 type Ownership = 'individual' | 'organisation' | 'institution';
-type ActivationModel = 'none' | 'device_seats';
+type ActivationModel = 'none' | 'device_seats' | 'concurrent_users';
 type OfflinePolicy = 'indefinite' | 'periodic_check';
 type Interval = 'day' | 'week' | 'month' | 'year';
 
@@ -133,7 +137,7 @@ interface RowSpec {
   description: string;
   stripe: { productId: string | null; name: string; description: string; active: boolean | null; metaSku: string };
   product: { slug: string; name: string | null };
-  major: { version: number; protocol: string | null; transferAllowance: number | null; activationKeyEmail: boolean | null };
+  major: { version: number; protocol: string | null; transferAllowance: number | null; activationKeyEmail: boolean | null; installInstructions: string | null; licenceFileName: string | null };
   edition: {
     id: string; displayName: string | null; activationModel: ActivationModel | null; ownership: Ownership | null; offlinePolicy: OfflinePolicy | null;
     /** undefined = column blank (not specified); null = explicitly none/default. */
@@ -150,6 +154,8 @@ interface RowSpec {
     termInterval: Interval | null;
     termIntervalCount: number | null;
     seatsPerUnit: number | null;
+    concurrentUsersPerUnit: number | null;
+    unlimitedUsers: boolean;
     quantityScalesSeats: boolean;
     trialDays: number | null;
     graceDays: number;
@@ -238,8 +244,9 @@ function parseRow(line: number, v: Record<string, string>): { spec: RowSpec | nu
   if (!editionId) r.fail('_ls:edition is required');
 
   const editionName = r.ls('edition_name') || null;
-  if (editionName && !(EDITION_NAMES as readonly string[]).includes(editionName)) {
-    r.fail(`_ls:edition_name must be one of ${EDITION_NAMES.join(', ')} (lower case), got "${editionName}"`);
+  const names: readonly string[] = r.ls('edition_activation_model').toLowerCase() === 'concurrent_users' ? SERVER_EDITION_NAMES : EDITION_NAMES;
+  if (editionName && !names.includes(editionName)) {
+    r.fail(`_ls:edition_name must be one of ${names.join(', ')} (lower case), got "${editionName}"`);
   }
 
   const certText = r.ls('edition_certificate_lifetime_days').toLowerCase();
@@ -277,6 +284,7 @@ function parseRow(line: number, v: Record<string, string>): { spec: RowSpec | nu
     prices.push({ currency: c, unitAmount: amount, taxRatePercent, taxLabel });
   }
 
+  const unlimitedUsers = r.ls('concurrent_users').toLowerCase() === 'unlimited';
   const spec: RowSpec = {
     line, sku, name,
     description: r.ls('description') || r.raw('description'),
@@ -287,11 +295,13 @@ function parseRow(line: number, v: Record<string, string>): { spec: RowSpec | nu
       protocol: r.ls('protocol') || null,
       transferAllowance: r.int('_ls:major_transfer_allowance', { min: 0, max: 1000 }),
       activationKeyEmail: r.yesNo('_ls:major_activation_key_email', null),
+      installInstructions: r.ls('major_install_instructions') || null,
+      licenceFileName: r.ls('major_licence_file_name') || null,
     },
     edition: {
       id: editionId,
       displayName: editionName,
-      activationModel: r.oneOf('_ls:edition_activation_model', ['none', 'device_seats'] as const),
+      activationModel: r.oneOf('_ls:edition_activation_model', ['none', 'device_seats', 'concurrent_users'] as const),
       ownership: r.oneOf('_ls:edition_ownership', ['individual', 'organisation', 'institution'] as const),
       offlinePolicy: r.oneOf('_ls:edition_offline_policy', ['indefinite', 'periodic_check'] as const),
       certificateLifetimeSeconds,
@@ -307,6 +317,8 @@ function parseRow(line: number, v: Record<string, string>): { spec: RowSpec | nu
       termInterval: termType === 'fixed_term' ? interval : null,
       termIntervalCount: termType === 'fixed_term' ? intervalCount : null,
       seatsPerUnit: r.int('_ls:seats_per_unit', { min: 1, max: 100000 }),
+      concurrentUsersPerUnit: unlimitedUsers ? null : r.int('_ls:concurrent_users', { min: 1, max: 100000 }),
+      unlimitedUsers,
       quantityScalesSeats: r.yesNo('_ls:quantity_scales_seats', false) ?? false,
       trialDays: r.int('_ls:trial_days', { min: 1, max: 730 }),
       graceDays: r.int('_ls:grace_days', { min: 0, max: 90 }) ?? 0,
@@ -333,6 +345,12 @@ function parseRow(line: number, v: Record<string, string>): { spec: RowSpec | nu
 // Planning
 // ---------------------------------------------------------------------------------------------
 
+/** Protocols that can carry the kind of licence these rows describe. */
+const protocolsFor = (ss: RowSpec[]) => {
+  const server = ss.some((s) => s.edition.activationModel === 'concurrent_users' || s.component.unlimitedUsers || s.component.concurrentUsersPerUnit !== null);
+  return implementedProtocolIds().filter((id) => (getProtocol(id)!.activation === null) === server);
+};
+
 interface ExecCtx { sql: Sql; stripe: StripeClient; actor: Actor; ids: Map<string, string> }
 interface Step { label: string; run: (ctx: ExecCtx) => Promise<void> }
 interface EntityWork { entity: PlanEntity; steps: Step[] }
@@ -340,7 +358,7 @@ interface RowWork { row: PlanRow; deps: string[]; steps: Step[] }
 interface Work { plan: ImportPlan; entities: EntityWork[]; rows: RowWork[] }
 
 interface ProductRow { id: string; slug: string; name: string; status: string }
-interface MajorRow { id: string; protocol_id: string; status: string; default_transfer_allowance: number; activation_key_email: boolean }
+interface MajorRow { id: string; protocol_id: string; status: string; default_transfer_allowance: number; activation_key_email: boolean; install_instructions: string; licence_file_name_template: string }
 interface EditionRow {
   id: string; display_name: string; activation_model: ActivationModel; ownership: Ownership; offline_policy: OfflinePolicy;
   certificate_lifetime_seconds: number | null; transfer_allowance: number | null; status: string; wire_id: string;
@@ -485,22 +503,29 @@ async function planImportUnchecked(sql: Sql, stripe: StripeClient, csvText: stri
     const w = entity('major', key, `${s0.product.slug} v${s0.major.version}`, ss);
     const e = w.entity;
     e.errors.push(...disagreements(ss, (s) => s.major.protocol, '_ls:protocol'), ...disagreements(ss, (s) => s.major.transferAllowance, '_ls:major_transfer_allowance'),
-      ...disagreements(ss, (s) => s.major.activationKeyEmail, '_ls:major_activation_key_email'));
+      ...disagreements(ss, (s) => s.major.activationKeyEmail, '_ls:major_activation_key_email'),
+      ...disagreements(ss, (s) => s.major.installInstructions, '_ls:major_install_instructions'), ...disagreements(ss, (s) => s.major.licenceFileName, '_ls:major_licence_file_name'));
     const product = productRows.get(productKey(s0));
     const [m] = product ? await sql<MajorRow[]>`
-      SELECT id, protocol_id, status, default_transfer_allowance, activation_key_email FROM product_majors WHERE product_id = ${product.id} AND major_version = ${s0.major.version}` : [];
+      SELECT id, protocol_id, status, default_transfer_allowance, activation_key_email, install_instructions, licence_file_name_template FROM product_majors WHERE product_id = ${product.id} AND major_version = ${s0.major.version}` : [];
     majorRows.set(key, m ?? null);
     const protocol = ss.map((s) => s.major.protocol).find((x) => x) ?? null;
     const transfer = ss.map((s) => s.major.transferAllowance).find((x) => x !== null) ?? null;
     const keyEmail = ss.map((s) => s.major.activationKeyEmail).find((x) => x !== null) ?? null;
+    const install = ss.map((s) => s.major.installInstructions).find((x) => x !== null) ?? null;
+    const fileName = ss.map((s) => s.major.licenceFileName).find((x) => x !== null) ?? null;
+    const planned = CreateMajorInput.safeParse({ productId: 'planned', majorVersion: 0, protocolId: 'planned', ...(install !== null ? { installInstructions: install } : {}), ...(fileName !== null ? { licenceFileNameTemplate: fileName } : {}) });
+    if (!planned.success) for (const i of planned.error.issues) e.errors.push(`${i.path[0] === 'installInstructions' ? '_ls:major_install_instructions' : '_ls:major_licence_file_name'}: ${i.message}`);
     if (m) {
       if (m.status === 'retired') e.errors.push(`${e.label} is retired`);
       if (protocol && protocol !== m.protocol_id) e.errors.push(`_ls:protocol ${show(protocol)} differs from the licence server's ${show(m.protocol_id)}`);
       if (transfer !== null && transfer !== m.default_transfer_allowance) e.errors.push(`_ls:major_transfer_allowance ${transfer} differs from the licence server's ${m.default_transfer_allowance}`);
       if (keyEmail !== null && keyEmail !== m.activation_key_email) e.errors.push(`_ls:major_activation_key_email ${keyEmail ? 'yes' : 'no'} differs from the licence server's ${m.activation_key_email ? 'yes' : 'no'}`);
+      if (install !== null && install !== m.install_instructions) e.errors.push('_ls:major_install_instructions differs from the licence server (change it on the major page in the admin portal, or fix the CSV)');
+      if (fileName !== null && fileName !== m.licence_file_name_template) e.errors.push(`_ls:major_licence_file_name ${show(fileName)} differs from the licence server's ${show(m.licence_file_name_template)}`);
     } else if (!protocol) {
-      e.errors.push(`${e.label} does not exist: add _ls:protocol (${implementedProtocolIds().join(', ')}) to create it`);
-    } else if (!getProtocol(protocol)) {
+      e.errors.push(`${e.label} does not exist: add _ls:protocol (${protocolsFor(ss).join(', ')}) to create it`);
+    } else if (!implementedProtocolIds().includes(protocol)) {
       e.errors.push(`_ls:protocol ${show(protocol)} is not implemented (implemented: ${implementedProtocolIds().join(', ')})`);
     } else {
       e.action = 'create';
@@ -509,6 +534,7 @@ async function planImportUnchecked(sql: Sql, stripe: StripeClient, csvText: stri
         const created = await createMajor(ctx.sql, ctx.actor, {
           productId: ctx.ids.get(productKey(s0)) ?? s0.product.slug, majorVersion: s0.major.version, protocolId: protocol,
           ...(transfer !== null ? { defaultTransferAllowance: transfer } : {}), ...(keyEmail !== null ? { activationKeyEmail: keyEmail } : {}),
+          ...(install !== null ? { installInstructions: install } : {}), ...(fileName !== null ? { licenceFileNameTemplate: fileName } : {}),
         });
         ctx.ids.set(key, created.id);
       } });
@@ -642,12 +668,10 @@ function policyRows(s: RowSpec, protocolId: string, major: MajorRow | null, ep: 
     editionPolicy: { id: 'planned', edition_id: s.edition.id, ...ep },
     component: component ? {
       id: 'planned', term_type: component.termType, term_interval: component.termInterval, term_interval_count: component.termIntervalCount, seats_per_unit: component.seatsPerUnit,
+      concurrent_users_per_unit: component.concurrentUsersPerUnit, unlimited_users: component.unlimitedUsers,
       quantity_scales_seats: component.quantityScalesSeats, trial_days: component.trialDays, grace_days: component.graceDays, transfer_allowance: component.transferAllowance,
       refund_action: component.refundAction, dispute_action: component.disputeAction,
-    } : {
-      id: 'probe', term_type: 'perpetual', term_interval: null, term_interval_count: null, seats_per_unit: ep.activation_model === 'device_seats' ? 1 : null,
-      quantity_scales_seats: false, trial_days: null, grace_days: 0, transfer_allowance: null, refund_action: 'revoke', dispute_action: 'review',
-    },
+    } : probeComponent(ep.activation_model, ep.wire_id),
     offer: null,
   };
 }
@@ -666,7 +690,7 @@ async function planOffer(sql: Sql, stripe: StripeClient, s: RowSpec, w: RowWork,
   const errors = r.errors;
   const [existing] = await sql<ExistingOffer[]>`
     SELECT o.id, o.sku, o.status, o.name, o.description, o.kind, o.billing, o.visibility, o.customer_kind, o.min_quantity, o.max_quantity, pm.stripe_product_id, pm.sync_state
-    FROM offers o LEFT JOIN stripe_product_mappings pm ON pm.offer_id = o.id WHERE o.sku = ${s.sku}`;
+    FROM offers o LEFT JOIN stripe_product_mappings pm ON pm.offer_id = o.id AND pm.livemode = ${stripe.livemode} WHERE o.sku = ${s.sku}`;
   r.offerId = existing?.id ?? null;
   if (existing?.status === 'archived') {
     errors.push(`Offer ${s.sku} is archived; use a new SKU`);
@@ -710,6 +734,7 @@ async function planOffer(sql: Sql, stripe: StripeClient, s: RowSpec, w: RowWork,
   // Steps, in order.
   const termText = [s.component.termType + (s.component.termInterval ? ` ${s.component.termIntervalCount}×${s.component.termInterval}` : ''),
     s.component.seatsPerUnit ? `${s.component.seatsPerUnit} seat(s) per unit${s.component.quantityScalesSeats ? ' × quantity' : ''}` : null,
+    s.component.unlimitedUsers ? 'unlimited users' : s.component.concurrentUsersPerUnit ? `${s.component.concurrentUsersPerUnit} concurrent user(s) per unit${s.component.quantityScalesSeats ? ' × quantity' : ''}` : null,
     s.component.trialDays ? `${s.component.trialDays}-day trial` : null, `${s.component.graceDays}-day grace`,
     `transfers ${s.component.transferAllowance ?? 'edition default'}`, `refund ${s.component.refundAction}`, `dispute ${s.component.disputeAction}`].filter(Boolean).join(', ');
   if (!existing) {
@@ -749,8 +774,10 @@ async function planOffer(sql: Sql, stripe: StripeClient, s: RowSpec, w: RowWork,
     if (missing.length) errors.push(`_ls:activate = yes needs a price in every store currency; missing ${missing.join(', ').toUpperCase()}`);
     if (!ctx.product || ctx.product.status !== 'active' || !ctx.major || ctx.major.status !== 'active') {
       errors.push(`_ls:activate = yes needs ${s.product.slug} v${s.major.version} to be active (product ${ctx.product?.status ?? 'not created yet'}, major ${ctx.major?.status ?? 'not created yet'}): activate them in the admin portal once releases and signing keys are set up, or set _ls:activate = no`);
+    } else if (!(await usableSigningKeyIds(sql, ctx.major.id, getProtocol(ctx.major.protocol_id)!)).length) {
+      errors.push(`_ls:activate = yes needs a signing key that ${s.product.slug} v${s.major.version} trusts: publish one and make it eligible in the admin portal, or set _ls:activate = no`);
     }
-    if (!errors.length) w.steps.push({ label: 'activate offer', run: async (c) => void (await setOfferStatus(c.sql, c.actor, offerId(c), 'active')) });
+    if (!errors.length) w.steps.push({ label: 'activate offer', run: async (c) => void (await setOfferStatus(c.sql, c.actor, offerId(c), 'active', c.stripe.livemode)) });
   }
   if (errors.length) w.steps = [];
   r.changes = w.steps.map((x) => x.label);
@@ -760,13 +787,14 @@ async function planOffer(sql: Sql, stripe: StripeClient, s: RowSpec, w: RowWork,
 async function immutableDifferences(db: Db, o: ExistingOffer, s: RowSpec, editionPolicyId: string | null): Promise<string[]> {
   if (o.kind !== 'single') return [`Offer ${o.sku} is a bundle; bundles are managed in the admin portal, not imported`];
   const [c] = await db<{ edition_policy_id: string; term_type: string; term_interval: string | null; term_interval_count: number | null; seats_per_unit: number | null;
-    quantity_scales_seats: boolean; trial_days: number | null; grace_days: number; transfer_allowance: number | null; refund_action: string; dispute_action: string }[]>`
+    concurrent_users_per_unit: number | null; unlimited_users: boolean; quantity_scales_seats: boolean; trial_days: number | null; grace_days: number; transfer_allowance: number | null; refund_action: string; dispute_action: string }[]>`
     SELECT * FROM offer_entitlement_components WHERE offer_id = ${o.id} ORDER BY position`;
   if (!c) return [`Offer ${o.sku} has no entitlement component`];
   const diffs: Array<[string, unknown, unknown]> = [
     ['billing', o.billing, s.billing], ['customer kind', o.customer_kind, s.customerKind], ['min quantity', o.min_quantity, s.minQuantity], ['max quantity', o.max_quantity, s.maxQuantity],
     ['product/major/edition', c.edition_policy_id, editionPolicyId], ['term', c.term_type, s.component.termType], ['term interval', c.term_interval, s.component.termInterval],
     ['term interval count', c.term_interval_count, s.component.termIntervalCount], ['seats per unit', c.seats_per_unit, s.component.seatsPerUnit],
+    ['concurrent users per unit', c.concurrent_users_per_unit, s.component.concurrentUsersPerUnit], ['unlimited users', c.unlimited_users, s.component.unlimitedUsers],
     ['quantity scales seats', c.quantity_scales_seats, s.component.quantityScalesSeats], ['trial days', c.trial_days, s.component.trialDays], ['grace days', c.grace_days, s.component.graceDays],
     ['transfer allowance', c.transfer_allowance, s.component.transferAllowance], ['refund action', c.refund_action, s.component.refundAction], ['dispute action', c.dispute_action, s.component.disputeAction],
   ];

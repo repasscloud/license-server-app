@@ -92,6 +92,39 @@ export async function seedProduct(sql: Sql, config: Config, actor: Actor, slug =
   return { productId: p.id, majorId: m.id, editions };
 }
 
+/** Let a major that has no key yet sign with a public test-vector key. */
+export async function trustVectorKey(sql: Sql, config: Config, actor: Actor, majorId: string, version: string, keyId = 'vector-ed25519') {
+  await catalogue.upsertRelease(sql, actor, { productMajorId: majorId, version, status: 'shipped', isMinimumSupported: true });
+  const v = VECTORS.keys.find((k) => k.keyId === keyId)!;
+  if (!(await sql`SELECT 1 FROM signing_keys WHERE id = ${keyId}`).length) {
+    await importSigningKey(sql, config.signingKeks, actor, { keyId, algorithm: v.algorithm, privateKey: hexDecode(v.testOnlyPrivateSeedHex), origin: 'test_vector' });
+    await publishSigningKey(sql, actor, keyId);
+  }
+  await setKeyTrust(sql, actor, { keyId, productMajorId: majorId, trustedSinceVersion: version });
+  await setKeyEligibility(sql, actor, { keyId, productMajorId: majorId, eligible: true });
+}
+
+/** A self-hosted server product like Custodia: concurrent users, offline licences, one P-256 key. */
+export async function seedServerProduct(sql: Sql, config: Config, actor: Actor, slug = 'custodia'): Promise<SeededProduct> {
+  const p = await catalogue.createProduct(sql, actor, { slug, name: slug[0]!.toUpperCase() + slug.slice(1) });
+  const m = await catalogue.createMajor(sql, actor, { productId: p.id, majorVersion: 1, protocolId: 'repass-seats-v1' });
+  await catalogue.updateProduct(sql, actor, p.id, { status: 'active' });
+  await catalogue.updateMajor(sql, actor, m.id, { status: 'active' });
+  await catalogue.upsertRelease(sql, actor, { productMajorId: m.id, version: '1.0.0', status: 'shipped', isMinimumSupported: true });
+  const editions: Record<string, string> = {};
+  for (const [ed, name] of [['small-business', 'Small Business'], ['business', 'Business'], ['professional', 'Professional'], ['enterprise', 'Enterprise'], ['trial', 'Trial']] as const) {
+    editions[ed] = (await catalogue.upsertEditionPolicy(sql, actor, { productMajorId: m.id, editionId: ed, displayName: name, activationModel: 'concurrent_users', ownership: 'organisation' })).id;
+  }
+  const v = VECTORS.keys.find((k) => k.algorithm === 'ECDSA-P256-SHA256')!;
+  if (!(await sql`SELECT 1 FROM signing_keys WHERE id = ${v.keyId}`).length) {
+    await importSigningKey(sql, config.signingKeks, actor, { keyId: v.keyId, algorithm: v.algorithm, privateKey: hexDecode(v.testOnlyPrivateSeedHex), origin: 'test_vector' });
+    await publishSigningKey(sql, actor, v.keyId);
+  }
+  await setKeyTrust(sql, actor, { keyId: v.keyId, productMajorId: m.id, trustedSinceVersion: '1.0.0' });
+  await setKeyEligibility(sql, actor, { keyId: v.keyId, productMajorId: m.id, eligible: true });
+  return { productId: p.id, majorId: m.id, editions };
+}
+
 export async function makeOffer(sql: Sql, actor: Actor, sku: string, components: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) {
   return catalogue.createOffer(sql, actor, { sku, name: sku, kind: components.length > 1 ? 'bundle' : 'single', billing: 'one_time', components, ...extra });
 }

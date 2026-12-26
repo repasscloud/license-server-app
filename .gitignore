@@ -34,3 +34,5 @@ postgres-data/
 scripts/test-publish.sh
 worker-configuration.d.ts
 x*.txt
+# Written by stripe_products.py before each apply
+stripe-catalogue/*.bak

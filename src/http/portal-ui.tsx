@@ -10,16 +10,19 @@ import type { Db } from '../db/client.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import type { Actor } from '../services/actor.ts';
 import { createBillingPortalSession } from '../services/billing.ts';
-import { storefront } from './storefront.tsx';
+import { selectionUrl, storefront } from './storefront.tsx';
 import { createCheckout, getCheckoutStatus } from '../services/checkout.ts';
 import { addMember, listCustomerEntitlements, removeMember } from '../services/customers.ts';
 import { consumeLoginLink, logout, requestLogin } from '../services/human-auth.ts';
 import { getInvoice, invoiceNumber, listInvoices, renderInvoicePdf } from '../services/invoices.ts';
 import * as licensing from '../services/licensing.ts';
+import { listUndeliveredOrders } from '../services/orders.ts';
+import { OrderCancelled, OrderStatus, Problem } from '../views/storefront.tsx';
 import { BillingAction } from '../views/billing.tsx';
-import { Badge, Csrf, fmt, Layout, money } from '../views/layout.tsx';
+import { Csrf, Layout, money } from '../views/layout.tsx';
+import { Invoices, LicenceCard, PendingOrders, People, PrivacyNote, ROLE_TEXT, type PortalDevice, type PortalLicence } from '../views/portal.tsx';
 import { type AppEnv, type Ctx, kickEmailDispatch, logError, pdfResponse, toAppError } from './context.ts';
-import { clearSessionCookie, csrfGuard, formData, loadSession, setSessionCookie } from './session.ts';
+import { buyerHash, clearSessionCookie, csrfGuard, formData, loadSession, setSessionCookie } from './session.ts';
 
 type Role = 'owner' | 'admin' | 'billing' | 'member';
 const MANAGE: Role[] = ['owner', 'admin'];
@@ -87,9 +90,10 @@ portalUi.use('*', async (c, next) => {
   await next();
 });
 
-async function memberships(db: Db, userId: string) {
+async function memberships(db: Db, userId: string, livemode: boolean) {
   return db<{ customer_id: string; role: Role; display_name: string; organisation_name: string | null; kind: string; stripe_customer_id: string | null }[]>`
-    SELECT m.customer_id, m.role, c.display_name, c.organisation_name, c.kind, c.stripe_customer_id FROM customer_members m JOIN customers c ON c.id = m.customer_id
+    SELECT m.customer_id, m.role, c.display_name, c.organisation_name, c.kind, s.stripe_customer_id FROM customer_members m JOIN customers c ON c.id = m.customer_id
+    LEFT JOIN stripe_customers s ON s.customer_id = c.id AND s.livemode = ${livemode}
     WHERE m.portal_user_id = ${userId} AND c.status = 'active' ORDER BY c.created_at`;
 }
 
@@ -122,64 +126,43 @@ function guarded(fn: (c: Ctx, f: Record<string, string>) => Promise<Response>) {
 
 portalUi.get('/', async (c) => {
   const sql = c.get('deps').sql;
-  const ms = await memberships(sql, c.get('actor').id!);
+  const ms = await memberships(sql, c.get('actor').id!, c.get('deps').stripe.livemode);
+  const { config, stripe } = c.get('deps');
+  const csrf = c.get('csrf');
   const sections = [];
+  const all: PortalLicence[] = [];
   for (const m of ms) {
     const ents = await listCustomerEntitlements(sql, m.customer_id);
-    const devices = await sql<{ id: string; license_id: string; device_id: string; activated_at: Date; last_validated_at: Date | null }[]>`
+    all.push(...ents);
+    const devices = await sql<PortalDevice[]>`
       SELECT a.id, a.license_id, a.device_id, a.activated_at, a.last_validated_at FROM activations a JOIN licenses l ON l.id = a.license_id JOIN entitlements e ON e.id = l.entitlement_id
       WHERE e.customer_id = ${m.customer_id} AND a.status = 'active' ORDER BY a.activated_at`;
     const transfer: Record<string, Awaited<ReturnType<typeof licensing.transferStatus>>> = {};
     for (const e of ents) if (e.activation_model === 'device_seats') transfer[e.license_id] = await licensing.transferStatus(sql, e.license_id);
-    const members = MANAGE.includes(m.role) ? await sql<{ portal_user_id: string; email: string; role: string }[]>`SELECT m.portal_user_id, u.email, m.role FROM customer_members m JOIN portal_users u ON u.id = m.portal_user_id WHERE m.customer_id = ${m.customer_id}` : [];
     const manage = MANAGE.includes(m.role);
+    const billing = BILLING.includes(m.role);
+    const members = manage ? await sql<{ portal_user_id: string; email: string; role: string }[]>`SELECT m.portal_user_id, u.email, m.role FROM customer_members m JOIN portal_users u ON u.id = m.portal_user_id WHERE m.customer_id = ${m.customer_id} ORDER BY m.role = 'owner' DESC, u.email` : [];
+    const invoices = billing ? await listInvoices(sql, m.customer_id) : [];
+    // Working licences first; replaced and revoked ones stay findable below them.
+    const rank = (e: PortalLicence) => (e.status !== 'active' ? 2 : e.expires_at && new Date(e.expires_at) < new Date() ? 1 : 0);
     sections.push(
-      <section class="card">
-        <h2>{m.organisation_name ?? m.display_name} <span class="muted">({m.role})</span></h2>
-        {m.stripe_customer_id && BILLING.includes(m.role) ? <BillingAction customerId={m.customer_id} csrf={c.get('csrf')} /> : null}
-        {BILLING.includes(m.role) ? await (async () => {
-          const invs = await listInvoices(sql, m.customer_id);
-          return invs.length ? <details><summary>Invoices ({invs.length})</summary><ul>{invs.map((i) => <li><a href={`/portal/invoices/${i.id}.pdf`}>{invoiceNumber(c.get('deps').config, i.number, i.livemode)}</a> · {money(i.total, i.currency)} · {fmt(i.issued_at)} · paid</li>)}</ul></details> : null;
-        })() : null}
-        {ents.length === 0 ? <p class="muted">No licences yet.</p> : null}
-        {ents.map((e) => (
-          <div class="card">
-            <h3>{e.product_name} — {e.edition_name} <Badge v={e.status} /></h3>
-            <p>Licence <code>{e.license_id}</code> · Version {e.major_version} · {e.term_type === 'perpetual' ? 'perpetual (all ' + e.major_version + '.x releases)' : `${e.term_type}, valid until ${fmt(e.expires_at)}`}
-              {e.expires_at && new Date(e.expires_at) < new Date() ? <> <Badge v="expired" /></> : null}</p>
-            {e.status === 'revoked' ? <p class="muted">This licence was revoked. Contact support if you think this is a mistake.</p> : (
-              <p><a class="button" href={`/portal/licenses/${e.license_id}/file`}>Download licence file</a>
-                {manage && e.key_revealable ? <form class="inline" method="post" action={`/portal/licenses/${e.license_id}/reveal-key`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Reveal activation key (once)</button></form> : null}
-                {manage ? <form class="inline" method="post" action={`/portal/licenses/${e.license_id}/rotate-key`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Rotate activation key</button></form> : null}
-                <span class="muted"> Current key ends …{e.key_hint ?? '—'}</span></p>
-            )}
-            {e.activation_model === 'device_seats' ? (
-              <>
-                <p>Seats: {e.active_activations} of {e.seats} in use · transfers remaining in the last 12 months: {transfer[e.license_id]?.remaining ?? 0} of {transfer[e.license_id]?.allowance ?? 0}</p>
-                <div class="table-wrap"><table><thead><tr><th>Activation</th><th>Device</th><th>Activated</th><th>Last seen</th><th></th></tr></thead><tbody>
-                  {devices.filter((d) => d.license_id === e.license_id).map((d) => <tr><td><code>{d.id}</code></td><td>…{d.device_id.slice(-8)}</td><td>{fmt(d.activated_at)}</td><td>{fmt(d.last_validated_at)}</td>
-                    <td>{manage ? <form class="inline" method="post" action={`/portal/activations/${d.id}/release`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Release device</button></form> : null}</td></tr>)}
-                </tbody></table></div>
-                <p class="muted">Releasing frees the seat immediately on the server. A device that is offline keeps its local activation until it next contacts the server (renew), when it is told the activation was released. Re-using a released seat for a new device counts as a transfer. Need more transfers? Email <a href={`mailto:${c.get('deps').config.supportEmail}?subject=${encodeURIComponent('Transfer request ' + e.license_id)}`}>{c.get('deps').config.supportEmail}</a>.</p>
-              </>
-            ) : <p class="muted">This edition does not track devices: install it on as many machines as your licence terms allow, fully offline.</p>}
-          </div>
-        ))}
-        {manage ? (
-          <details><summary>People with access</summary>
-            <ul>{members.map((u) => <li>{u.email} ({u.role}) {u.portal_user_id !== c.get('actor').id && u.role !== 'owner' ? <form class="inline" method="post" action={`/portal/customers/${m.customer_id}/members/${u.portal_user_id}/remove`}><Csrf token={c.get('csrf')} /><button class="secondary" type="submit">Remove</button></form> : null}</li>)}</ul>
-            <form method="post" action={`/portal/customers/${m.customer_id}/members`}><Csrf token={c.get('csrf')} /><label>Invite colleague (email)</label><input name="email" type="email" required /><label>Role</label><select name="role"><option>member</option><option>billing</option><option>admin</option></select><button type="submit">Add</button></form>
-          </details>
-        ) : null}
+      <section class="account">
+        <div class="page-head"><div><h2>{m.organisation_name ?? m.display_name}</h2><p class="muted">{ROLE_TEXT[m.role]}</p></div>
+          {m.stripe_customer_id && billing ? <BillingAction customerId={m.customer_id} csrf={csrf} /> : null}</div>
+        {ents.length === 0 ? <p>No licences yet. <a href="/store">Browse software</a>.</p> : null}
+        {[...ents].sort((x, y) => rank(x) - rank(y)).map((e) => <LicenceCard e={e} devices={devices.filter((d) => d.license_id === e.license_id)} transfer={transfer[e.license_id]} manage={manage} csrf={csrf} supportEmail={config.supportEmail} />)}
+        <Invoices rows={invoices.map((i) => ({ id: i.id, kind: i.kind, issued_at: i.issued_at, total: money(i.total, i.currency), label: invoiceNumber(config, i.number, i.livemode) }))} />
+        {manage ? <People customerId={m.customer_id} members={members} me={c.get('actor').id} csrf={csrf} /> : null}
       </section>,
     );
   }
+  const pending = await listUndeliveredOrders(sql, c.get('actor').label, stripe.livemode);
   return page(c, 'My licences', (
     <>
       <h1>My licences</h1>
-      {ms.length === 0 ? <p>No products are linked to this email yet. <a href="/store">Visit the store</a>.</p> : sections}
-      <div class="card"><h2>About revocation and privacy</h2>
-        <p class="muted">Licence files are signed, not encrypted, and contain no email address. Revoking or releasing on the server takes effect when an installation next contacts the licensing server; an installation that stays offline is not remotely disabled. Support: <a href={`mailto:${c.get('deps').config.supportEmail}`}>{c.get('deps').config.supportEmail}</a>.</p></div>
+      <PendingOrders orders={pending} supportEmail={config.supportEmail} />
+      {ms.length === 0 && !pending.length ? <section class="card"><h2>No licences for this email address</h2><p>You are signed in as {c.get('actor').label}. If you bought with a different address, sign out and use that one. Otherwise <a href="/store">browse software</a> or <a href={`mailto:${config.supportEmail}`}>contact support</a>.</p></section> : sections}
+      {ms.length ? <PrivacyNote licences={all} supportEmail={config.supportEmail} /> : null}
     </>
   ));
 });
@@ -267,13 +250,13 @@ storeUi.post('/checkout', async (c) => {
     const r = await createCheckout(sql, config, stripe, { type: 'customer', id: null, label: 'storefront', requestId: c.get('requestId'), ipHash: c.get('ipHash') },
       { sku: f.sku, currency: f.currency, quantity: Number(f.quantity || 1), email: me ?? f.email, idempotencyKey: f.idempotencyKey,
         name: f.name || undefined, businessName: f.businessName, country: f.country, businessIdentifier: f.businessIdentifier },
-      { portalUserId: session?.subjectId ?? null });
+      { portalUserId: me ? session!.subjectId : null, buyerHash: await buyerHash(c) });
     if (r.url) return c.redirect(r.url, 303);
     return c.redirect(`/checkout/${r.id}/return`, 303);
   } catch (e) {
     const ae = toAppError(e);
     if (ae.status >= 500) logError(c, e);
-    return pub(c, 'Checkout unavailable', <p><a href="/store">Back to store</a></p>, { kind: 'err', text: ae.message }, ae.status);
+    return pub(c, 'Checkout not started', <Problem title="We could not start your order" text={ae.message} again={await selectionUrl(c, { sku: f.sku, currency: f.currency, quantity: Number(f.quantity) }).catch(() => '/store')} />, null, ae.status);
   }
 });
 
@@ -282,24 +265,22 @@ storeUi.post('/checkout', async (c) => {
 storeUi.get('/checkout/:id/return', async (c) => {
   try {
     const s = await getCheckoutStatus(c.get('deps').sql, c.req.param('id'));
-    const msg: Record<string, string> = {
-      completed: 'Payment confirmed. Your licence details have been emailed and are available in the customer portal.',
-      open: 'We are waiting for confirmation from Stripe. This usually takes a few seconds — refresh this page.',
-      awaiting_payment: 'Your payment is processing (some payment methods take longer). We will email you when it completes.',
-      failed: 'The payment could not be completed. You have not been charged for a licence; please try again or contact support.',
-      expired: 'This checkout expired. Please start again from the store.',
-      creating: 'Checkout is being prepared. Refresh in a moment.',
-    };
-    return pub(c, 'Order status', (
-      <div class="card"><h1>Order status: <Badge v={s.status} /></h1><p>{s.offerName}</p><p>{msg[s.status] ?? s.status}</p>
-        {s.status === 'completed' ? <p><a class="button" href="/portal">Go to the customer portal</a></p> : <p><a class="button secondary" href={`/checkout/${s.id}/return`}>Refresh</a></p>}</div>
-    ));
+    return pub(c, 'Your order', <OrderStatus order={s} again={await selectionUrl(c, s)} />);
   } catch {
-    return pub(c, 'Not found', <p>Unknown checkout.</p>, null, 404);
+    return pub(c, 'Order not found', <Problem title="We cannot find that order" text="Check the link, or sign in to see licences you have bought." again="/store" />, null, 404);
   }
 });
 
-storeUi.get('/checkout/:id/cancelled', (c) => pub(c, 'Checkout cancelled', <div class="card"><h1>Checkout cancelled</h1><p>No payment was taken. <a href="/store">Return to the store</a>.</p></div>));
+storeUi.get('/checkout/:id/cancelled', async (c) => {
+  try {
+    const s = await getCheckoutStatus(c.get('deps').sql, c.req.param('id'));
+    // Paid in another tab, or already closed: say what is true instead of "nothing was charged".
+    if (s.status !== 'open') return c.redirect(`/checkout/${s.id}/return`, 303);
+    return pub(c, 'Checkout cancelled', <OrderCancelled order={s} again={await selectionUrl(c, s)} />);
+  } catch {
+    return pub(c, 'Order not found', <Problem title="We cannot find that order" text="Check the link, or sign in to see licences you have bought." again="/store" />, null, 404);
+  }
+});
 storeUi.get('/checkout/:id/status.json', async (c) => {
   try {
     const s = await getCheckoutStatus(c.get('deps').sql, c.req.param('id'));

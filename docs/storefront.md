@@ -1,6 +1,18 @@
 # Storefront and interface configuration
 
-The public store groups single-product offers under one product page at `/store/products/<slug>`. Bundles have their own entries at `/store/bundles/<sku>`. Product name, description and artwork come from Products; option names and descriptions come from Offers. Major versions provide numeric version choices; enabled edition policies provide the separate edition selector. Licence type and currency sit in the header toolbar. Concise licence summaries come from billing and term data, including fixed-term durations. Active price versions define prices, tax and billing intervals.
+The homepage and store list what is on sale; each product has one page at `/store/products/<slug>` and each bundle one at `/store/bundles/<sku>`. Product name, description and artwork come from Products; option names and descriptions come from Offers.
+
+On a product page the buyer picks version, edition, licence term, quantity and currency beside **Your order**, which shows what one licence allows, when it ends or renews, how it is delivered, and the price with tax. Editions are listed cheapest first. Choices that aren't sold together are never offered: changing one keeps the others where possible and otherwise moves to the nearest option that exists. The address always holds the current selection, so it can be linked from an ad (`?sku=…&currency=…&quantity=…`). A link to an option that is no longer sold opens the product with a note.
+
+The wording for each offer is produced once, in `src/views/store-offer.ts`. The browser script only picks an offer and multiplies by quantity, so it cannot disagree with the server. Without JavaScript the same form works with an **Update summary** button.
+
+| Situation | What the buyer sees |
+| --- | --- |
+| Nothing on sale | A short explanation and a support link |
+| Stripe not set up, or production still in test mode | Editions and prices, "Orders are not open yet", and a disabled button |
+| Checkout refused | The reason, and a way back to the same selection |
+| Left Stripe without paying | "Nothing was charged", and a way back to the same selection |
+| Returned from Stripe | The order's real state and reference. While waiting, the page checks by itself |
 
 ## Admin setup
 
@@ -12,11 +24,11 @@ The country dropdown uses ISO 3166-1 alpha-2 values with English country names; 
 
 ## Search visibility and privacy
 
-`/`, `/store`, product and bundle pages render catalogue content on the server with descriptions, canonical URLs and social metadata. The sitemap contains currently available public entries. Edition descriptions and comparison links are in the HTML without JavaScript. GET requests support version, SKU and currency selection; JavaScript updates selected and comparison prices, catalogue prices, links and checkout fields immediately, without reloading. CSS/JavaScript URLs include a content-derived version to avoid stale assets after deployment. Account, admin, sign-in and checkout status pages remain `noindex,nofollow`; robots excludes private route groups.
+`/`, `/store`, product and bundle pages render catalogue content on the server with descriptions, canonical URLs and social metadata. The sitemap contains currently available public entries. Editions, prices and the order summary are in the HTML without JavaScript. CSS/JavaScript URLs include a content-derived version to avoid stale assets after deployment. Account, admin, sign-in and checkout status pages remain `noindex,nofollow`; robots excludes private route groups.
 
 ## Branding
 
-The canonical RePass Cloud mark is copied from `repasscloud.github.io/public/brand/repasscloud-mark.svg`. Spectrum colours are used in the mark and the top rule; violet is the primary action colour. The application uses native system typography for form-heavy pages. The saved light/dark preference applies across the site and defaults to the system preference. The script and styles remain external under CSP.
+The canonical RePass Cloud mark is copied from `repasscloud.github.io/public/brand/repasscloud-mark.svg`. Spectrum colours are used in the mark and the top rule; buttons and text are monochrome (see `src/views/theme.ts`). The application uses native system typography for form-heavy pages. The saved light/dark preference applies across the site and defaults to the system preference. The script and styles remain external under CSP.
 
 Stripe wordmark source: https://stripe.com/newsroom/information, official logo kit downloaded 2026-10-13. The blurple asset remains on a white background in both themes.
 
@@ -38,4 +50,4 @@ This interface refinement uses existing database columns and does not require an
 
 The signed-in account email, sign-out action and theme control share an aligned header group. On small screens, the email occupies its own line above the two buttons. The billing action uses a filled **Manage billing** button with the Stripe wordmark.
 
-The shared footer groups product/account navigation, support, payment attribution and legal links. The RePass Cloud brand is the single company-home link. Payment and promotion-code text now lives in the footer instead of the product purchase panel. Component screenshots and browser checks are recorded in [the chrome review](ui-review/chrome/README.md). No additional migration is required.
+The shared footer groups product/account navigation, support, payment attribution and legal links. The RePass Cloud brand is the single company-home link. Promotion codes are mentioned in the footer. Component screenshots and browser checks are recorded in [the chrome review](ui-review/chrome/README.md). No additional migration is required.

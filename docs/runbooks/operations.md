@@ -6,6 +6,20 @@
 - `rp GET /system/health | jq .` (see [terminal-admin-api.md](terminal-admin-api.md)).
 - Cloudflare dashboard → Worker → **Logs** / Metrics: look for `outcome = exceededCpu`, `exception`, and the `cpuTime` distribution.
 
+## Finding an order
+
+Ask the buyer for the reference on their order page (`chk_…`). In **Admin > Orders**, search for it, or for their email, a licence ID or a Stripe ID. **Where it got to** lists payment, licence and email in order; start at the first one that isn't done.
+
+| It says | Do |
+| --- | --- |
+| Payment waiting | If the buyer has a receipt, run **Reconcile open checkouts** on the Payments page |
+| Payment waiting for the bank | Wait. Ask the buyer not to order again |
+| Licence problem | The order was paid but held. Fix the cause and replay the Stripe event, or refund it in Stripe |
+| Email problem | Retry it on the Email page. The buyer can already sign in and download |
+| Payment problem, disputed | Answer or accept the dispute in Stripe before the deadline in the alert on the same page |
+
+The page never shows licence contents, activation keys or sign-in links. The API equivalent is `GET /api/admin/v1/orders/{id}` (scope `checkouts:read`). Each admin page needs the same read permission as its API; a role without it gets a "no access" page.
+
 ## Stripe webhooks and reconciliation
 
 | Symptom | Action |
@@ -14,10 +28,36 @@
 | Customer paid, no licence | `POST /webhooks/reconcile {"kind":"checkouts"}`. This re-fetches open checkouts from Stripe and fulfils completed ones. |
 | Missed events (outage, misconfigured endpoint) | `POST /webhooks/reconcile {"kind":"backfill","sinceSeconds":<unix>}`. This pulls from the Stripe Events API (authenticated by our API key) and stores unseen events. |
 | Subscription out of sync | `POST /subscriptions/{sub_…}/reconcile`, or `{"kind":"subscriptions"}`. Also runs daily. |
-| Checkout `failed` with "quarantined" | Stripe's line item, price, quantity or currency did not match the stored snapshot. Investigate before granting anything. Use an admin grant if it is legitimate. |
+| Checkout `needs_review` | It was paid but not delivered. See **Operator alerts** below. |
 | Entitlement `review_required` | A partial refund, a dispute (policy `review`) or a dispute closure. Decide whether to revoke or keep. To keep it, use **Mark reviewed** on the licence page, or `POST /licenses/{id}/amend {"clearReview":true,"reason":"…"}`. |
 
 The Stripe webhook signing secret rotates in the Stripe dashboard (roll secret), then `wrangler secret put STRIPE_WEBHOOK_SECRET`. Stripe signs with both old and new secrets during the roll window. The verifier accepts any `v1` signature that matches the configured secret.
+
+## Operator alerts
+
+**Action needed** on `/admin` (or `GET /alerts`) lists what a person must deal with. Each alert is also emailed once to `OPERATOR_ALERT_EMAIL`. Most close themselves when the cause is gone; otherwise resolve them with a note saying what was done.
+
+| Alert | What to do |
+| --- | --- |
+| `duplicate_payment` | The customer paid twice for the same thing. Refund the payment named in the alert in Stripe. A full refund closes it. |
+| `order_not_delivered` | Paid, but the order doesn't match what we offered. Either fix the cause and **Replay** the event, or refund it in Stripe. The customer has been told not to pay again. |
+| `stripe_event_failed` | An event failed four times. Read the error, fix the cause and replay it. |
+| `webhooks_not_arriving` | A paid order was only found by the reconciliation job. Check the endpoint's URL, events and signing secret in Stripe, then run a backfill. |
+| `dispute_opened` | Answer or accept it in Stripe before the due date. |
+| `refund_failed` | The bank returned a refund. Pay the customer back another way. |
+| `email_not_delivered` | An email about a purchase, licence or subscription failed for good. Retry it on the Email page or contact the customer; they can still sign in and download. |
+| `email_queue_stalled` | Emails have waited over an hour. Check the MailerSend token and quota, and the scheduled job in Cloudflare. |
+| `job_stopped` | A background job gave up. Read its error on the Payments page, fix the cause and retry it. |
+
+**Who answers:** whoever reads `OPERATOR_ALERT_EMAIL`. Name that person and a stand-in before launch. Aim to answer `order_not_delivered`, `duplicate_payment` and `email_not_delivered` the same working day, and disputes before their deadline. Alerts are sent through MailerSend too, so during an email outage only the admin overview shows them. Check it daily.
+
+One backfill reads up to 500 events, newest first. If the answer has a `next` value, run it again with the same `sinceSeconds` and `"after": "<next>"` until `next` is null. The admin page offers **Continue Stripe backfill**.
+
+## Taking an offer off sale
+
+Open the offer and choose **Back to draft**. New orders stop at once. Buyers already on Stripe's payment page can still finish and are served. Licences already sold, downloads and invoices are not affected. Publish it again when it's fixed.
+
+To stop a whole product, set the product to private or its major version to closed for sales. To stop everything, see [Taking real payments](deployment.md#52-taking-real-payments).
 
 ## Email (MailerSend)
 
@@ -56,7 +96,7 @@ To rotate the MailerSend token: create a new scoped token, `wrangler secret put 
 
 ## Audit review
 
-Review weekly: `api_token.ip_denied`, `admin.mfa_failed`, `machine.* outcome=failure` spikes (key guessing), `entitlement.revoked`, `signing_key.*`, `admin.*`, and `stripe.refund_unmapped`.
+Review weekly: `api_token.ip_denied`, `admin.mfa_failed`, `machine.* outcome=failure` spikes (key guessing), `entitlement.revoked`, `signing_key.*`, `admin.*`, and `alert.*`.
 
 ## Privacy and retention
 

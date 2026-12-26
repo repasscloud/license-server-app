@@ -14,8 +14,9 @@ import { type AppEnv, baseMiddleware, bodyLimit, logError, securityHeaders } fro
 import { portalUi, storeUi } from './http/portal-ui.tsx';
 import { webhooks } from './http/webhooks.ts';
 import { APP_CSS, APP_JS } from './views/assets.ts';
+import { SOCIAL_IMAGE_BASE64 } from './views/social-image.ts';
 import { BRAND_MARK, STRIPE_MARK } from './views/brand.ts';
-import { Layout } from './views/layout.tsx';
+
 
 export const app = new Hono<AppEnv>();
 
@@ -24,6 +25,7 @@ app.get('/healthz', (c) => c.json({ status: 'ok' }));
 app.get('/assets/app.css', (c) => c.body(APP_CSS, 200, { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }));
 app.get('/assets/app.js', (c) => c.body(APP_JS, 200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }));
 app.get('/assets/brand.svg', c => c.body(BRAND_MARK, 200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' }));
+app.get('/assets/social.png', (c) => c.body(Uint8Array.from(atob(SOCIAL_IMAGE_BASE64), (x) => x.charCodeAt(0)), 200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' }));
 app.get('/assets/stripe.svg', c => c.body(STRIPE_MARK, 200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' }));
 
 app.use('*', baseMiddleware);
@@ -49,16 +51,6 @@ app.route('/api/admin/v1', adminApi);
 app.route('/admin', adminUi);
 app.route('/portal', portalUi);
 app.route('/', storeUi);
-
-app.get('/', (c) => c.html(
-  <Layout title="Licensing" realm="public" indexable description="RePass Cloud software licences and customer portal." canonical={new URL('/', c.get('deps').config.publicBaseUrl).href}>
-    <h1>RePassCloud Licensing</h1>
-    <div class="grid">
-      <a class="card" href="/store"><h2>Store</h2><p>Buy or register RePassCloud products.</p></a>
-      <a class="card" href="/portal"><h2>Customer portal</h2><p>Download licence files, manage activation keys and devices.</p></a>
-    </div>
-  </Layout>,
-));
 
 app.notFound((c) => (c.req.path.startsWith('/api/') || c.req.path.startsWith('/v1/') ? c.json({ error: 'not_found', message: 'Not found.' }, 404) : c.text('Not found', 404)));
 app.onError((e, c) => {

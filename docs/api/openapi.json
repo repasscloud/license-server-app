@@ -583,7 +583,7 @@
         "tags": [
           "Catalogue"
         ],
-        "summary": "Update major (status, defaults)",
+        "summary": "Update major (status, defaults, installInstructions, licenceFileNameTemplate)",
         "description": "Requires scope `products:write`.",
         "security": [
           {
@@ -753,7 +753,7 @@
         "tags": [
           "Catalogue"
         ],
-        "summary": "Upsert an edition policy (validated against the protocol)",
+        "summary": "Upsert an edition policy (activationModel none, device_seats or concurrent_users; validated against the protocol)",
         "description": "Requires scope `products:write`.",
         "security": [
           {
@@ -900,7 +900,7 @@
         "tags": [
           "Catalogue"
         ],
-        "summary": "Create an offer (single or bundle) with entitlement components",
+        "summary": "Create an offer (single or bundle) with entitlement components. Limits: seatsPerUnit for devices, concurrentUsersPerUnit or unlimitedUsers for server licences",
         "description": "Requires scope `products:write`.",
         "security": [
           {
@@ -1089,6 +1089,69 @@
             }
           }
         },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/admin/v1/offers/{id}/licence-preview": {
+      "get": {
+        "tags": [
+          "Catalogue"
+        ],
+        "summary": "Claims the signed licence would contain for each component (?quantity), with example names and IDs",
+        "description": "Requires scope `products:read`.",
+        "security": [
+          {
+            "adminToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Success",
@@ -3257,7 +3320,7 @@
         "tags": [
           "Licensing"
         ],
-        "summary": "Audited policy amendment (seats, transfer allowance, expiry, clearReview)",
+        "summary": "Audited policy amendment (seats, concurrentUsers, transferAllowance, expiresAt, clearReview)",
         "description": "Requires scope `entitlements:issue`.",
         "security": [
           {
@@ -3292,6 +3355,93 @@
               "example": {
                 "seats": 5,
                 "reason": "upgrade agreed by sales"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/admin/v1/licenses/{id}/replace": {
+      "post": {
+        "tags": [
+          "Licensing"
+        ],
+        "summary": "Move a server licence to another edition: issues a new licence for the same customer and revokes this one. The installed file keeps working offline until the new one is installed",
+        "description": "Requires scope `entitlements:issue entitlements:revoke`. Destructive: body must include `confirm` equal to the resource id.",
+        "security": [
+          {
+            "adminToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "offerSku": "custodia1-enterprise",
+                "quantity": 1,
+                "reason": "upgrade agreed by sales",
+                "confirm": "lic_…"
               }
             }
           }
@@ -3785,6 +3935,123 @@
         }
       }
     },
+    "/api/admin/v1/orders": {
+      "get": {
+        "tags": [
+          "Billing"
+        ],
+        "summary": "Orders (?q: reference, email, licence or Stripe ID; ?status)",
+        "description": "Requires scope `checkouts:read`.",
+        "security": [
+          {
+            "adminToken": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/admin/v1/orders/{id}": {
+      "get": {
+        "tags": [
+          "Billing"
+        ],
+        "summary": "One order: how far it got, licences, emails, invoices, alerts and Stripe events",
+        "description": "Requires scope `checkouts:read`.",
+        "security": [
+          {
+            "adminToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/admin/v1/subscriptions": {
       "get": {
         "tags": [
@@ -4055,12 +4322,150 @@
         }
       }
     },
+    "/api/admin/v1/alerts": {
+      "get": {
+        "tags": [
+          "Billing"
+        ],
+        "summary": "Problems an operator must act on (?all=true includes resolved ones)",
+        "description": "Requires scope `webhooks:read`.",
+        "security": [
+          {
+            "adminToken": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/admin/v1/alerts/{id}/resolve": {
+      "post": {
+        "tags": [
+          "Billing"
+        ],
+        "summary": "Mark an alert as dealt with",
+        "description": "Requires scope `webhooks:reconcile`.",
+        "security": [
+          {
+            "adminToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "resolution": "Refunded in Stripe"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/admin/v1/webhooks/reconcile": {
       "post": {
         "tags": [
           "Billing"
         ],
-        "summary": "Reconcile checkouts/subscriptions or backfill events from the Stripe Events API",
+        "summary": "Reconcile checkouts/subscriptions or backfill events from the Stripe Events API (send the returned `next` as `after` to continue)",
         "description": "Requires scope `webhooks:reconcile`.",
         "security": [
           {

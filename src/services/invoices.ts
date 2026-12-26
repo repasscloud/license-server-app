@@ -29,7 +29,12 @@ export interface InvoiceSnapshot {
   paymentReference: string;
   /** What was bought, for the email subject ("CurseDelete 2 Business"). */
   summary: string;
+  /** Refund records only: the invoice this one adjusts. */
+  adjusts?: { number: string; issuedAt: string };
 }
+
+/** What a refund record is called: with tax it adjusts the tax invoice. */
+export const refundDocumentName = (s: Pick<InvoiceSnapshot, 'tax'>) => (s.tax > 0 ? 'Adjustment Note' : 'Credit Note');
 
 export function invoiceNumber(config: Config, number: number, livemode: boolean): string {
   return `${livemode ? '' : 'TEST-'}${config.invoice.prefix}-${String(number).padStart(7, '0')}`;
@@ -66,6 +71,38 @@ export async function issueInvoice(tx: Tx, input: {
   const [existing] = await tx<{ id: string; number: number }[]>`
     SELECT id, number FROM customer_invoices WHERE purchase_id = ${input.purchaseId ?? null} OR stripe_invoice_id = ${input.stripeInvoiceId ?? null}`;
   return { ...existing!, created: false };
+}
+
+/**
+ * Record what has been refunded on a charge since the last record, as a numbered document that
+ * adjusts the original invoice. Stripe reports a running total, so repeated, late or combined
+ * refund events never record the same money twice.
+ */
+export async function issueRefundRecord(tx: Tx, config: Config, input: { purchaseId: string | null; stripeInvoiceId: string | null; chargeId: string; refundedTotal: number; now: Date }): Promise<{ id: string; number: string; snapshot: InvoiceSnapshot; customerId: string } | null> {
+  const [orig] = await tx<InvoiceRow[]>`
+    SELECT id, number, livemode, kind, customer_id, currency, total, issued_at, snapshot FROM customer_invoices
+    WHERE kind <> 'refund' AND (purchase_id = ${input.purchaseId} OR stripe_invoice_id = ${input.stripeInvoiceId}) ORDER BY number LIMIT 1 FOR UPDATE`;
+  if (!orig) return null;
+  const [done] = await tx<{ total: number; tax: number }[]>`SELECT coalesce(sum(total), 0)::bigint AS total, coalesce(sum(tax), 0)::bigint AS tax FROM customer_invoices WHERE adjusts_invoice_id = ${orig.id}`;
+  const before = Number(done!.total);
+  const upTo = Math.min(input.refundedTotal, orig.total);
+  const amount = upTo - before;
+  if (amount <= 0) return null;
+  const s = orig.snapshot;
+  // Round the running total, not each refund: many small refunds then still add up to the invoice's tax.
+  const tax = Math.round((s.tax * upTo) / orig.total) - Number(done!.tax);
+  const snapshot: InvoiceSnapshot = {
+    version: 1, seller: s.seller, buyer: s.buyer, currency: s.currency, taxLabel: s.taxLabel, summary: s.summary,
+    lines: [{ description: `Refund: ${s.summary}`, detail: upTo === orig.total && before === 0 ? 'Full refund' : 'Partial refund', quantity: 1, unitAmount: amount - tax, amount: amount - tax }],
+    subtotal: amount - tax, discount: 0, tax, total: amount, paidAt: input.now.toISOString(), paymentReference: input.chargeId,
+    adjusts: { number: invoiceNumber(config, orig.number, orig.livemode), issuedAt: s.paidAt },
+  };
+  const id = newId('cin');
+  const [r] = await tx<{ number: number }[]>`
+    INSERT INTO customer_invoices (id, livemode, kind, customer_id, adjusts_invoice_id, refund_ref, currency, subtotal, discount, tax, total, snapshot, issued_at)
+    VALUES (${id}, ${orig.livemode}, 'refund', ${orig.customer_id}, ${orig.id}, ${`${input.chargeId}:${upTo}`}, ${orig.currency}, ${amount - tax}, 0, ${tax}, ${amount}, ${tx.json(snapshot as never)}, ${input.now})
+    RETURNING number`;
+  return { id, number: invoiceNumber(config, r!.number, orig.livemode), snapshot, customerId: orig.customer_id };
 }
 
 export interface InvoiceRow { id: string; number: number; livemode: boolean; kind: string; customer_id: string; currency: string; total: number; issued_at: Date; snapshot: InvoiceSnapshot }
@@ -108,14 +145,14 @@ export function renderInvoicePdf(config: Config, inv: { number: number; livemode
   const [W] = PdfDocument.A4;
   const L = 50;
   const R = W - 50;
-  const title = s.tax > 0 ? 'Tax Invoice' : 'Invoice';
+  const title = s.adjusts ? refundDocumentName(s) : s.tax > 0 ? 'Tax Invoice' : 'Invoice';
 
   // Header band
   doc.rect(0, 716, W, 126, NAVY);
   doc.text('RePassCloud', L, 772, { size: 24, bold: true, color: WHITE });
   doc.text('Licensing', L, 752, { size: 12, color: SKY });
   doc.textRight(title, R, 772, { size: 26, bold: true, color: WHITE });
-  doc.textRight('PAID', R, 750, { size: 12, bold: true, color: SKY });
+  doc.textRight(s.adjusts ? 'REFUNDED' : 'PAID', R, 750, { size: 12, bold: true, color: SKY });
   if (!inv.livemode) doc.textRight('TEST MODE - NOT A REAL TRANSACTION', R, 732, { size: 9, color: SKY });
 
   doc.text(no, L, 690, { size: 13, bold: true, color: NAVY });
@@ -167,16 +204,19 @@ export function renderInvoicePdf(config: Config, inv: { number: number; livemode
   if (s.tax) row(s.taxLabel ?? 'Tax', m(s.tax));
   doc.line(330, y + 8, R, y + 8, RULE);
   y -= 6;
-  row('Total paid', m(s.total), true, 14);
-  doc.text('Balance due', 330, y, { size: 10, color: GREY });
-  doc.textRight(m(0), R - 10, y, { size: 10, color: GREY });
+  row(s.adjusts ? 'Total refunded' : 'Total paid', m(s.total), true, 14);
+  if (!s.adjusts) {
+    doc.text('Balance due', 330, y, { size: 10, color: GREY });
+    doc.textRight(m(0), R - 10, y, { size: 10, color: GREY });
+  }
   y -= 30;
   if (s.tax) for (const t of PdfDocument.wrap(`Total includes ${s.taxLabel ?? 'tax'} of ${m(s.tax)}.`, 10, R - L)) { doc.text(t, L, y, { size: 10, color: GREY }); y -= 13; }
-  for (const t of PdfDocument.wrap(`Paid in full on ${date(s.paidAt)}. Payment reference: ${s.paymentReference}.`, 10, R - L)) { doc.text(t, L, y, { size: 10, color: GREY }); y -= 13; }
+  for (const t of PdfDocument.wrap(s.adjusts ? `Refunded on ${date(s.paidAt)}. This document adjusts invoice ${s.adjusts.number}, issued ${date(s.adjusts.issuedAt)}. Payment reference: ${s.paymentReference}.`
+    : `Paid in full on ${date(s.paidAt)}. Payment reference: ${s.paymentReference}.`, 10, R - L)) { doc.text(t, L, y, { size: 10, color: GREY }); y -= 13; }
 
   // Footer
   doc.line(L, 104, R, 104, RULE);
-  doc.text('Thank you for your purchase.', L, 82, { size: 12, color: NAVY });
+  doc.text(s.adjusts ? 'Refunds go back to the payment method you used.' : 'Thank you for your purchase.', L, 82, { size: 12, color: NAVY });
   doc.text(`Support: ${s.seller.email}`, L, 62, { size: 10, color: GREY });
   doc.textRight(s.seller.website, R, 62, { size: 10, color: NAVY });
   doc.setInfo(`${no} - ${s.seller.name}`, s.seller.name);

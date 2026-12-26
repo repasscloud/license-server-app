@@ -1,3 +1,4 @@
+import { moneyInput, parseMoney } from '../../src/lib/money.ts';
 import { describe, expect, it } from 'vitest';
 import { ipInCidr, isValidCidr } from '../../src/auth/cidr.ts';
 import { base32Decode, base32Encode, totpAt, verifyTotp } from '../../src/auth/totp.ts';
@@ -152,7 +153,7 @@ function rows(edition: string, model: 'none' | 'device_seats', comp: Partial<Pol
     product: { id: 'prd_1', slug: 'app', name: 'App' },
     major: { id: 'pmj_1', major_version: 1, protocol_id: protocol, default_transfer_allowance: 3, activation_key_email: true },
     editionPolicy: { id: `pep_${edition}`, edition_id: edition, wire_id: edition, display_name: edition, activation_model: model, ownership: 'organisation', transfer_allowance: null, certificate_lifetime_seconds: null, offline_policy: 'indefinite', ...ep },
-    component: { id: 'ocp_1', term_type: 'perpetual', term_interval: null, term_interval_count: null, seats_per_unit: model === 'device_seats' ? 1 : null, quantity_scales_seats: false, trial_days: null, grace_days: 0, transfer_allowance: null, refund_action: 'revoke', dispute_action: 'review', ...comp },
+    component: { id: 'ocp_1', term_type: 'perpetual', term_interval: null, term_interval_count: null, seats_per_unit: model === 'device_seats' ? 1 : null, concurrent_users_per_unit: null, unlimited_users: false, quantity_scales_seats: false, trial_days: null, grace_days: 0, transfer_allowance: null, refund_action: 'revoke', dispute_action: 'review', ...comp },
     offer: { id: 'off_1', sku: 'sku' },
   };
 }
@@ -221,5 +222,15 @@ describe('CSV reader (catalogue import)', () => {
     expect(() => parseCsv('a,a\n1,2\n')).toThrow(/Duplicate CSV column/);
     expect(() => parseCsv('a,b\n1,2,3\n')).toThrow(/Line 2 has 3 fields/);
     expect(() => parseCsv('a\n"open\n')).toThrow(/Unterminated/);
+  });
+});
+
+describe('typed amounts', () => {
+  it('become exact minor units, or nothing', () => {
+    expect(['2499', '2,499.00', '2499.9', '0.05', '1,234,567.89'].map((x) => parseMoney(x, 'aud'))).toEqual([249900, 249900, 249990, 5, 123456789]);
+    expect(parseMoney('249900', 'jpy')).toBe(249900);
+    for (const bad of ['', 'abc', '-5', '1.234', '24,99', '1e5', '$5']) expect(parseMoney(bad, 'aud'), bad).toBeNull();
+    expect(parseMoney('100.50', 'jpy')).toBeNull();
+    expect(parseMoney(moneyInput(109890, 'aud'), 'aud')).toBe(109890);
   });
 });

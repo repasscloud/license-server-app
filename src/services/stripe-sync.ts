@@ -6,6 +6,7 @@
 // The server never renames, re-describes or archives an existing Stripe product; it verifies
 // products and tags them with repass_* metadata. Differences are reported, never "fixed".
 // Stripe also holds one Customer per email and one Tax Rate per flat rate/label.
+// Every stored Stripe ID belongs to test or live mode (livemode); only the current mode's is used.
 
 import type { Db, Sql } from '../db/client.ts';
 import { StripeClient, StripeError } from '../integrations/stripe.ts';
@@ -78,14 +79,15 @@ export async function linkStripeProduct(sql: Sql, stripe: StripeClient, actor: A
   requirePermission(actor, 'products:write');
   const given = typeof raw === 'object' && raw !== null ? (raw as { stripeProductId?: unknown }).stripeProductId : undefined;
   const [o] = await sql<{ id: string; sku: string; stripe_product_id: string | null }[]>`
-    SELECT o.id, o.sku, m.stripe_product_id FROM offers o JOIN stripe_product_mappings m ON m.offer_id = o.id
+    SELECT o.id, o.sku, m.stripe_product_id FROM offers o LEFT JOIN stripe_product_mappings m ON m.offer_id = o.id AND m.livemode = ${stripe.livemode}
     WHERE o.id = ${offerIdOrSku} OR o.sku = ${offerIdOrSku}`;
   if (!o) throw notFound('Offer');
   const product = await checkStripeProductLinkable(sql, stripe, o.id, given);
   const productId = product.id;
   await tagProduct(stripe, product, o);
+  await mappingRow(sql, o.id, stripe.livemode);
   await sql`UPDATE stripe_product_mappings SET stripe_product_id = ${productId}, sync_state = 'synced', synced_name = ${product.name}, last_error = NULL,
-            attempts = attempts + 1, last_synced_at = now(), last_checked_at = now(), updated_at = now() WHERE offer_id = ${o.id}`
+            attempts = attempts + 1, last_synced_at = now(), last_checked_at = now(), updated_at = now() WHERE offer_id = ${o.id} AND livemode = ${stripe.livemode}`
     .catch((e) => {
       throw conflict(`Stripe product ${productId} is already linked to another offer: ${errorText(e)}`);
     });
@@ -100,22 +102,28 @@ export async function linkStripeProduct(sql: Sql, stripe: StripeClient, actor: A
  */
 export async function syncOffer(sql: Sql, stripe: StripeClient, offerId: string, actor: Actor = systemActor('stripe-sync')): Promise<string> {
   const [o] = await sql<{ id: string; sku: string; stripe_product_id: string | null }[]>`
-    SELECT o.id, o.sku, m.stripe_product_id FROM offers o JOIN stripe_product_mappings m ON m.offer_id = o.id WHERE o.id = ${offerId} OR o.sku = ${offerId}`;
+    SELECT o.id, o.sku, m.stripe_product_id FROM offers o LEFT JOIN stripe_product_mappings m ON m.offer_id = o.id AND m.livemode = ${stripe.livemode}
+    WHERE o.id = ${offerId} OR o.sku = ${offerId}`;
   if (!o) throw notFound('Offer');
   if (!o.stripe_product_id) throw new AppError('precondition_failed', `Offer ${o.sku} has no Stripe product yet: link one (prod_…), or one is created at its first checkout`);
   try {
     const product = await fetchSellableProduct(stripe, o.stripe_product_id);
     await tagProduct(stripe, product, o);
     await sql`UPDATE stripe_product_mappings SET sync_state = 'synced', synced_name = ${product.name}, last_error = NULL,
-              attempts = attempts + 1, last_synced_at = now(), last_checked_at = now(), updated_at = now() WHERE offer_id = ${o.id}`;
+              attempts = attempts + 1, last_synced_at = now(), last_checked_at = now(), updated_at = now() WHERE offer_id = ${o.id} AND livemode = ${stripe.livemode}`;
     await audit(sql, actor, { action: 'stripe.product_verified', resourceType: 'offer', resourceId: o.id, detail: { stripeProductId: product.id } });
     return product.id;
   } catch (e) {
     // Missing/archived product: failed. Transient provider errors keep the current state.
     await sql`UPDATE stripe_product_mappings SET sync_state = CASE WHEN ${e instanceof AppError}::boolean THEN 'failed' ELSE sync_state END,
-              last_error = ${errorText(e)}, attempts = attempts + 1, last_checked_at = now(), updated_at = now() WHERE offer_id = ${o.id}`;
+              last_error = ${errorText(e)}, attempts = attempts + 1, last_checked_at = now(), updated_at = now() WHERE offer_id = ${o.id} AND livemode = ${stripe.livemode}`;
     throw e;
   }
+}
+
+/** The offer's link row for one Stripe mode; created the first time that mode needs it. */
+async function mappingRow(db: Db, offerId: string, livemode: boolean) {
+  await db`INSERT INTO stripe_product_mappings (offer_id, livemode) VALUES (${offerId}, ${livemode}) ON CONFLICT DO NOTHING`;
 }
 
 function errorText(e: unknown): string {
@@ -140,13 +148,14 @@ export async function requestSync(sql: Sql, actor: Actor, opts: { offerId: strin
  *   idempotency window. Two tagged products is a conflict for an administrator to resolve.
  */
 export async function ensureStripeProduct(sql: Sql, stripe: StripeClient, offerId: string, actor: Actor = systemActor('stripe-product')): Promise<string> {
-  const [m] = await sql<{ stripe_product_id: string | null }[]>`SELECT stripe_product_id FROM stripe_product_mappings WHERE offer_id = ${offerId}`;
+  const [m] = await sql<{ stripe_product_id: string | null }[]>`SELECT stripe_product_id FROM stripe_product_mappings WHERE offer_id = ${offerId} AND livemode = ${stripe.livemode}`;
   if (m?.stripe_product_id) return m.stripe_product_id;
+  await mappingRow(sql, offerId, stripe.livemode);
   try {
     return await sql.begin(async (tx) => {
       const [o] = await tx<{ id: string; sku: string; name: string; description: string; stripe_product_id: string | null }[]>`
         SELECT o.id, o.sku, o.name, o.description, pm.stripe_product_id
-        FROM stripe_product_mappings pm JOIN offers o ON o.id = pm.offer_id WHERE pm.offer_id = ${offerId} FOR UPDATE OF pm`;
+        FROM stripe_product_mappings pm JOIN offers o ON o.id = pm.offer_id WHERE pm.offer_id = ${offerId} AND pm.livemode = ${stripe.livemode} FOR UPDATE OF pm`;
       if (!o) throw notFound('Offer');
       if (o.stripe_product_id) return o.stripe_product_id;
       const tagged = (await searchStripeProducts(stripe, [['repass_offer_id', o.id]])).filter((p) => p.metadata?.repass_offer_id === o.id);
@@ -160,21 +169,21 @@ export async function ensureStripeProduct(sql: Sql, stripe: StripeClient, offerI
         name: o.name, description: o.description || undefined, metadata: { repass_offer_id: o.id, repass_sku: o.sku, sku: o.sku },
       }, `repass-product-${o.id}`);
       await tx`UPDATE stripe_product_mappings SET stripe_product_id = ${product.id}, sync_state = 'synced', synced_name = ${product.name}, last_error = NULL,
-               attempts = attempts + 1, last_synced_at = now(), last_checked_at = now(), updated_at = now() WHERE offer_id = ${o.id}`;
+               attempts = attempts + 1, last_synced_at = now(), last_checked_at = now(), updated_at = now() WHERE offer_id = ${o.id} AND livemode = ${stripe.livemode}`;
       await audit(tx, actor, { action: created ? 'stripe.product_created' : 'stripe.product_relinked', resourceType: 'offer', resourceId: o.id, detail: { stripeProductId: product.id } });
       return product.id;
     });
   } catch (e) {
     await sql`UPDATE stripe_product_mappings SET last_error = ${errorText(e)}, attempts = attempts + 1, last_checked_at = now(), updated_at = now()
-              WHERE offer_id = ${offerId} AND stripe_product_id IS NULL`.catch(() => undefined);
+              WHERE offer_id = ${offerId} AND livemode = ${stripe.livemode} AND stripe_product_id IS NULL`.catch(() => undefined);
     throw e;
   }
 }
 
-export async function listMappings(db: Db) {
+export async function listMappings(db: Db, livemode: boolean) {
   return db<{ sku: string; offer_name: string; offer_status: string; stripe_product_id: string | null; sync_state: string; last_error: string | null; last_synced_at: Date | null }[]>`
-    SELECT o.sku, o.name AS offer_name, o.status AS offer_status, pm.stripe_product_id, pm.sync_state, pm.last_error, pm.last_synced_at
-    FROM offers o JOIN stripe_product_mappings pm ON pm.offer_id = o.id ORDER BY o.sku`;
+    SELECT o.sku, o.name AS offer_name, o.status AS offer_status, pm.stripe_product_id, coalesce(pm.sync_state, 'pending') AS sync_state, pm.last_error, pm.last_synced_at
+    FROM offers o LEFT JOIN stripe_product_mappings pm ON pm.offer_id = o.id AND pm.livemode = ${livemode} ORDER BY o.sku`;
 }
 
 /**
@@ -184,7 +193,8 @@ export async function listMappings(db: Db) {
  */
 export async function ensureStripeCustomer(sql: Sql, stripe: StripeClient, customerId: string, actor: Actor = systemActor('stripe-customer')): Promise<string> {
   const [c] = await sql<{ billing_email: string; display_name: string; organisation_name: string | null; country: string | null; tax_id: string | null; stripe_customer_id: string | null }[]>`
-    SELECT billing_email, display_name, organisation_name, country, tax_id, stripe_customer_id FROM customers WHERE id = ${customerId}`;
+    SELECT c.billing_email, c.display_name, c.organisation_name, c.country, c.tax_id, s.stripe_customer_id
+    FROM customers c LEFT JOIN stripe_customers s ON s.customer_id = c.id AND s.livemode = ${stripe.livemode} WHERE c.id = ${customerId}`;
   if (!c) throw notFound('Customer');
   if (c.stripe_customer_id) return c.stripe_customer_id;
   const found = await stripe.request<{ data: Array<{ id: string; created: number; deleted?: boolean }> }>('GET', '/v1/customers', { email: c.billing_email, limit: 100 });
@@ -203,20 +213,25 @@ export async function ensureStripeCustomer(sql: Sql, stripe: StripeClient, custo
     if (c.country) params.address = { country: c.country };
     stripeId = (await stripe.request<{ id: string }>('POST', '/v1/customers', params, `repass-customer-${customerId}`)).id;
   }
-  const [linked] = await sql<{ stripe_customer_id: string }[]>`
-    UPDATE customers SET stripe_customer_id = coalesce(stripe_customer_id, ${stripeId}) WHERE id = ${customerId} RETURNING stripe_customer_id`
-    .catch((e) => {
-      throw new AppError('conflict', `Stripe customer ${stripeId} is already linked to another customer record: ${errorText(e)}`);
-    });
-  await audit(sql, actor, { action: reused ? 'stripe.customer_linked' : 'stripe.customer_created', resourceType: 'customer', resourceId: customerId, detail: { stripeCustomerId: linked!.stripe_customer_id } });
-  return linked!.stripe_customer_id;
+  const linked = await linkStripeCustomer(sql, customerId, stripe.livemode, stripeId);
+  await audit(sql, actor, { action: reused ? 'stripe.customer_linked' : 'stripe.customer_created', resourceType: 'customer', resourceId: customerId, detail: { stripeCustomerId: linked } });
+  return linked;
+}
+
+/** Record the customer's Stripe customer for one mode. Write-once: returns the one already linked, if any. */
+export async function linkStripeCustomer(db: Db, customerId: string, livemode: boolean, stripeCustomerId: string): Promise<string> {
+  await db`INSERT INTO stripe_customers (customer_id, livemode, stripe_customer_id) VALUES (${customerId}, ${livemode}, ${stripeCustomerId}) ON CONFLICT DO NOTHING`;
+  const [r] = await db<{ stripe_customer_id: string }[]>`SELECT stripe_customer_id FROM stripe_customers WHERE customer_id = ${customerId} AND livemode = ${livemode}`;
+  if (!r) throw conflict(`Stripe customer ${stripeCustomerId} is already linked to another customer record`);
+  return r.stripe_customer_id;
 }
 
 /** The Stripe Tax Rate for a flat, exclusive rate (e.g. GST 10% added on top). Created once. */
 export async function ensureStripeTaxRate(sql: Sql, stripe: StripeClient, label: string, bps: number): Promise<string> {
-  await sql`INSERT INTO stripe_tax_rates (id, display_name, tax_rate_bps) VALUES (${`txr_${label.replace(/[^A-Za-z0-9]/g, '').toLowerCase()}_${bps}`}, ${label}, ${bps})
-            ON CONFLICT (display_name, tax_rate_bps) DO NOTHING`;
-  const [r] = await sql<{ id: string; stripe_tax_rate_id: string | null }[]>`SELECT id, stripe_tax_rate_id FROM stripe_tax_rates WHERE display_name = ${label} AND tax_rate_bps = ${bps}`;
+  await sql`INSERT INTO stripe_tax_rates (id, display_name, tax_rate_bps, livemode)
+            VALUES (${`txr_${label.replace(/[^A-Za-z0-9]/g, '').toLowerCase()}_${bps}${stripe.livemode ? '_live' : ''}`}, ${label}, ${bps}, ${stripe.livemode})
+            ON CONFLICT (display_name, tax_rate_bps, livemode) DO NOTHING`;
+  const [r] = await sql<{ id: string; stripe_tax_rate_id: string | null }[]>`SELECT id, stripe_tax_rate_id FROM stripe_tax_rates WHERE display_name = ${label} AND tax_rate_bps = ${bps} AND livemode = ${stripe.livemode}`;
   if (r!.stripe_tax_rate_id) return r!.stripe_tax_rate_id;
   const created = await stripe.request<{ id: string }>('POST', '/v1/tax_rates', {
     display_name: label, percentage: (bps / 100).toFixed(2), inclusive: 'false', active: 'true',

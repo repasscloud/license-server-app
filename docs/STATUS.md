@@ -1,8 +1,22 @@
-# Implementation status (2026-10-11)
+# Implementation status (2026-12-26, 1.0.0-rc.2)
 
-This document is **evidence-based**. "Done" means implemented **and** exercised by the tests listed. "Not verified" means implemented, but it cannot be proven without the owner's accounts. Nothing has been deployed, charged or emailed for real.
+This document is **evidence-based**. "Done" means implemented **and** exercised by the tests listed. "Not verified" means implemented, but it cannot be proven without the owner's accounts. Version 1.0.0-rc.2 has not been deployed. Production runs the October release, 1.0.0-rc.1. To launch, follow [the go-live checklist](runbooks/go-live.md); what was done and checked is in [the December report](archive/2026-12-24-launch-report.md).
 
-## Verification run (this commit)
+## Verification run (1.0.0-rc.2)
+
+| Check | Result |
+| --- | --- |
+| `npm run secrets:scan`, `npm run lint`, `npm run typecheck`, `npm run build` | clean |
+| Unit, contract and integration tests on real PostgreSQL | **240 passed, 13 skipped** |
+| The same unit and integration tests against the local staging database in Docker | **238 passed, 13 skipped** |
+| **workerd** (real bundle, Hyperdrive local binding, least-privilege database role) | **6 passed** |
+| **CurseDelete's real verifier** | passes in CI on every pull request |
+| **Custodia's real verifier** (`custodia@b8471f8`) | passes in CI on every pull request |
+| **Custodia rehearsal** (empty database, every edition bought, downloaded, installed and its user limit enforced) | **passed**, with a stand-in for Stripe |
+
+**Not verified:** a deployed copy, its Stripe webhook address, real email delivery and live payments. Skipped tests need the client verifiers, which run as separate CI jobs.
+
+## Verification run (October release)
 
 | Check | Result |
 | --- | --- |
@@ -49,14 +63,14 @@ Reproduce with `npm run secrets:scan && npm run lint && npm run typecheck && npm
 | Catalogue CSV import (preview → confirm → apply; Stripe-first linking, PostgreSQL-first with checkout-time Stripe products; conflicts reported, never resolved) | **Implemented and tested against a Stripe test double** (`tests/integration/catalogue-import.test.ts`, including the real `stripe-catalogue/products.csv`). **Not verified** against real Stripe test mode. Stripe Search (used to prevent duplicates) must be available on the account. |
 | Per-product configurable editions, terms and activation policies | **Done**, validated per protocol (ADR-0001; product A–D policy tests) |
 | `repass-*-v1` compatibility; incompatible options gated | **Done**: official vectors, byte-exact Ed25519, real-client verifier; protocol registry refuses incompatible offers |
-| Server-created, DB-priced Stripe Checkout; verified webhooks; subscription extension | **Implemented and tested against a Stripe test double.** **Not verified** against real Stripe test mode (no account access). |
+| Server-created, DB-priced Stripe Checkout; verified webhooks; subscription extension | **Done.** Verified on a local server against real Stripe test mode on 2026-12-24: one-time, trial and subscription purchases, a declined card, an abandoned session, partial and full refunds, and a dispute. Not yet verified: a deployed webhook endpoint, and live mode. |
 | MailerSend email with durable retry and failure visibility | **Implemented and tested against a MailerSend test double** (429/5xx/timeout/suppression). **Not verified** against the real API. |
 | Three algorithms; encrypted keys in PostgreSQL; separate KEK; key/DB migration tested | **Done** (pg_dump/pg_restore, wrong KEK, rewrap, transplant tests) |
 | Customer login and portal, with isolation | **Done** (magic link; cross-customer 404; CSRF/Origin; realm separation tests) |
 | Administrator login and portal with permissions | **Done** (email link + TOTP enrolment, step-up, all sections render, UI mutations audited) |
 | Scoped admin REST API with PATs and service accounts, no browser | **Done** (scopes ∩ role, revoke/expire/CIDR/rotate/idempotency tests; documented curl+jq+Keychain flow executed) |
 | Licensing, activation, seat/transfer, renewal, revocation, bundle and Stripe cases | **Done** (§15.2 acceptance list fully covered) |
-| Migrations, tests, OpenAPI, CI, Cloudflare config, ops docs, onboarding, security runbooks | **Done.** CI has never run on GitHub (it is defined, not executed). |
+| Migrations, tests, OpenAPI, CI, Cloudflare config, ops docs, onboarding, security runbooks | **Done.** CI runs on GitHub for pushes to `main`/`dev` and for pull requests, as four parallel jobs. |
 | No mock routes, inert buttons, hardcoded production secrets, retired formats or hidden paid dependencies | **Done.** Test doubles live only under `tests/`; dev mail capture is labelled and refused in staging/production. |
 
 ## Known limitations and deliberate non-features
@@ -65,28 +79,16 @@ Reproduce with `npm run secrets:scan && npm run lint && npm run typecheck && npm
 - **Admin MFA is TOTP.** Passkeys/WebAuthn and dual approval for key operations are not implemented (ADR-0004). Cloudflare Access in front of `/admin*` is recommended.
 - **Prices exist only in PostgreSQL.** Checkout sends the amount inline (`price_data`) against the Stripe Product linked to the offer; no Stripe Price objects are created or synced. Products are normally created in Stripe first (stripe-catalogue script) and linked by `prod_…` ID through the CSV import or the admin portal; an offer never linked gets its product created once at its first checkout. The server never renames or archives Stripe products. An offer sells only when all 11 store currencies (AUD USD EUR GBP CAD NZD SGD HKD JPY CNY CHF) have an active price.
 - **Invoices** are the server's own numbered "Paid" PDFs (purchase and each renewal charge), emailed and downloadable. They use the standard Helvetica font: characters outside Western European Latin (e.g. CJK names) print as "?". Dates are UTC. Numbers come from a sequence and are not guaranteed gap-free. Seller name/ABN come from `INVOICE_SELLER_*` in `wrangler.jsonc`; confirm them, and your GST registration, before live sales.
-- **Stripe API version is pinned to `2026-09-30.endive`** (reviewed against the endive changelog; see ADR-0005). It is still unverified against real Stripe until the test-mode purchase.
+- **Stripe API version is pinned to `2026-09-30.endive`** (reviewed against the endive changelog; see ADR-0005). Verified against real Stripe test mode on 2026-12-24 (API calls; the deployed endpoint still needs the same version).
 - **The MailerSend message-ID location is ambiguous in their docs.** Both documented paths are accepted. Delivery tracking exists only if the webhook secret is configured.
 - **Uncertain email sends** (timeouts) are not resent automatically; an operator resolves them.
 - **Hyperdrive caching must be disabled** on the configuration (deployment runbook). The code cannot enforce this.
 - **Renewing an expired subscription returns `subscription_expired`** rather than re-signing an invalid file (ADR-0001 §4).
-- **Admin notifications** (email to operators about dead jobs and similar) are not implemented. Operational state is visible in the admin overview and `/system/health`.
+- **Alerts depend on MailerSend.** During an email outage they appear only in the admin overview.
 - **Legal and tax:** no GST, privacy or consumer-law compliance is claimed. Stripe Tax configuration and legal review are owner actions.
-- The CI action `actions/setup-node@v5` is referenced by tag; pin it to a SHA (marked TODO).
 
-## Owner actions required (in order)
+## Owner actions required
 
-0. After pulling the store/invoice update: `npm run db:migrate` (migrations 0004 and 0005), then re-run `sql/roles.sql` (new tables and the invoice number sequence).
-
-1. Create the Supabase project. Run migrations and `sql/roles.sql`. Revoke `anon`/`authenticated` grants.
-2. Create Hyperdrive configurations **with `--caching-disabled`** and put their IDs in `wrangler.jsonc`.
-3. Generate and escrow `SIGNING_KEK_V1` (offline, separately from backups). Load all secrets with `wrangler secret put` per environment.
-4. Deploy to staging, then production via the manual workflow. Confirm custom domain only, `workers.dev` disabled, Preview URLs disabled.
-5. Run `admin:bootstrap` for the first super administrator.
-6. Generate, publish and hand over signing keys. Record trust and mark them eligible once the client release that trusts them is the minimum supported.
-7. Stripe: test-mode webhook endpoint (events listed in the deployment runbook, API version `2026-09-30.endive`), Customer Portal, Stripe Tax if used. Run a **real test-mode purchase end to end** to close the "not verified" rows above.
-8. MailerSend: verify the domain, create a scoped token, and optionally the delivery webhook. Send a real test email (portal login) to close the email row.
-9. Watch Workers Logs `cpuTime` / `exceededCpu` for a week and decide on Workers Paid only if needed.
-10. Pin the CI `setup-node` action to a SHA, enable branch protection, and add reviewers to the `production` environment.
+Follow [runbooks/go-live.md](runbooks/go-live.md), then [runbooks/custodia-launch.md](runbooks/custodia-launch.md).
 
 The repository's untracked legacy `.env` / `.env.prod` files contain real legacy credentials. They are git-ignored and `wrangler dev` is configured not to load them. Rotate any credentials in them that are still live, and delete the files when convenient (owner decision).

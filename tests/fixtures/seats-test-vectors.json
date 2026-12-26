@@ -1,0 +1,422 @@
+{
+  "description": "repass-seats-v1 vectors. The key is PUBLIC test material: never trust it in a shipped build.",
+  "validateAs": {
+    "productId": "custodia",
+    "majorVersion": 1,
+    "now": "2026-12-10T00:00:00Z"
+  },
+  "key": {
+    "keyId": "vector-p256",
+    "algorithm": "ECDSA-P256-SHA256",
+    "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEVQ9HEAPz35fD31Bqx5f2ch+xoft7j2+D0iRJimXIjiQTYJPXAS5QmnNxXL0LAKPMD/S1wBs/+hlqsfsycDa45g=="
+  },
+  "vectors": [
+    {
+      "name": "small-business-5",
+      "expect": "valid",
+      "claims": {
+        "schemaVersion": 1,
+        "licenseId": "lic_vector_small_business",
+        "customerId": "cus_vector_001",
+        "productId": "custodia",
+        "majorVersion": 1,
+        "edition": "small-business",
+        "organisation": "Example Organisation Pty Ltd",
+        "issuedAt": "2026-12-01T00:00:00Z",
+        "perpetual": true,
+        "maxConcurrentUsers": 5
+      },
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3NtYWxsX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJzbWFsbC1idXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjp0cnVlLCJtYXhDb25jdXJyZW50VXNlcnMiOjV9",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "KjHSl4Brnp6iCvJyGfm6uGInk2ugQuU-jRaWiHNX0HSwk-rJ1CLJNEVPI954R8AuB_PUmWl16J4gFY-46ZVJMA"
+          }
+        ]
+      }
+    },
+    {
+      "name": "business-25",
+      "expect": "valid",
+      "claims": {
+        "schemaVersion": 1,
+        "licenseId": "lic_vector_business",
+        "customerId": "cus_vector_001",
+        "productId": "custodia",
+        "majorVersion": 1,
+        "edition": "business",
+        "organisation": "Example Organisation Pty Ltd",
+        "issuedAt": "2026-12-01T00:00:00Z",
+        "perpetual": true,
+        "maxConcurrentUsers": 25
+      },
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJidXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjp0cnVlLCJtYXhDb25jdXJyZW50VXNlcnMiOjI1fQ",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "TxZBYhvvV1brT5yH7Gs12dd0BpYLfREmD71ZdRmI9WmZ5IgYIr9lmk5JXtpNLxaEdugvO5otYP08N10A19wm3g"
+          }
+        ]
+      }
+    },
+    {
+      "name": "professional-100",
+      "expect": "valid",
+      "claims": {
+        "schemaVersion": 1,
+        "licenseId": "lic_vector_professional",
+        "customerId": "cus_vector_001",
+        "productId": "custodia",
+        "majorVersion": 1,
+        "edition": "professional",
+        "organisation": "Example Organisation Pty Ltd",
+        "issuedAt": "2026-12-01T00:00:00Z",
+        "perpetual": true,
+        "maxConcurrentUsers": 100
+      },
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3Byb2Zlc3Npb25hbCIsImN1c3RvbWVySWQiOiJjdXNfdmVjdG9yXzAwMSIsInByb2R1Y3RJZCI6ImN1c3RvZGlhIiwibWFqb3JWZXJzaW9uIjoxLCJlZGl0aW9uIjoicHJvZmVzc2lvbmFsIiwib3JnYW5pc2F0aW9uIjoiRXhhbXBsZSBPcmdhbmlzYXRpb24gUHR5IEx0ZCIsImlzc3VlZEF0IjoiMjAyNi0xMi0wMVQwMDowMDowMFoiLCJwZXJwZXR1YWwiOnRydWUsIm1heENvbmN1cnJlbnRVc2VycyI6MTAwfQ",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "ytrRQJIf5ZqkRNwNF3VoQMPfHwYpXXO8DnQH53VxUo4p1YtDrMw6W2mOV0OocPvc7R2chREIQ2vjdo3h5YYGtg"
+          }
+        ]
+      }
+    },
+    {
+      "name": "enterprise-unlimited",
+      "expect": "valid",
+      "claims": {
+        "schemaVersion": 1,
+        "licenseId": "lic_vector_enterprise",
+        "customerId": "cus_vector_001",
+        "productId": "custodia",
+        "majorVersion": 1,
+        "edition": "enterprise",
+        "organisation": "Example Organisation Pty Ltd",
+        "issuedAt": "2026-12-01T00:00:00Z",
+        "perpetual": true
+      },
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX2VudGVycHJpc2UiLCJjdXN0b21lcklkIjoiY3VzX3ZlY3Rvcl8wMDEiLCJwcm9kdWN0SWQiOiJjdXN0b2RpYSIsIm1ham9yVmVyc2lvbiI6MSwiZWRpdGlvbiI6ImVudGVycHJpc2UiLCJvcmdhbmlzYXRpb24iOiJFeGFtcGxlIE9yZ2FuaXNhdGlvbiBQdHkgTHRkIiwiaXNzdWVkQXQiOiIyMDI2LTEyLTAxVDAwOjAwOjAwWiIsInBlcnBldHVhbCI6dHJ1ZX0",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "iV-Q-1YKzKJ2lgorNz4NLvDOTEv5Kk5D5Avdee6ONktqcaCJCVlS4vdQqX9LPqoyM1e61sWAEz3Iobw8nMgF-w"
+          }
+        ]
+      }
+    },
+    {
+      "name": "trial-5",
+      "expect": "valid",
+      "claims": {
+        "schemaVersion": 1,
+        "licenseId": "lic_vector_trial",
+        "customerId": "cus_vector_001",
+        "productId": "custodia",
+        "majorVersion": 1,
+        "edition": "trial",
+        "organisation": "Example Organisation Pty Ltd",
+        "issuedAt": "2026-12-01T00:00:00Z",
+        "perpetual": false,
+        "expiresAt": "2026-12-15T00:00:00Z",
+        "maxConcurrentUsers": 5
+      },
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3RyaWFsIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJ0cmlhbCIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjpmYWxzZSwiZXhwaXJlc0F0IjoiMjAyNi0xMi0xNVQwMDowMDowMFoiLCJtYXhDb25jdXJyZW50VXNlcnMiOjV9",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "EeqyKcv--PRNJFEqKu5n1H3QhOV4oQa96uaTnlcFYhmxeGxbaDJ-_BSTNit1Pt0rMt7zFfzH3kbwaZqcwoGaBw"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown-extra-signature-is-skipped",
+      "expect": "valid",
+      "claims": {
+        "schemaVersion": 1,
+        "licenseId": "lic_vector_small_business",
+        "customerId": "cus_vector_001",
+        "productId": "custodia",
+        "majorVersion": 1,
+        "edition": "small-business",
+        "organisation": "Example Organisation Pty Ltd",
+        "issuedAt": "2026-12-01T00:00:00Z",
+        "perpetual": true,
+        "maxConcurrentUsers": 5
+      },
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3NtYWxsX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJzbWFsbC1idXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjp0cnVlLCJtYXhDb25jdXJyZW50VXNlcnMiOjV9",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-next-key",
+            "signature": "GEzaWNjSJL4KzNzX9Y2ibYsU2wQwDTHoR01Jq_97qSTU7W7oZJWqQBe7uB4PJWetT4et0R0KLP61qV__8ypJAw"
+          },
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "5j_o65zgk38aeqOr3rcJH8sl8zIyT803a2smEiHzzi5JRz_yLhG4L7jKAhaBiZQVsPEGuAkTiY5sjcwc-WweKQ"
+          }
+        ]
+      }
+    },
+    {
+      "name": "altered-limit",
+      "expect": "invalid",
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3NtYWxsX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJzbWFsbC1idXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjp0cnVlLCJtYXhDb25jdXJyZW50VXNlcnMiOjUwMH0",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "6tnc6HRMWvi9iXHmxS7rCxylITIEyNpJvmsKiSEHYkmEVPK_HWE4ett8FndRYxT8qlNz6WdE0XuzHWyGNgb1Yg"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown-key",
+      "expect": "invalid",
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3NtYWxsX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJzbWFsbC1idXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjp0cnVlLCJtYXhDb25jdXJyZW50VXNlcnMiOjV9",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-next-key",
+            "signature": "FqRnrDe6lLu52L61OHROIrykdR3mT9JA-t-2zMWG0h678KvXCnRSUdN7EVZ5hIC0LX7HpvGb2-5praFqVAX1Gg"
+          }
+        ]
+      }
+    },
+    {
+      "name": "wrong-key-same-id",
+      "expect": "invalid",
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3NtYWxsX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJzbWFsbC1idXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjp0cnVlLCJtYXhDb25jdXJyZW50VXNlcnMiOjV9",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "L_kClipGcCJexBnjf6pGaK5SGaqRBSvKRXPiD4jXkj9jFpuCAXNIMF2Vj3pJZ0O_2NDanFa5g2GBlzRsqKSTHA"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ed25519-only",
+      "expect": "invalid",
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3NtYWxsX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJzbWFsbC1idXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjp0cnVlLCJtYXhDb25jdXJyZW50VXNlcnMiOjV9",
+        "signatures": [
+          {
+            "signatureAlgorithm": "Ed25519",
+            "keyId": "vector-ed25519",
+            "signature": "9TL7Swr5yBOfa2vTwHqn4xnzUKX6Et1a8DCGaOeg2623SlpfuaKUl5w8PaHnpGpHpQwnhEyfCmrsPXMQcYz5Bw"
+          }
+        ]
+      }
+    },
+    {
+      "name": "signed-as-repass-license-v1",
+      "expect": "invalid",
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3NtYWxsX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJzbWFsbC1idXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjp0cnVlLCJtYXhDb25jdXJyZW50VXNlcnMiOjV9",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "Wjaju0ouDtA10l1T0mjHfLp-tt_CzeWrOTjVpuGcyTks80L0s7P8zlIiSDIYfpIUddA0h1aVnHoJ5FlNIPqw9w"
+          }
+        ]
+      }
+    },
+    {
+      "name": "wrong-product",
+      "expect": "invalid",
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3NtYWxsX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3Vyc2VkZWxldGUiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJzbWFsbC1idXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjp0cnVlLCJtYXhDb25jdXJyZW50VXNlcnMiOjV9",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "fqrhAehm9jM8gNEbawGVImkKmu_0gfibDi6D-iyZl-tSuVv7AFCERPzf7xXtAS_BadIijNC0GoeWubU-t6J4HQ"
+          }
+        ]
+      }
+    },
+    {
+      "name": "wrong-major",
+      "expect": "invalid",
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3NtYWxsX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjIsImVkaXRpb24iOiJzbWFsbC1idXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjp0cnVlLCJtYXhDb25jdXJyZW50VXNlcnMiOjV9",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "lgBtj0UjCe68FAln2GEhhp9DYpA_MC0pfEigO-8kEcfm_7BKFcIfg3muOEGLwy5_VWvXHpw8CHLfMWwpWHAfBQ"
+          }
+        ]
+      }
+    },
+    {
+      "name": "limit-zero",
+      "expect": "invalid",
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3NtYWxsX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJzbWFsbC1idXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjp0cnVlLCJtYXhDb25jdXJyZW50VXNlcnMiOjB9",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "dYF-b-ENEoNQ7VQdHM_QHNjtVyV-JiZ2CQ6mEqCqKIw0D-9NvAPzJX0UeHHgaVbj4Q1hT3iroGqCyOaT6hU5sw"
+          }
+        ]
+      }
+    },
+    {
+      "name": "limit-negative",
+      "expect": "invalid",
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3NtYWxsX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJzbWFsbC1idXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjp0cnVlLCJtYXhDb25jdXJyZW50VXNlcnMiOi0xfQ",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "juZ9LgB_z3a-9vp1Yaiibq9l9kaVLEc7nvg2Dre6CJhjlGsNY1JCAeUF8zOLJzFJfI9DaOOPnzfQSdAjO-cweA"
+          }
+        ]
+      }
+    },
+    {
+      "name": "limit-missing",
+      "expect": "invalid",
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3NtYWxsX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJzbWFsbC1idXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjp0cnVlfQ",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "jNyvzUqXr_jFXkUaZdbTU2wwBdoiPnlJB5p_bIIZ3_QFFlGhMJ_rKfYSoTb38KLe-_G3Z5iXskoFVsEHOSfrtw"
+          }
+        ]
+      }
+    },
+    {
+      "name": "enterprise-with-limit",
+      "expect": "invalid",
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX2VudGVycHJpc2UiLCJjdXN0b21lcklkIjoiY3VzX3ZlY3Rvcl8wMDEiLCJwcm9kdWN0SWQiOiJjdXN0b2RpYSIsIm1ham9yVmVyc2lvbiI6MSwiZWRpdGlvbiI6ImVudGVycHJpc2UiLCJvcmdhbmlzYXRpb24iOiJFeGFtcGxlIE9yZ2FuaXNhdGlvbiBQdHkgTHRkIiwiaXNzdWVkQXQiOiIyMDI2LTEyLTAxVDAwOjAwOjAwWiIsInBlcnBldHVhbCI6dHJ1ZSwibWF4Q29uY3VycmVudFVzZXJzIjoxMDB9",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "YYjzDdsv6JPSA8fBGZqJj23TVZX4HvAJn51Rl2Glhv1o4sDzvo-MAiaKOSQdOb2bRwW_v_DJ2jXaN3gl5_BOzA"
+          }
+        ]
+      }
+    },
+    {
+      "name": "expired-trial",
+      "expect": "invalid",
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3RyaWFsIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJ0cmlhbCIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjpmYWxzZSwiZXhwaXJlc0F0IjoiMjAyNi0xMi0wMlQwMDowMDowMFoiLCJtYXhDb25jdXJyZW50VXNlcnMiOjV9",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "tAdwThq7_v68B_XSGwtYc1YiYz67a9p7Lqd6N-UTxaFTPUJId5FAumUJn4xrLg5fsSJW8fC0LJq4tmAufi-Jcw"
+          }
+        ]
+      }
+    },
+    {
+      "name": "no-expiry-but-not-perpetual",
+      "expect": "invalid",
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3NtYWxsX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJzbWFsbC1idXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjpmYWxzZSwibWF4Q29uY3VycmVudFVzZXJzIjo1fQ",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "jgVYE2pZRFjV3GCs24z3O87qrd8dnSB7LEIhOJ2El7UcvCoEICH0IjRozWzewsngFoNLmM8mL_r422fWvboHPQ"
+          }
+        ]
+      }
+    },
+    {
+      "name": "perpetual-with-expiry",
+      "expect": "invalid",
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3NtYWxsX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJzbWFsbC1idXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjp0cnVlLCJtYXhDb25jdXJyZW50VXNlcnMiOjUsImV4cGlyZXNBdCI6IjIwMjctMTItMDFUMDA6MDA6MDBaIn0",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "ievtrbqt5TTYF7oTeEbIMuD9tD0zHoe9RuQ__usrMsaxSeUs1PKn8aclYpw6Y3rLFbJaORSLZLboVdJecQtEGg"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown-field",
+      "expect": "invalid",
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3NtYWxsX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJzbWFsbC1idXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IkV4YW1wbGUgT3JnYW5pc2F0aW9uIFB0eSBMdGQiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjp0cnVlLCJtYXhDb25jdXJyZW50VXNlcnMiOjUsInN1cnByaXNlIjp0cnVlfQ",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "0ioGtOhpKvs5CuNW-dsk99mrjeAh2FXsh7_1Hu6CWOPwmt_OjpN6AR034WO_hRMf4myXxRrJ7-8F5xUSN2Ui7Q"
+          }
+        ]
+      }
+    },
+    {
+      "name": "organisation-blank",
+      "expect": "invalid",
+      "envelope": {
+        "format": "repass-seats-v1",
+        "payload": "eyJzY2hlbWFWZXJzaW9uIjoxLCJsaWNlbnNlSWQiOiJsaWNfdmVjdG9yX3NtYWxsX2J1c2luZXNzIiwiY3VzdG9tZXJJZCI6ImN1c192ZWN0b3JfMDAxIiwicHJvZHVjdElkIjoiY3VzdG9kaWEiLCJtYWpvclZlcnNpb24iOjEsImVkaXRpb24iOiJzbWFsbC1idXNpbmVzcyIsIm9yZ2FuaXNhdGlvbiI6IiAiLCJpc3N1ZWRBdCI6IjIwMjYtMTItMDFUMDA6MDA6MDBaIiwicGVycGV0dWFsIjp0cnVlLCJtYXhDb25jdXJyZW50VXNlcnMiOjV9",
+        "signatures": [
+          {
+            "signatureAlgorithm": "ECDSA-P256-SHA256",
+            "keyId": "vector-p256",
+            "signature": "rLhhMd7dFIRTVRN4KwB6grzSblf8Am_PiP0gPTf54jR8oULKXj1cHDhiHDu_mIjIMU9RQAejE1xg-phovJC1iQ"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.2] - 2026-12-26
+
+Second release candidate: offline server licences, a new store, portal and admin, and Stripe made safe for real sales. Adds
+database migrations 0009 to 0012. Not yet deployed: production still runs 1.0.0-rc.1. Upgrade
+with [the go-live checklist](docs/runbooks/go-live.md).
+
+### Added
+
+- Offline server licences, `repass-seats-v1` (ECDSA-P256), limited by concurrent users or unlimited, with no activation key and
+  no call home. Custodia's own verifier accepts them and checks them on every pull request.
+- Selling, granting, amending, upgrading and replacing server licences, with an audited history and install steps by email.
+- Custodia's editions, trial and prices in 11 currencies as unpublished drafts (`docs/catalogue/custodia.csv`), the handoff for
+  its developers and the guide to its production signing key.
+- Refund records: a numbered adjustment note for each refund, emailed to the customer.
+- Operator alerts for paid orders that were not delivered, double payments, disputes, failed refunds, undelivered email, stopped
+  jobs and a silent Stripe webhook. Order lookup for support.
+- Social previews, sitemap and stable product addresses for adverts.
+- Local staging in Docker (`scripts/local-staging.sh`), and guides for going live and launching Custodia.
+
+### Changed
+
+- Monochrome light and dark themes, and a redesigned home page, store, order pages, customer portal and admin.
+- The store shows each product's own edition names and tells apart options that would otherwise look the same.
+- Stripe runs only when `STRIPE_MODE` matches the key. **Check the mode of the production key before deploying.**
+- Test and live Stripe customers, products and tax rates are stored separately.
+- A free trial is given once per email address.
+- CI runs as parallel jobs on every pull request.
+
+### Fixed
+
+- A Stripe test key in production could have given real licences for test cards.
+- Administrators with a limited role could open customer, licence and payment pages outside it.
+- Two open checkouts for the same order could both be paid.
+- A payment refunded before it was processed could still have been delivered.
+
 ## [1.0.0-rc.1] - 2026-10-11
 
 Complete rewrite. The .NET/Blazor/Docker proof of concept is replaced by a Cloudflare Worker backed by PostgreSQL.

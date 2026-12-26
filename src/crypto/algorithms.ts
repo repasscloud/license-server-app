@@ -7,7 +7,7 @@
 //   ML-DSA-65         -> FIPS 204 KeyGen seed xi (imported as 'raw-seed')
 // so a database dump can be restored anywhere and re-imported by any conforming library.
 
-import { concatBytes } from '../lib/encoding.ts';
+import { base64Encode, concatBytes } from '../lib/encoding.ts';
 
 export const ALGORITHMS = ['Ed25519', 'ECDSA-P256-SHA256', 'ML-DSA-65'] as const;
 export type SignatureAlgorithm = (typeof ALGORITHMS)[number];
@@ -47,6 +47,18 @@ const P256_PKCS8_PREFIX = Uint8Array.from([
   0x30, 0x41, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
   0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x04, 0x27, 0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20,
 ]);
+
+// SubjectPublicKeyInfo header for an uncompressed prime256v1 point.
+const P256_SPKI_PREFIX = Uint8Array.from([
+  0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01,
+  0x07, 0x03, 0x42, 0x00,
+]);
+
+/** Base64 SubjectPublicKeyInfo of an uncompressed P-256 public key (65 bytes). */
+export function p256Spki(uncompressed: Uint8Array): string {
+  assertLen(uncompressed, 65, 'P-256 public key');
+  return base64Encode(concatBytes(P256_SPKI_PREFIX, uncompressed));
+}
 
 // Web Crypto ML-DSA parameters and getPublicKey() are not yet in every typing environment
 // (DOM lib vs Workers runtime types), so parameters are passed through a narrow cast.

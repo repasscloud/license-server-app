@@ -68,7 +68,7 @@ describe.skipIf(!available)('CurseDelete conformance checker (real client verifi
     for (const sku of ['c', 'e', 'n', 'bp', 'bs']) {
       const cust = await makeCustomer(sql, admin, sku === 'c' ? 'individual' : 'organisation');
       const g = await grantEntitlements(sql, config, admin, { customerId: cust.id, offerSku: sku, expiresAt: sku === 'bs' ? new Date(Date.now() + 30 * 86400_000) : null, reason: 'conformance' });
-      const r = await activate(sql, config, deviceActor, { productId: 'cursedelete', majorVersion: 2, activationKey: g.entitlements[0]!.activationKey, deviceId: DEVICE, clientSecret: base64UrlEncode(crypto.getRandomValues(new Uint8Array(32))) });
+      const r = await activate(sql, config, deviceActor, { productId: 'cursedelete', majorVersion: 2, activationKey: g.entitlements[0]!.activationKey!, deviceId: DEVICE, clientSecret: base64UrlEncode(crypto.getRandomValues(new Uint8Array(32))) });
       issued[sku] = r;
     }
   });

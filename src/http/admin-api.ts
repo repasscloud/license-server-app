@@ -11,14 +11,16 @@ import { PERMISSIONS } from '../auth/permissions.ts';
 import { AppError, forbidden, invalid } from '../lib/errors.ts';
 import { requirePermission, type Actor } from '../services/actor.ts';
 import { audit, listAudit } from '../services/audit.ts';
+import * as alerts from '../services/alerts.ts';
 import * as admins from '../services/admins.ts';
 import * as billing from '../services/billing.ts';
 import * as catalogue from '../services/catalogue.ts';
 import * as catalogueImport from '../services/catalogue-import.ts';
 import { listCheckouts } from '../services/checkout.ts';
+import { getOrder, listOrders } from '../services/orders.ts';
 import * as customers from '../services/customers.ts';
 import * as email from '../services/email.ts';
-import { getLicenseDetail, grantEntitlements, searchLicenses } from '../services/entitlements.ts';
+import { getLicenseDetail, grantEntitlements, previewOfferLicences, replaceLicense, searchLicenses } from '../services/entitlements.ts';
 import { withIdempotency } from '../services/idempotency.ts';
 import * as invoices from '../services/invoices.ts';
 import { listJobs, retryDeadJob } from '../services/jobs.ts';
@@ -131,7 +133,13 @@ adminApi.post('/majors/:id/releases', mutation(200, (c, b) => catalogue.upsertRe
 adminApi.put('/majors/:id/edition-policies/:editionId', mutation(200, (c, b) => catalogue.upsertEditionPolicy(c.get('deps').sql, actor(c), { ...b, productMajorId: c.req.param('id'), editionId: c.req.param('editionId') })));
 adminApi.get('/offers', async (c) => (need(c, 'products:read'), c.json(list(await catalogue.listOffers(c.get('deps').sql, { status: q(c, 'status'), productId: q(c, 'productId'), ...page(c) }), c))));
 adminApi.post('/offers', mutation(201, (c, b) => catalogue.createOffer(c.get('deps').sql, actor(c), b)));
-adminApi.get('/offers/:id', async (c) => (need(c, 'products:read'), c.json(await catalogue.getOffer(c.get('deps').sql, c.req.param('id')))));
+adminApi.get('/offers/:id', async (c) => {
+  need(c, 'products:read');
+  const { sql, stripe } = c.get('deps');
+  const offer = await catalogue.getOffer(sql, c.req.param('id'));
+  return c.json({ ...offer, stripeProduct: offer.stripeProducts.find((m) => m.livemode === stripe.livemode) ?? null });
+});
+adminApi.get('/offers/:id/licence-preview', async (c) => (need(c, 'products:read'), c.json({ data: await previewOfferLicences(c.get('deps').sql, c.req.param('id'), z.coerce.number().int().min(1).max(10000).default(1).parse(q(c, 'quantity'))) })));
 adminApi.patch('/offers/:id', mutation(200, (c, b) => catalogue.updateOffer(c.get('deps').sql, actor(c), c.req.param('id')!, b)));
 // CSV import: upload + preview (writes nothing to the catalogue or Stripe), then apply.
 adminApi.post('/catalogue/imports', mutation(201, (c, b) => catalogueImport.previewImport(c.get('deps').sql, c.get('deps').stripe, actor(c), b)));
@@ -139,7 +147,7 @@ adminApi.get('/catalogue/imports', async (c) => (need(c, 'products:read'), c.jso
 adminApi.get('/catalogue/imports/:id', async (c) => (need(c, 'products:read'), c.json(await catalogueImport.getImport(c.get('deps').sql, c.req.param('id')))));
 adminApi.post('/catalogue/imports/:id/apply', mutation(200, (c) => catalogueImport.applyImport(c.get('deps').sql, c.get('deps').stripe, actor(c), c.req.param('id')!)));
 adminApi.put('/offers/:id/stripe-product', mutation(200, (c, b) => stripeSync.linkStripeProduct(c.get('deps').sql, c.get('deps').stripe, actor(c), c.req.param('id')!, b)));
-adminApi.post('/offers/:id/status', mutation(200, (c, b) => catalogue.setOfferStatus(c.get('deps').sql, actor(c), c.req.param('id')!, z.enum(['active', 'archived', 'draft']).parse(b.status))));
+adminApi.post('/offers/:id/status', mutation(200, (c, b) => catalogue.setOfferStatus(c.get('deps').sql, actor(c), c.req.param('id')!, z.enum(['active', 'archived', 'draft']).parse(b.status), c.get('deps').stripe.livemode)));
 adminApi.get('/offers/:id/prices', async (c) => (need(c, 'prices:read'), c.json({ data: await catalogue.listPriceHistory(c.get('deps').sql, c.req.param('id')) })));
 adminApi.post('/prices', mutation(201, (c, b) => catalogue.createPriceVersion(c.get('deps').sql, actor(c), b)));
 adminApi.post('/prices/:id/activate', mutation(200, (c) => catalogue.activatePriceVersion(c.get('deps').sql, actor(c), c.req.param('id')!)));
@@ -147,7 +155,7 @@ adminApi.post('/offers/:id/prices', mutation(201, (c, b) => catalogue.createPric
 adminApi.post('/prices/:id/archive', mutation(200, (c) => catalogue.archivePriceVersion(c.get('deps').sql, actor(c), c.req.param('id')!)));
 
 // --- stripe --------------------------------------------------------------------------------
-adminApi.get('/stripe/mappings', async (c) => (need(c, 'prices:read'), c.json({ data: await stripeSync.listMappings(c.get('deps').sql) })));
+adminApi.get('/stripe/mappings', async (c) => (need(c, 'prices:read'), c.json({ data: await stripeSync.listMappings(c.get('deps').sql, c.get('deps').stripe.livemode) })));
 adminApi.post('/stripe/sync', mutation(202, async (c, b) => {
   const input = z.object({ offerId: z.string(), wait: z.boolean().default(false) }).strict().parse(b);
   const { sql, stripe } = c.get('deps');
@@ -196,7 +204,12 @@ adminApi.post('/licenses/:id/revoke', mutation(200, (c, b) => {
 }));
 adminApi.post('/licenses/:id/unrevoke', mutation(200, (c, b) => (confirm(b, c.req.param('id')!), licensing.unrevokeEntitlement(c.get('deps').sql, actor(c), c.req.param('id')!, z.string().min(3).parse(b.reason)))));
 adminApi.post('/licenses/:id/reissue', mutation(200, (c, b) => licensing.reissueLicense(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!, z.object({ reason: z.string().min(3), organisationName: z.string().nullable().optional(), customerName: z.string().nullable().optional() }).strict().parse(b))));
-adminApi.post('/licenses/:id/amend', mutation(200, (c, b) => licensing.amendEntitlement(c.get('deps').sql, actor(c), c.req.param('id')!, z.object({ seats: z.number().int().optional(), transferAllowance: z.number().int().min(0).optional(), expiresAt: z.coerce.date().optional(), clearReview: z.boolean().optional(), reason: z.string().min(3) }).strict().parse(b))));
+adminApi.post('/licenses/:id/amend', mutation(200, (c, b) => licensing.amendEntitlement(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!, z.object({ seats: z.number().int().optional(), concurrentUsers: z.number().int().optional(), transferAllowance: z.number().int().min(0).optional(), expiresAt: z.coerce.date().optional(), clearReview: z.boolean().optional(), reason: z.string().min(3) }).strict().parse(b))));
+adminApi.post('/licenses/:id/replace', mutation(201, (c, b) => {
+  const { confirm: _, ...input } = b;
+  confirm(b, c.req.param('id')!);
+  return replaceLicense(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!, input);
+}));
 adminApi.post('/licenses/:id/activation-key/rotate', mutation(200, (c) => licensing.rotateActivationKey(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!)));
 adminApi.get('/licenses/:id/transfers', async (c) => (need(c, 'activations:read'), c.json(await licensing.transferStatus(c.get('deps').sql, c.req.param('id')))));
 adminApi.post('/licenses/:id/transfers/grant', mutation(200, (c, b) => licensing.grantTransfers(c.get('deps').sql, actor(c), c.req.param('id')!, z.number().int().parse(b.amount), z.string().parse(b.reason))));
@@ -205,6 +218,8 @@ adminApi.post('/activations/:id/release', mutation(200, (c) => licensing.release
 
 // --- billing ---------------------------------------------------------------------------------
 adminApi.get('/checkouts', async (c) => (need(c, 'checkouts:read'), c.json(list(await listCheckouts(c.get('deps').sql, { status: q(c, 'status'), limit: page(c).limit }), c))));
+adminApi.get('/orders', async (c) => (need(c, 'checkouts:read'), c.json(list(await listOrders(c.get('deps').sql, { q: q(c, 'q'), status: q(c, 'status'), ...page(c) }), c))));
+adminApi.get('/orders/:id', async (c) => (need(c, 'checkouts:read'), c.json(await getOrder(c.get('deps').sql, c.req.param('id')))));
 adminApi.get('/subscriptions', async (c) => {
   need(c, 'subscriptions:read');
   return c.json({ data: await c.get('deps').sql`SELECT s.*, c.display_name FROM subscriptions s JOIN customers c ON c.id = s.customer_id ORDER BY s.updated_at DESC LIMIT ${page(c).limit}` });
@@ -218,12 +233,14 @@ adminApi.get('/webhooks/stripe/events', async (c) => (need(c, 'webhooks:read'), 
 adminApi.post('/webhooks/stripe/events/:id/replay', mutation(202, (c) => billing.replayStripeEvent(c.get('deps').sql, actor(c), c.req.param('id')!)));
 adminApi.post('/webhooks/reconcile', mutation(200, async (c, b) => {
   need(c, 'webhooks:reconcile');
-  const input = z.object({ kind: z.enum(['checkouts', 'subscriptions', 'backfill']), sinceSeconds: z.number().int().optional() }).strict().parse(b);
+  const input = z.object({ kind: z.enum(['checkouts', 'subscriptions', 'backfill']), sinceSeconds: z.number().int().optional(), after: z.string().optional() }).strict().parse(b);
   const { sql, config, stripe } = c.get('deps');
   if (input.kind === 'checkouts') return { results: await billing.reconcileCheckouts(sql, config, stripe, 10) };
   if (input.kind === 'subscriptions') return { results: await billing.reconcileSubscriptions(sql, config, stripe, 10) };
-  return billing.backfillEvents(sql, stripe, actor(c), input.sinceSeconds ?? Math.floor(Date.now() / 1000) - 3 * 86400);
+  return billing.backfillEvents(sql, stripe, actor(c), input.sinceSeconds ?? Math.floor(Date.now() / 1000) - 3 * 86400, input.after);
 }));
+adminApi.get('/alerts', async (c) => (need(c, 'webhooks:read'), c.json({ data: await alerts.listAlerts(c.get('deps').sql, { includeResolved: q(c, 'all') === 'true', limit: page(c).limit }) })));
+adminApi.post('/alerts/:id/resolve', mutation(200, (c, b) => alerts.resolveAlert(c.get('deps').sql, actor(c), c.req.param('id')!, b.resolution)));
 adminApi.get('/jobs', async (c) => (need(c, 'webhooks:read'), c.json({ data: await listJobs(c.get('deps').sql, { status: q(c, 'status'), kind: q(c, 'kind'), limit: page(c).limit }) })));
 adminApi.post('/jobs/:id/retry', mutation(200, async (c) => {
   need(c, 'webhooks:reconcile');
@@ -311,9 +328,10 @@ adminApi.get('/system/health', async (c) => {
            (SELECT count(*)::int FROM email_outbox WHERE status IN ('pending', 'failed')) AS email_pending,
            (SELECT count(*)::int FROM email_outbox WHERE status IN ('dead', 'uncertain')) AS email_attention,
            (SELECT count(*)::int FROM stripe_events WHERE status IN ('failed', 'dead')) AS stripe_events_failed,
-           (SELECT count(*)::int FROM stripe_product_mappings WHERE sync_state = 'failed') AS stripe_mappings_attention,
+           (SELECT count(*)::int FROM stripe_product_mappings WHERE sync_state = 'failed' AND livemode = ${c.get('deps').stripe.livemode}) AS stripe_mappings_attention,
+           (SELECT count(*)::int FROM operator_alerts WHERE resolved_at IS NULL) AS alerts_open,
            (SELECT count(*)::int FROM entitlements WHERE review_required) AS entitlements_review`;
-  return c.json({ environment: config.environment, missingSecrets: config.missingSecrets(), mailTransport: config.mailTransport, stripeLivemode: c.get('deps').stripe.livemode, stats });
+  return c.json({ environment: config.environment, missingSecrets: config.missingSecrets(), mailTransport: config.mailTransport, stripeMode: config.stripeMode, stripeLivemode: c.get('deps').stripe.livemode, stats });
 });
 
 adminApi.all('*', (c) => c.json(errorBody(c, new AppError('not_found', 'Unknown admin API route')), 404));

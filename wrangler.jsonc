@@ -38,6 +38,7 @@
 		"MAIL_FROM_EMAIL": "licensing@example.invalid",
 		"MAIL_FROM_NAME": "RePassCloud Licensing (dev)",
 		"SUPPORT_EMAIL": "support@example.invalid",
+		"STRIPE_MODE": "test",
 		"STRIPE_API_VERSION": "2026-09-30.endive",
 		"SIGNING_KEK_ACTIVE_VERSION": "1",
 		"APP_DATA_KEY_ACTIVE_VERSION": "1",
@@ -72,6 +73,8 @@
 				"MAIL_FROM_EMAIL": "hello@repasscloud.com",
 				"MAIL_FROM_NAME": "RePassCloud Licensing (staging)",
 				"SUPPORT_EMAIL": "hello@repasscloud.com",
+				// "test" or "live". Must match STRIPE_SECRET_KEY, or Stripe stays switched off.
+				"STRIPE_MODE": "test",
 				"STRIPE_API_VERSION": "2026-09-30.endive",
 				"SIGNING_KEK_ACTIVE_VERSION": "1",
 				"APP_DATA_KEY_ACTIVE_VERSION": "1",
@@ -112,6 +115,8 @@
 				"MAIL_FROM_EMAIL": "hello@repasscloud.com",
 				"MAIL_FROM_NAME": "RePassCloud Licensing",
 				"SUPPORT_EMAIL": "hello@repasscloud.com",
+				// "test" or "live". Must match STRIPE_SECRET_KEY, or Stripe stays switched off.
+				"STRIPE_MODE": "test",
 				"STRIPE_API_VERSION": "2026-09-30.endive",
 				"SIGNING_KEK_ACTIVE_VERSION": "1",
 				"APP_DATA_KEY_ACTIVE_VERSION": "1",

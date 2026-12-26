@@ -6,16 +6,16 @@
 // Lifecycle: generated -> published (public key handed to app teams) -> [eligible per product
 // major once the minimum supported release trusts it] -> retired | compromised.
 
-import { derivePublicKey, generateKeyPair, importPrivateKey, PRIVATE_FORMAT, type SignatureAlgorithm } from '../crypto/algorithms.ts';
+import { derivePublicKey, generateKeyPair, importPrivateKey, p256Spki, PRIVATE_FORMAT, type SignatureAlgorithm } from '../crypto/algorithms.ts';
 import { open, seal, signingKeyAad, type Keyring } from '../crypto/aead.ts';
 import type { Signer } from '../crypto/envelope.ts';
 import { sha256Hex } from '../crypto/hashing.ts';
 import { toBytes, type Db, type Sql, type Tx } from '../db/client.ts';
-import { base64UrlEncode } from '../lib/encoding.ts';
+import { base64UrlDecode, base64UrlEncode } from '../lib/encoding.ts';
 import { AppError, conflict, invalid, notFound } from '../lib/errors.ts';
 import { newId, WIRE_ID_RE } from '../lib/ids.ts';
 import { compareSemver } from '../lib/semver.ts';
-import { getProtocol } from '../domain/protocols.ts';
+import { getProtocol, type LicenseProtocol } from '../domain/protocols.ts';
 import type { Actor } from './actor.ts';
 import { audit } from './audit.ts';
 
@@ -273,7 +273,11 @@ export async function setKeyEligibility(sql: Sql, actor: Actor, input: { keyId: 
       const block = eligibilityBlock(row);
       if (block) throw new AppError('precondition_failed', `Key cannot become eligible: ${block}`);
       const protocolRow = await tx<{ protocol_id: string }[]>`SELECT protocol_id FROM product_majors WHERE id = ${input.productMajorId}`;
-      const max = getProtocol(protocolRow[0]!.protocol_id)?.maxSignatures ?? 1;
+      const protocol = getProtocol(protocolRow[0]!.protocol_id);
+      if (protocol && !protocol.signatureAlgorithms.includes(row.algorithm)) {
+        throw new AppError('precondition_failed', `Key cannot become eligible: ${protocol.id} clients only verify ${protocol.signatureAlgorithms.join(', ')}, and this key is ${row.algorithm}`);
+      }
+      const max = protocol?.maxSignatures ?? 1;
       const count = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM key_compatibilities WHERE product_major_id = ${input.productMajorId} AND eligible AND signing_key_id <> ${input.keyId}`;
       if (count[0]!.n + 1 > max) throw conflict(`At most ${max} keys may be eligible for one product major (protocol signature limit)`);
     }
@@ -342,15 +346,15 @@ export async function rewrapSigningKeys(sql: Sql, kek: Keyring, actor: Actor, to
  * Ids of the keys loadSigners() would sign with right now (same eligibility rules, no secrets).
  * Used to decide whether a stored envelope may be reused or must be re-signed.
  */
-export async function usableSigningKeyIds(db: Db, productMajorId: string): Promise<string[]> {
-  const rows = await db<(Pick<CompatRow, 'signing_key_id' | 'key_status' | 'trusted_since_version' | 'trusted_until_version' | 'min_release'>)[]>`
-    SELECT c.signing_key_id, k.status AS key_status, c.trusted_since_version, c.trusted_until_version,
+export async function usableSigningKeyIds(db: Db, productMajorId: string, protocol: Pick<LicenseProtocol, 'signatureAlgorithms'>): Promise<string[]> {
+  const rows = await db<(Pick<CompatRow, 'signing_key_id' | 'algorithm' | 'key_status' | 'trusted_since_version' | 'trusted_until_version' | 'min_release'>)[]>`
+    SELECT c.signing_key_id, k.algorithm, k.status AS key_status, c.trusted_since_version, c.trusted_until_version,
            (SELECT r.version FROM product_releases r WHERE r.product_major_id = c.product_major_id AND r.is_minimum_supported) AS min_release
     FROM key_compatibilities c
     JOIN signing_keys k ON k.id = c.signing_key_id
     JOIN signing_key_secrets s ON s.signing_key_id = c.signing_key_id
     WHERE c.product_major_id = ${productMajorId} AND c.eligible`;
-  return rows.filter((r) => eligibilityBlock(r) === null).map((r) => r.signing_key_id);
+  return rows.filter((r) => eligibilityBlock(r) === null && protocol.signatureAlgorithms.includes(r.algorithm)).map((r) => r.signing_key_id);
 }
 
 // Decrypted, non-extractable CryptoKeys cached per isolate to keep per-request CPU low.
@@ -361,7 +365,7 @@ const signerCache = new Map<string, Promise<CryptoKey>>();
  * at most the protocol limit). Throws when none are eligible: issuing with an untrusted key would
  * "succeed" server-side and fail on the device.
  */
-export async function loadSigners(db: Db, kek: Keyring, productMajorId: string, maxSignatures: number): Promise<Signer[]> {
+export async function loadSigners(db: Db, kek: Keyring, productMajorId: string, protocol: Pick<LicenseProtocol, 'signatureAlgorithms' | 'maxSignatures'>): Promise<Signer[]> {
   const rows = await db<(CompatRow & { private_format: string; ciphertext: Uint8Array; nonce: Uint8Array; tag: Uint8Array; kek_version: number })[]>`
     SELECT c.id, c.signing_key_id, k.algorithm, k.status AS key_status, c.product_major_id, c.trusted_since_version, c.trusted_until_version, c.eligible,
            (SELECT r.version FROM product_releases r WHERE r.product_major_id = c.product_major_id AND r.is_minimum_supported) AS min_release,
@@ -371,9 +375,9 @@ export async function loadSigners(db: Db, kek: Keyring, productMajorId: string, 
     JOIN signing_key_secrets s ON s.signing_key_id = c.signing_key_id
     WHERE c.product_major_id = ${productMajorId} AND c.eligible
     ORDER BY c.eligible_at NULLS LAST, c.signing_key_id`;
-  const usable = rows.filter((r) => eligibilityBlock(r) === null);
+  const usable = rows.filter((r) => eligibilityBlock(r) === null && protocol.signatureAlgorithms.includes(r.algorithm));
   if (usable.length === 0) throw new AppError('provider_unavailable', 'No signing key is eligible for this product major');
-  if (usable.length > maxSignatures) throw new AppError('internal', 'More eligible keys than the protocol allows');
+  if (usable.length > protocol.maxSignatures) throw new AppError('internal', 'More eligible keys than the protocol allows');
   const out: Signer[] = [];
   for (const r of usable) {
     // Bound to the KEK material fingerprint and the exact ciphertext, so a different KEK or a
@@ -408,6 +412,8 @@ export async function exportTrustedKeys(db: Db, productMajorId?: string) {
       keyId: k.keyId,
       algorithm: k.algorithm,
       publicKey: k.publicKey,
+      // Standard key format for platforms that cannot load a raw P-256 point, such as .NET.
+      ...(k.algorithm === 'ECDSA-P256-SHA256' ? { spki: p256Spki(base64UrlDecode(k.publicKey)) } : {}),
       status: k.status,
       compatibility: compat.filter((c) => c.keyId === k.keyId).map((c) => ({ product: c.productSlug, major: c.majorVersion, since: c.trustedSinceVersion, until: c.trustedUntilVersion, eligible: c.effectiveEligible })),
     }));

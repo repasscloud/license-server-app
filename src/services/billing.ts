@@ -7,6 +7,7 @@
 //   purchases.checkout_id UNIQUE           -> one fulfilment per checkout
 //   invoices.stripe_invoice_id UNIQUE +
 //   invoices.extension_applied_at          -> one extension per invoice, monotonic expiry
+//   customer_invoices.refund_ref UNIQUE     -> one refund record per refunded amount
 //   revocations UNIQUE(entitlement, source, source_ref, action) -> one revocation per refund/dispute
 //   email_outbox.business_key UNIQUE       -> one email per business event
 // Webhooks may arrive late, twice or out of order; dates come from Stripe objects, never from
@@ -14,31 +15,39 @@
 
 import type { Config } from '../config.ts';
 import type { Db, Sql, Tx } from '../db/client.ts';
+import { editionLabel } from '../lib/editions.ts';
 import { EffectivePolicySchema, type EffectivePolicy } from '../domain/policy.ts';
 import { StripeClient, StripeError, verifyStripeSignature, WebhookSignatureError, type VerifiedStripeEvent } from '../integrations/stripe.ts';
-import { AppError, notFound } from '../lib/errors.ts';
+import { AppError, invalid, notFound } from '../lib/errors.ts';
 import { newId } from '../lib/ids.ts';
 import { money } from '../lib/money.ts';
-import { fromUnixSeconds, rfc3339 } from '../lib/time.ts';
+import { longDate } from '../lib/dates.ts';
+import { fromUnixSeconds } from '../lib/time.ts';
 import { requirePermission, type Actor } from './actor.ts';
+import { clearAlerts, raiseAlert } from './alerts.ts';
 import { audit } from './audit.ts';
 import type { CheckoutSnapshot } from './checkout.ts';
 import { insertCustomer } from './customers.ts';
 import { enqueueEmail, escapeHtml } from './email.ts';
-import { buyerFor, invoiceNumber, issueInvoice, sellerFor, type InvoiceAddress } from './invoices.ts';
+import { buyerFor, invoiceNumber, issueInvoice, issueRefundRecord, refundDocumentName, sellerFor, type InvoiceAddress } from './invoices.ts';
 import { enqueueJob } from './jobs.ts';
 import { computeExpiry, createEntitlement, loadLicenseContext, revokeInTx, signLicense } from './licensing.ts';
+import { purchaseConflict } from './purchase-rules.ts';
+import { linkStripeCustomer } from './stripe-sync.ts';
 
 export const stripeActor = (eventId?: string): Actor => ({ type: 'stripe', id: eventId ?? null, label: eventId ? `stripe:${eventId}` : 'stripe' });
 
 export class RetryLater extends Error {}
+
+/** Checkouts whose subscription this server does not manage. */
+const UNDELIVERED = new Set(['failed', 'expired', 'needs_review']);
 
 const HANDLED = new Set([
   'checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.async_payment_failed', 'checkout.session.expired',
   'invoice.paid', 'invoice.payment_failed',
   'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted',
   'customer.subscription.trial_will_end',
-  'charge.refunded', 'charge.dispute.created', 'charge.dispute.closed',
+  'charge.refunded', 'charge.dispute.created', 'charge.dispute.closed', 'refund.failed',
 ]);
 
 // ---------------------------------------------------------------------------------------------
@@ -73,10 +82,11 @@ async function storeEvent(sql: Sql, ev: VerifiedStripeEvent): Promise<{ status: 
 // ---------------------------------------------------------------------------------------------
 
 export async function processStripeEvent(sql: Sql, config: Config, stripe: StripeClient, eventId: string, now = new Date()): Promise<string> {
-  const [row] = await sql<{ id: string; type: string; status: string; payload: VerifiedStripeEvent }[]>`SELECT id, type, status, payload FROM stripe_events WHERE id = ${eventId}`;
+  const [row] = await sql<{ id: string; type: string; status: string; payload: Partial<VerifiedStripeEvent>; object_id: string | null }[]>`SELECT id, type, status, payload, object_id FROM stripe_events WHERE id = ${eventId}`;
   if (!row) throw notFound('Stripe event');
   if (row.status === 'processed' || row.status === 'ignored') return row.status;
-  const obj = row.payload.data.object;
+  // Payloads are purged after 90 days; every handler re-reads the object from Stripe by its id.
+  const obj = row.payload.data?.object ?? { id: row.object_id ?? undefined };
   const actor = stripeActor(eventId);
   let outcome: string;
   try {
@@ -98,17 +108,21 @@ export async function processStripeEvent(sql: Sql, config: Config, stripe: Strip
         outcome = await syncSubscription(sql, config, stripe, actor, obj.id as string);
         break;
       case 'charge.refunded':
-        outcome = await handleRefund(sql, config, stripe, actor, obj as unknown as StripeCharge);
+        outcome = await handleRefund(sql, config, stripe, actor, obj);
         break;
       case 'charge.dispute.created':
       case 'charge.dispute.closed':
-        outcome = await handleDispute(sql, config, stripe, actor, obj as unknown as StripeDispute, row.type);
+        outcome = await handleDispute(sql, config, stripe, actor, obj, row.type);
+        break;
+      case 'refund.failed':
+        outcome = await handleRefundFailed(sql, config, stripe, actor, obj.id as string);
         break;
       default:
         outcome = 'ignored';
     }
     await sql`UPDATE stripe_events SET status = 'processed', processed_at = now(), attempts = attempts + 1, outcome = ${outcome}, last_error = NULL WHERE id = ${eventId}`;
     await audit(sql, actor, { action: 'stripe.event_processed', resourceType: 'stripe_event', resourceId: eventId, detail: { type: row.type, outcome } });
+    await clearAlerts(sql, actor, eventId, `processed: ${outcome}`.slice(0, 500));
     return outcome;
   } catch (e) {
     await sql`UPDATE stripe_events SET status = 'failed', attempts = attempts + 1, last_error = ${String((e as Error)?.message ?? e).slice(0, 1000)} WHERE id = ${eventId}`;
@@ -168,15 +182,16 @@ export async function handleCheckoutSession(sql: Sql, config: Config, stripe: St
     }
     return 'awaiting asynchronous payment';
   }
-  return fulfilCheckout(sql, config, actor, checkoutId, session, now);
+  return fulfilCheckout(sql, config, actor, checkoutId, session, stripe.livemode, now);
 }
 
-async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId: string, session: StripeSession, now: Date): Promise<string> {
+async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId: string, session: StripeSession, livemode: boolean, now: Date): Promise<string> {
   return sql.begin(async (tx) => {
-    const [chk] = await tx<{ id: string; status: string; customer_id: string | null; email: string; quantity: number; currency: string; expected_subtotal: number; snapshot: CheckoutSnapshot; stripe_price_id: string; stripe_product_id: string | null }[]>`
+    const [chk] = await tx<{ id: string; status: string; customer_id: string | null; email: string; quantity: number; currency: string; expected_subtotal: number; snapshot: CheckoutSnapshot; stripe_price_id: string; stripe_product_id: string | null; refunded_at: Date | null }[]>`
       SELECT * FROM checkouts WHERE id = ${checkoutId} FOR UPDATE`;
     if (!chk) throw notFound('Checkout');
     if (chk.status === 'completed') return 'duplicate: already fulfilled';
+    if (chk.refunded_at) return 'ignored: the payment was refunded';
     // Bind Stripe's view to our snapshot: price, quantity, currency and undiscounted subtotal
     // must match what we priced. A mismatch is quarantined for review, never granted.
     const line = session.line_items?.data?.[0];
@@ -188,7 +203,7 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
     } else {
       // Inline price_data: Stripe must have charged our amount, in our currency, for the product the
       // session was opened against (recorded on the checkout; older rows use the current link).
-      const [pm] = await tx<{ stripe_product_id: string | null }[]>`SELECT stripe_product_id FROM stripe_product_mappings WHERE offer_id = ${chk.snapshot.offer.id}`;
+      const [pm] = await tx<{ stripe_product_id: string | null }[]>`SELECT stripe_product_id FROM stripe_product_mappings WHERE offer_id = ${chk.snapshot.offer.id} AND livemode = ${livemode}`;
       if (line.price.unit_amount !== sp.unitAmount) problems.push(`unit amount ${line.price.unit_amount} != ${sp.unitAmount}`);
       if (line.price.currency !== undefined && line.price.currency !== sp.currency) problems.push('line currency differs');
       const expectedProduct = chk.stripe_product_id ?? pm?.stripe_product_id ?? null;
@@ -199,16 +214,14 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
     if (session.currency !== chk.currency) problems.push('currency differs');
     if (session.amount_subtotal !== null && session.amount_subtotal !== chk.expected_subtotal && chk.snapshot.price.taxBehavior !== 'inclusive') problems.push(`subtotal ${session.amount_subtotal} != expected ${chk.expected_subtotal}`);
     if (problems.length) {
-      await tx`UPDATE checkouts SET status = 'failed', failure_reason = ${'quarantined: ' + problems.join('; ')} WHERE id = ${checkoutId}`;
-      await audit(tx, actor, { action: 'checkout.quarantined', outcome: 'failure', resourceType: 'checkout', resourceId: checkoutId, detail: { problems } });
-      return `quarantined: ${problems.join('; ')}`;
+      return holdOrder(tx, config, actor, chk, session, livemode, 'order_not_delivered', `quarantined: ${problems.join('; ')}`);
     }
 
     // Customer: the checkout's customer (store checkouts always have one), else the Stripe
     // customer we already know, else the customer with this email (one per email), else new.
     const stripeCustomerId = idOf(session.customer);
     let customerId = chk.customer_id;
-    if (!customerId && stripeCustomerId) customerId = (await tx<{ id: string }[]>`SELECT id FROM customers WHERE stripe_customer_id = ${stripeCustomerId}`)[0]?.id ?? null;
+    if (!customerId && stripeCustomerId) customerId = (await tx<{ id: string }[]>`SELECT customer_id AS id FROM stripe_customers WHERE stripe_customer_id = ${stripeCustomerId}`)[0]?.id ?? null;
     if (!customerId) customerId = (await tx<{ id: string }[]>`SELECT id FROM customers WHERE billing_email = ${(session.customer_details?.email ?? chk.email).toLowerCase()}`)[0]?.id ?? null;
     const details = session.customer_details ?? { email: null, name: null };
     const businessName = details.business_name?.trim() || null;
@@ -218,11 +231,14 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
       customerId = await insertCustomer(tx, actor, {
         kind, displayName: display, organisationName: kind === 'organisation' ? (businessName ?? display) : null,
         billingEmail: (details.email ?? chk.email).toLowerCase(), taxId: details.tax_ids?.[0]?.value ?? null,
-        country: details.address?.country ?? null, marketingConsent: false, stripeCustomerId,
+        country: details.address?.country ?? null, marketingConsent: false,
       });
-    } else if (stripeCustomerId) {
-      await tx`UPDATE customers SET stripe_customer_id = coalesce(stripe_customer_id, ${stripeCustomerId}) WHERE id = ${customerId}`;
     }
+    if (stripeCustomerId) await linkStripeCustomer(tx, customerId, livemode, stripeCustomerId);
+    // Two checkouts can still be paid at once. One customer row lock, one licence: the second is held.
+    await tx`SELECT 1 FROM customers WHERE id = ${customerId} FOR UPDATE`;
+    const already = await purchaseConflict(tx, customerId, livemode, chk.snapshot, now);
+    if (already) return holdOrder(tx, config, actor, chk, session, livemode, 'duplicate_payment', already);
 
     const purchaseId = newId('pur');
     await tx`INSERT INTO purchases (id, customer_id, checkout_id, source, stripe_payment_intent_id, stripe_invoice_id, currency, amount_subtotal, amount_discount, amount_tax, amount_total)
@@ -238,24 +254,27 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
     if (session.mode === 'subscription') {
       const sub = session.subscription && typeof session.subscription === 'object' ? session.subscription : null;
       if (!sub) throw new RetryLater('subscription not yet available on session');
-      subscriptionId = await upsertSubscription(tx, customerId, checkoutId, sub);
+      subscriptionId = await upsertSubscription(tx, customerId, checkoutId, sub, livemode);
       periodEnd = subscriptionPeriodEnd(sub);
       if (!periodEnd) throw new RetryLater('subscription has no current period');
     }
 
-    const items: Array<{ policy: EffectivePolicy; licenseId: string; activationKey: string; expiresAt: Date | null }> = [];
+    const items: DeliveredItem[] = [];
     for (const comp of chk.snapshot.components) {
       const policy = EffectivePolicySchema.parse(comp.policy);
       const ent = await createEntitlement(tx, config, actor, {
         customerId, policy, startsAt: now, periodEnd: policy.term.type === 'subscription' ? periodEnd : null,
         purchaseLineId: lineId, componentId: comp.componentId, subscriptionId: policy.term.type === 'subscription' ? subscriptionId : null,
+        organisationName: chk.snapshot.organisationName ?? null,
         snapshotReason: `purchase ${purchaseId}`,
       });
       const ctx = await loadLicenseContext(tx, ent.licenseId, true);
       await signLicense(tx, config, ctx!, actor, 'initial', now);
-      items.push({ policy, licenseId: ent.licenseId, activationKey: ent.activationKey, expiresAt: computeExpiry(policy, now, periodEnd) });
+      const [major] = await tx<{ install_instructions: string }[]>`SELECT install_instructions FROM product_majors WHERE id = ${policy.major.id}`;
+      items.push({ policy, licenseId: ent.licenseId, activationKey: ent.activationKey, expiresAt: computeExpiry(policy, now, periodEnd), installInstructions: major!.install_instructions });
     }
-    await tx`UPDATE checkouts SET status = 'completed', completed_at = now(), customer_id = ${customerId} WHERE id = ${checkoutId}`;
+    await tx`UPDATE checkouts SET status = 'completed', completed_at = now(), failure_reason = NULL, customer_id = ${customerId} WHERE id = ${checkoutId}`;
+    await clearAlerts(tx, actor, checkoutId, 'delivered');
     await audit(tx, actor, { action: 'purchase.completed', resourceType: 'purchase', resourceId: purchaseId, detail: { checkoutId, customerId, amountTotal: session.amount_total, currency: chk.currency, licenseIds: items.map((i) => i.licenseId) } });
 
     const name = (details.individual_name || details.name || businessName || 'customer').trim();
@@ -269,7 +288,7 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
         kind: 'purchase', livemode: session.livemode ?? false, customerId, purchaseId,
         snapshot: {
           version: 1, seller: sellerFor(config), buyer: await buyerFor(tx, customerId, details.address ?? null, details.individual_name || details.name || null),
-          lines: [{ description: chk.snapshot.offer.name, detail: items.map((i) => `${i.policy.product.name} ${i.policy.major.majorVersion} ${i.policy.edition.displayName} (${termText(i)}) · licence ${i.licenseId}`).join('; '),
+          lines: [{ description: chk.snapshot.offer.name, detail: items.map((i) => `${i.policy.product.name} ${i.policy.major.majorVersion} ${editionLabel(i.policy.edition.displayName)} (${termText(i)}) · licence ${i.licenseId}`).join('; '),
             quantity: chk.quantity, unitAmount: sp.unitAmount, amount: sp.unitAmount * chk.quantity }],
           currency: chk.currency, subtotal: session.amount_subtotal ?? chk.expected_subtotal, discount: session.total_details?.amount_discount ?? 0, tax,
           taxLabel: tax > 0 ? (sp.taxLabel && sp.taxRateBps ? `${sp.taxLabel} ${sp.taxRateBps / 100}%` : 'Tax') : null,
@@ -288,25 +307,58 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
   });
 }
 
-function termText(i: { policy: EffectivePolicy; expiresAt: Date | null }) {
-  return i.expiresAt ? `valid until ${rfc3339(i.expiresAt)}` : 'perpetual';
+/**
+ * The order cannot be delivered. If money was (or will be) taken, that is ours to fix: keep it
+ * apart from failed payments, tell the operator what to do and tell the buyer not to pay again.
+ */
+async function holdOrder(tx: Tx, config: Config, actor: Actor, chk: { id: string; email: string; expected_subtotal: number; snapshot: CheckoutSnapshot }, session: StripeSession, livemode: boolean,
+  kind: 'order_not_delivered' | 'duplicate_payment', reason: string): Promise<string> {
+  const subscription = session.mode === 'subscription';
+  const paid = subscription || (session.amount_total ?? chk.expected_subtotal) > 0;
+  await tx`UPDATE checkouts SET status = ${paid ? 'needs_review' : 'failed'}, failure_reason = ${reason}, stripe_payment_ref = ${idOf(subscription ? session.invoice : session.payment_intent)} WHERE id = ${chk.id}`;
+  await audit(tx, actor, { action: kind === 'duplicate_payment' ? 'checkout.duplicate_payment' : 'checkout.quarantined', outcome: 'failure', resourceType: 'checkout', resourceId: chk.id, detail: { reason, paid } });
+  if (!paid) return `not delivered: ${reason}`;
+  const stop = subscription ? `Cancel subscription ${idOf(session.subscription)} in Stripe, then refund its payment` : `Refund payment ${idOf(session.payment_intent)} in Stripe`;
+  await raiseAlert(tx, config, actor, {
+    kind, subjectType: 'checkout', subjectId: chk.id, livemode,
+    summary: kind === 'duplicate_payment' ? `${chk.snapshot.offer.name} was paid for twice` : `A paid order for ${chk.snapshot.offer.name} was not delivered`,
+    action: kind === 'duplicate_payment' ? `The customer already has this licence, so no second one was issued. ${stop}. This alert closes when a one-time payment is fully refunded.`
+      : `Stripe's order does not match ours (${reason}). ${stop}, or grant the licence from the customer's page and resolve this alert.`,
+  });
+  await enqueueEmail(tx, config, { businessKey: `order_review:${chk.id}`, templateKey: 'order_under_review', to: chk.email, vars: { productSummary: chk.snapshot.offer.name, checkoutId: chk.id } });
+  return `held: ${reason}`;
 }
 
-function itemsText(items: Array<{ policy: EffectivePolicy; licenseId: string; activationKey: string; expiresAt: Date | null }>): string {
+function termText(i: { policy: EffectivePolicy; expiresAt: Date | null }) {
+  return i.expiresAt ? `valid until ${longDate(i.expiresAt)}` : 'perpetual';
+}
+
+interface DeliveredItem { policy: EffectivePolicy; licenseId: string; activationKey: string | null; expiresAt: Date | null; installInstructions: string }
+
+const itemName = (i: DeliveredItem) => `${i.policy.product.name} ${i.policy.major.majorVersion} ${editionLabel(i.policy.edition.displayName)}`;
+const limitText = (p: EffectivePolicy) => p.concurrentUsers === 'unlimited' ? 'Unlimited users' : p.concurrentUsers ? `${p.concurrentUsers} concurrent user${p.concurrentUsers === 1 ? '' : 's'}`
+  : p.seats ? `${p.seats} device${p.seats === 1 ? '' : 's'}` : '';
+const NEXT_STEP = 'Sign in to the customer portal to download the licence file, then install it on your server.';
+
+function itemsText(items: DeliveredItem[]): string {
   return items.map((i) => {
-    const lines = [`- ${i.policy.product.name} ${i.policy.major.majorVersion} ${i.policy.edition.displayName} (${termText(i)})`, `  Licence ID: ${i.licenseId}`];
+    const lines = [`- ${itemName(i)} (${termText(i)})`, `  Licence ID: ${i.licenseId}`];
     if (i.policy.seats) lines.push(`  Device seats: ${i.policy.seats}`);
-    lines.push(i.policy.activationKeyEmail ? `  Activation key: ${i.activationKey}` : '  Activation key: sign in to the customer portal to reveal it');
+    if (i.policy.concurrentUsers) lines.push(`  Users: ${limitText(i.policy)}`);
+    if (i.activationKey === null) lines.push(`  ${NEXT_STEP}`, ...(i.installInstructions ? i.installInstructions.split('\n').map((l) => `  ${l}`) : []));
+    else lines.push(i.policy.activationKeyEmail ? `  Activation key: ${i.activationKey}` : '  Activation key: sign in to the customer portal to reveal it');
     return lines.join('\n');
   }).join('\n');
 }
 
-function itemsHtml(items: Array<{ policy: EffectivePolicy; licenseId: string; activationKey: string; expiresAt: Date | null }>): string {
-  const rows = items.map((i) => `<tr><td>${escapeHtml(`${i.policy.product.name} ${i.policy.major.majorVersion} ${i.policy.edition.displayName}`)}</td><td>${escapeHtml(termText(i))}</td>
-<td><code>${escapeHtml(i.licenseId)}</code></td><td>${i.policy.seats ?? '—'}</td>
-<td>${i.policy.activationKeyEmail ? `<code>${escapeHtml(i.activationKey)}</code>` : 'Reveal in the customer portal'}</td></tr>`).join('');
-  return `<table cellpadding="6" style="border-collapse:collapse"><thead><tr><th align="left">Product</th><th align="left">Term</th><th align="left">Licence</th><th>Seats</th><th align="left">Activation key</th></tr></thead><tbody>${rows}</tbody></table>
-<p>Keep your activation key private. You can rotate it in the portal at any time.</p>`;
+function itemsHtml(items: DeliveredItem[]): string {
+  const keys = items.some((i) => i.activationKey !== null);
+  const rows = items.map((i) => `<tr><td>${escapeHtml(itemName(i))}</td><td>${escapeHtml(termText(i))}</td>
+<td><code>${escapeHtml(i.licenseId)}</code></td><td>${escapeHtml(limitText(i.policy) || '—')}</td>
+${keys ? `<td>${i.activationKey === null ? 'Not needed' : i.policy.activationKeyEmail ? `<code>${escapeHtml(i.activationKey)}</code>` : 'Reveal in the customer portal'}</td>` : ''}</tr>`).join('');
+  const install = items.filter((i) => i.activationKey === null).map((i) => `<p><strong>Install ${escapeHtml(itemName(i))}</strong><br />${NEXT_STEP}${i.installInstructions ? `<br />${escapeHtml(i.installInstructions).replace(/\r?\n/g, '<br />')}` : ''}</p>`).join('');
+  return `<table cellpadding="6" style="border-collapse:collapse"><thead><tr><th align="left">Product</th><th align="left">Term</th><th align="left">Licence</th><th align="left">Limit</th>${keys ? '<th align="left">Activation key</th>' : ''}</tr></thead><tbody>${rows}</tbody></table>
+${install}${keys ? '<p>Keep your activation key private. You can rotate it in the portal at any time.</p>' : ''}`;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -339,12 +391,12 @@ function subscriptionPeriodStart(sub: StripeSubscription): Date | null {
   return fromUnixSeconds(fromItems.length ? Math.min(...fromItems) : (sub.current_period_start ?? null));
 }
 
-async function upsertSubscription(tx: Tx, customerId: string, checkoutId: string | null, sub: StripeSubscription): Promise<string> {
+async function upsertSubscription(tx: Tx, customerId: string, checkoutId: string | null, sub: StripeSubscription, livemode: boolean): Promise<string> {
   const quantity = sub.items?.data?.[0]?.quantity ?? 1;
   const [r] = await tx<{ id: string }[]>`
-    INSERT INTO subscriptions (id, customer_id, checkout_id, stripe_subscription_id, status, quantity, current_period_start, current_period_end, cancel_at_period_end, canceled_at, ended_at, stripe_state_at)
+    INSERT INTO subscriptions (id, customer_id, checkout_id, stripe_subscription_id, status, quantity, current_period_start, current_period_end, cancel_at_period_end, canceled_at, ended_at, stripe_state_at, livemode)
     VALUES (${newId('sub')}, ${customerId}, ${checkoutId}, ${sub.id}, ${sub.status}, ${quantity}, ${subscriptionPeriodStart(sub)}, ${subscriptionPeriodEnd(sub)},
-            ${sub.cancel_at_period_end}, ${fromUnixSeconds(sub.canceled_at)}, ${fromUnixSeconds(sub.ended_at)}, now())
+            ${sub.cancel_at_period_end}, ${fromUnixSeconds(sub.canceled_at)}, ${fromUnixSeconds(sub.ended_at)}, now(), ${livemode})
     ON CONFLICT (stripe_subscription_id) DO UPDATE SET status = EXCLUDED.status, quantity = EXCLUDED.quantity,
       current_period_start = EXCLUDED.current_period_start, current_period_end = EXCLUDED.current_period_end,
       cancel_at_period_end = EXCLUDED.cancel_at_period_end, canceled_at = EXCLUDED.canceled_at, ended_at = EXCLUDED.ended_at, stripe_state_at = now()
@@ -363,10 +415,13 @@ export async function syncSubscription(sql: Sql, config: Config, stripe: StripeC
     const [existing] = await tx<{ id: string; customer_id: string; quantity: number; status: string }[]>`
       SELECT id, customer_id, quantity, status FROM subscriptions WHERE stripe_subscription_id = ${sub.id} FOR UPDATE`;
     if (!existing) {
-      if (sub.metadata?.repass_checkout_id) throw new RetryLater('subscription event arrived before checkout fulfilment');
-      return 'ignored: subscription not created by this server';
+      const checkoutId = sub.metadata?.repass_checkout_id;
+      if (!checkoutId) return 'ignored: subscription not created by this server';
+      const [chk] = await tx<{ status: string }[]>`SELECT status FROM checkouts WHERE id = ${checkoutId}`;
+      if (!chk || UNDELIVERED.has(chk.status)) return `ignored: subscription checkout ${checkoutId} is ${chk?.status ?? 'unknown'}`;
+      throw new RetryLater('subscription event arrived before checkout fulfilment');
     }
-    await upsertSubscription(tx, existing.customer_id, null, sub);
+    await upsertSubscription(tx, existing.customer_id, null, sub, stripe.livemode);
     const changes: string[] = [`status ${existing.status} -> ${sub.status}`];
     const quantity = sub.items?.data?.[0]?.quantity ?? 1;
     if (quantity !== existing.quantity) {
@@ -394,7 +449,7 @@ export async function syncSubscription(sql: Sql, config: Config, stripe: StripeC
       const [c] = await tx<{ billing_email: string }[]>`SELECT billing_email FROM customers WHERE id = ${existing.customer_id}`;
       for (const e of ents) {
         await enqueueEmail(tx, config, { businessKey: `sub_cancelled:${sub.id}:${e.license_id}`, templateKey: 'subscription_cancelled', to: c!.billing_email,
-          vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: e.expires_at ? rfc3339(e.expires_at) : 'n/a' } });
+          vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: e.expires_at ? longDate(e.expires_at) : 'n/a' } });
       }
     }
     await audit(tx, actor, { action: 'subscription.synced', resourceType: 'subscription', resourceId: existing.id, detail: { stripeSubscriptionId: sub.id, changes } });
@@ -444,7 +499,7 @@ export async function handleInvoice(sql: Sql, config: Config, stripe: StripeClie
     const checkoutId = sub.metadata?.repass_checkout_id;
     if (!checkoutId) return 'ignored: subscription not managed by this server';
     const [chk] = await sql<{ status: string }[]>`SELECT status FROM checkouts WHERE id = ${checkoutId}`;
-    if (chk && chk.status !== 'completed' && chk.status !== 'failed' && chk.status !== 'expired') throw new RetryLater('invoice arrived before checkout fulfilment');
+    if (chk && chk.status !== 'completed' && !UNDELIVERED.has(chk.status)) throw new RetryLater('invoice arrived before checkout fulfilment');
     return `ignored: subscription checkout ${checkoutId} is ${chk?.status ?? 'unknown'}`;
   }
   return sql.begin(async (tx) => {
@@ -467,7 +522,7 @@ export async function handleInvoice(sql: Sql, config: Config, stripe: StripeClie
     if (inv.status !== 'paid') {
       for (const e of ents) {
         await enqueueEmail(tx, config, { businessKey: `invoice_failed:${inv.id}:${inv.attempt_count ?? 0}:${e.license_id}`, templateKey: 'subscription_payment_failed', to: c!.billing_email,
-          vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: e.expires_at ? rfc3339(e.expires_at) : 'n/a' } });
+          vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: e.expires_at ? longDate(e.expires_at) : 'n/a' } });
       }
       return `invoice ${inv.status}: no extension`;
     }
@@ -482,7 +537,7 @@ export async function handleInvoice(sql: Sql, config: Config, stripe: StripeClie
       await tx`UPDATE entitlements SET expires_at = ${target} WHERE id = ${e.id}`;
       await audit(tx, actor, { action: 'entitlement.extended', resourceType: 'entitlement', resourceId: e.id, detail: { invoice: inv.id, from: e.expires_at, to: target } });
       await enqueueEmail(tx, config, { businessKey: `renewed:${inv.id}:${e.license_id}`, templateKey: 'subscription_renewed', to: c!.billing_email,
-        vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: rfc3339(target) } });
+        vars: { productSummary: e.product, licenseId: e.license_id, expiresAt: longDate(target) } });
       extended++;
     }
     // Paid invoice for each renewal charge (the first charge is covered by the purchase invoice).
@@ -524,36 +579,40 @@ export async function handleInvoice(sql: Sql, config: Config, stripe: StripeClie
 // Refunds and disputes (product policy: revoke | review | none)
 // ---------------------------------------------------------------------------------------------
 
-interface StripeCharge { id: string; payment_intent: string | null; amount: number; amount_refunded: number; refunded: boolean }
-interface StripeDispute { id: string; charge: string; payment_intent: string | null; status: string; reason: string }
+interface StripeCharge { id: string; payment_intent: string | null; amount: number; amount_refunded: number; refunded: boolean; metadata?: Record<string, string> | null }
+interface StripeDispute { id: string; charge: string; payment_intent: string | null; status: string; reason: string; evidence_details?: { due_by: number | null } | null }
+interface PaidLicence { id: string; license_id: string; snapshot: EffectivePolicy }
 
-async function entitlementsForPayment(tx: Tx, stripe: StripeClient, paymentIntentId: string | null): Promise<{ purchaseId: string | null; rows: Array<{ id: string; license_id: string; snapshot: EffectivePolicy }> }> {
-  if (!paymentIntentId) return { purchaseId: null, rows: [] };
-  const [p] = await tx<{ id: string }[]>`SELECT id FROM purchases WHERE stripe_payment_intent_id = ${paymentIntentId}`;
-  if (p) {
-    const rows = await tx<{ id: string; license_id: string; snapshot: EffectivePolicy }[]>`
-      SELECT e.id, l.id AS license_id, s.snapshot FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id JOIN purchase_lines pl ON pl.id = e.purchase_line_id
-      JOIN entitlement_policy_snapshots s ON s.id = e.policy_snapshot_id WHERE pl.purchase_id = ${p.id}`;
-    return { purchaseId: p.id, rows };
+/** What a Stripe payment bought: the purchase or renewal invoice, and its licences. */
+async function findPayment(tx: Tx, stripe: StripeClient, paymentIntentId: string | null): Promise<{ purchaseId: string | null; stripeInvoiceId: string | null; rows: PaidLicence[] }> {
+  if (!paymentIntentId) return { purchaseId: null, stripeInvoiceId: null, rows: [] };
+  let [p] = await tx<{ id: string }[]>`SELECT id FROM purchases WHERE stripe_payment_intent_id = ${paymentIntentId}`;
+  let stripeInvoiceId: string | null = null;
+  if (!p) {
+    // Subscription payments: payment intent -> invoice -> first purchase, or a renewal.
+    const ip = await stripe.request<{ data: Array<{ invoice: string | { id: string } }> }>('GET', '/v1/invoice_payments', { payment: { type: 'payment_intent', payment_intent: paymentIntentId }, limit: 1 });
+    stripeInvoiceId = idOf(ip.data?.[0]?.invoice ?? null);
+    if (!stripeInvoiceId) return { purchaseId: null, stripeInvoiceId: null, rows: [] };
+    [p] = await tx<{ id: string }[]>`SELECT id FROM purchases WHERE stripe_invoice_id = ${stripeInvoiceId}`;
   }
-  // Renewal payments: payment intent -> invoice -> subscription -> entitlements.
-  const ip = await stripe.request<{ data: Array<{ invoice: string | { id: string } }> }>('GET', '/v1/invoice_payments', { payment: { type: 'payment_intent', payment_intent: paymentIntentId }, limit: 1 });
-  const invId = idOf(ip.data?.[0]?.invoice ?? null);
-  if (!invId) return { purchaseId: null, rows: [] };
-  const rows = await tx<{ id: string; license_id: string; snapshot: EffectivePolicy }[]>`
-    SELECT e.id, l.id AS license_id, s.snapshot FROM invoices i JOIN entitlements e ON e.subscription_id = i.subscription_id JOIN licenses l ON l.entitlement_id = e.id
-    JOIN entitlement_policy_snapshots s ON s.id = e.policy_snapshot_id WHERE i.stripe_invoice_id = ${invId}`;
-  return { purchaseId: null, rows };
+  const rows = p
+    ? await tx<PaidLicence[]>`
+      SELECT e.id, l.id AS license_id, s.snapshot FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id JOIN purchase_lines pl ON pl.id = e.purchase_line_id
+      JOIN entitlement_policy_snapshots s ON s.id = e.policy_snapshot_id WHERE pl.purchase_id = ${p.id}`
+    : await tx<PaidLicence[]>`
+      SELECT e.id, l.id AS license_id, s.snapshot FROM invoices i JOIN entitlements e ON e.subscription_id = i.subscription_id JOIN licenses l ON l.entitlement_id = e.id
+      JOIN entitlement_policy_snapshots s ON s.id = e.policy_snapshot_id WHERE i.stripe_invoice_id = ${stripeInvoiceId}`;
+  return { purchaseId: p?.id ?? null, stripeInvoiceId, rows };
 }
 
-async function applyPaymentReversal(tx: Tx, config: Config, actor: Actor, rows: Array<{ id: string; license_id: string; snapshot: EffectivePolicy }>, kind: 'refund' | 'dispute', ref: string, full: boolean): Promise<string[]> {
+async function applyPaymentReversal(tx: Tx, config: Config, actor: Actor, rows: Array<{ id: string; license_id: string; snapshot: EffectivePolicy }>, kind: 'refund' | 'dispute', ref: string, full: boolean, tellCustomer = true): Promise<string[]> {
   const out: string[] = [];
   for (const r of rows) {
     const action = kind === 'refund' ? (full ? r.snapshot.refundAction : 'review') : r.snapshot.disputeAction;
     if (action === 'revoke') {
       const res = await revokeInTx(tx, actor, r.license_id, { reason: `${kind} ${ref}`, source: kind === 'refund' ? 'stripe_refund' : 'stripe_dispute', sourceRef: ref });
       out.push(`${r.license_id}: ${res.changed ? 'revoked' : 'already revoked'}`);
-      if (res.changed) {
+      if (res.changed && tellCustomer) {
         const [c] = await tx<{ billing_email: string }[]>`SELECT c.billing_email FROM entitlements e JOIN customers c ON c.id = e.customer_id WHERE e.id = ${r.id}`;
         await enqueueEmail(tx, config, { businessKey: `revoked:${r.license_id}:${ref}`, templateKey: 'entitlement_revoked', category: 'security', to: c!.billing_email, vars: { licenseId: r.license_id, reason: kind === 'refund' ? 'refunded' : 'payment disputed' } });
       }
@@ -564,35 +623,109 @@ async function applyPaymentReversal(tx: Tx, config: Config, actor: Actor, rows: 
     } else {
       out.push(`${r.license_id}: no action (policy)`);
     }
+    // The payment also covered any licence that later replaced this one. A person decides what happens to it.
+    if (action === 'none') continue;
+    const later = await tx<{ id: string; license_id: string }[]>`
+      WITH RECURSIVE chain AS (
+        SELECT e.id, l.id AS license_id, e.status FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE e.replaces_license_id = ${r.license_id}
+        UNION SELECT e.id, l.id, e.status FROM chain c JOIN entitlements e ON e.replaces_license_id = c.license_id JOIN licenses l ON l.entitlement_id = e.id)
+      SELECT id, license_id FROM chain WHERE status = 'active'`;
+    for (const x of later) {
+      await tx`UPDATE entitlements SET review_required = true, review_reason = ${`${kind} ${ref} on replaced licence ${r.license_id}`} WHERE id = ${x.id}`;
+      await audit(tx, actor, { action: 'entitlement.review_required', resourceType: 'entitlement', resourceId: x.id, detail: { kind, ref, full, replaced: r.license_id } });
+      out.push(`${x.license_id}: flagged for review (replaced ${r.license_id})`);
+    }
   }
   return out;
 }
 
-async function handleRefund(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, charge: StripeCharge): Promise<string> {
+/** A paid order without a licence: held for review, or refunded before we processed it. */
+async function undeliveredOrder(tx: Tx, paymentIntentId: string | null, stripeInvoiceId: string | null, checkoutId?: string | null): Promise<{ id: string } | undefined> {
+  const [chk] = await tx<{ id: string }[]>`
+    SELECT id FROM checkouts WHERE status <> 'completed' AND (id = ${checkoutId ?? null} OR stripe_payment_ref IN (${paymentIntentId}, ${stripeInvoiceId})) LIMIT 1 FOR UPDATE`;
+  return chk;
+}
+
+/** The order behind a refund or dispute, also noted on the Stripe event being processed. */
+async function linkOrder(tx: Tx, actor: Actor, rows: PaidLicence[], held?: { id: string }): Promise<string | null> {
+  const [p] = held || !rows.length ? [] : await tx<{ checkout_id: string | null }[]>`
+    SELECT p.checkout_id FROM entitlements e JOIN purchase_lines pl ON pl.id = e.purchase_line_id JOIN purchases p ON p.id = pl.purchase_id WHERE e.id = ${rows[0]!.id}`;
+  const id = held?.id ?? p?.checkout_id ?? null;
+  if (id && actor.id) await tx`UPDATE stripe_events SET checkout_id = ${id} WHERE id = ${actor.id}`;
+  return id;
+}
+
+async function handleRefund(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, charge: { id?: string }): Promise<string> {
   const current = await stripe.request<StripeCharge>('GET', `/v1/charges/${charge.id}`);
+  const full = current.refunded || current.amount_refunded >= current.amount;
   return sql.begin(async (tx) => {
-    const { purchaseId, rows } = await entitlementsForPayment(tx, stripe, current.payment_intent);
+    const { purchaseId, stripeInvoiceId, rows } = await findPayment(tx, stripe, current.payment_intent);
     if (!rows.length) {
-      await audit(tx, actor, { action: 'stripe.refund_unmapped', outcome: 'failure', resourceType: 'charge', resourceId: charge.id });
-      return 'unmapped refund: flagged in audit for review';
+      // An order that was held, or refunded before we processed it: never deliver it afterwards.
+      const chk = await undeliveredOrder(tx, current.payment_intent, stripeInvoiceId, current.metadata?.repass_checkout_id);
+      if (!chk) return 'ignored: not a payment to this server';
+      await linkOrder(tx, actor, [], chk);
+      // Remembered so that a later failure of this refund is recognised as ours.
+      await tx`UPDATE checkouts SET stripe_payment_ref = coalesce(stripe_payment_ref, ${current.payment_intent}) WHERE id = ${chk.id}`;
+      if (!full) return `partial refund of undelivered order ${chk.id}`;
+      await tx`UPDATE checkouts SET status = 'failed', refunded_at = now() WHERE id = ${chk.id} AND status <> 'completed'`;
+      await clearAlerts(tx, actor, chk.id, 'refunded in Stripe');
+      return `undelivered order ${chk.id} refunded`;
     }
-    const full = current.refunded || current.amount_refunded >= current.amount;
+    await linkOrder(tx, actor, rows);
     if (purchaseId) await tx`UPDATE purchases SET status = ${full ? 'refunded' : 'partially_refunded'}, amount_refunded = ${current.amount_refunded} WHERE id = ${purchaseId}`;
-    return (await applyPaymentReversal(tx, config, actor, rows, 'refund', charge.id, full)).join('; ');
+    const note = await issueRefundRecord(tx, config, { purchaseId, stripeInvoiceId, chargeId: current.id, refundedTotal: current.amount_refunded, now: new Date() });
+    // The refund email already says which licence ends, so a second one would only repeat it.
+    const outcome = await applyPaymentReversal(tx, config, actor, rows, 'refund', current.id, full, !note);
+    if (note) {
+      const [c] = await tx<{ billing_email: string; display_name: string; organisation_name: string | null }[]>`SELECT billing_email, display_name, organisation_name FROM customers WHERE id = ${note.customerId}`;
+      const ended = await tx<{ id: string }[]>`SELECT l.id FROM licenses l JOIN entitlements e ON e.id = l.entitlement_id WHERE e.status = 'revoked' AND l.id IN ${tx(rows.map((r) => r.license_id))}`;
+      await audit(tx, actor, { action: 'refund.recorded', resourceType: 'invoice', resourceId: note.id, detail: { purchaseId, stripeInvoiceId, chargeId: current.id, amount: note.snapshot.total, currency: note.snapshot.currency, full } });
+      await enqueueEmail(tx, config, {
+        businessKey: `refund:${note.id}`, templateKey: 'refund_confirmation', to: c!.billing_email, invoiceId: note.id,
+        vars: { customerName: c!.organisation_name ?? c!.display_name, amount: money(note.snapshot.total, note.snapshot.currency), productSummary: note.snapshot.summary,
+          documentName: refundDocumentName(note.snapshot), invoiceNumber: note.number,
+          licenceText: ended.length ? `This ends licence ${ended.map((x) => x.id).join(', ')}. Please remove it from your computers or server.` : 'Your licence has not changed. We will contact you if it needs to.' },
+      });
+    }
+    return outcome.join('; ');
   });
 }
 
-async function handleDispute(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, dispute: StripeDispute, type: string): Promise<string> {
+/** The bank returned a refund: the customer does not have the money, although we said so. */
+async function handleRefundFailed(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, refundId: string): Promise<string> {
+  const r = await stripe.request<{ id: string; status: string; payment_intent: string | null }>('GET', `/v1/refunds/${refundId}`);
+  return sql.begin(async (tx) => {
+    const { rows, stripeInvoiceId } = await findPayment(tx, stripe, r.payment_intent);
+    const held = rows.length ? undefined : await undeliveredOrder(tx, r.payment_intent, stripeInvoiceId);
+    if (!rows.length && !held) return 'ignored: not a payment to this server';
+    const checkoutId = await linkOrder(tx, actor, rows, held);
+    await raiseAlert(tx, config, actor, { kind: 'refund_failed', subjectType: 'refund', subjectId: r.id, checkoutId, livemode: stripe.livemode,
+      summary: 'A refund did not reach the customer', action: `Stripe could not complete refund ${r.id} for payment ${r.payment_intent}. Arrange another way to pay the customer back, then resolve this alert.` });
+    return 'refund failed: operator alerted';
+  });
+}
+
+async function handleDispute(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, dispute: { id?: string }, type: string): Promise<string> {
   const current = await stripe.request<StripeDispute>('GET', `/v1/disputes/${dispute.id}`);
   return sql.begin(async (tx) => {
-    const { purchaseId, rows } = await entitlementsForPayment(tx, stripe, current.payment_intent);
-    if (!rows.length) return 'unmapped dispute';
+    const { purchaseId, stripeInvoiceId, rows } = await findPayment(tx, stripe, current.payment_intent);
+    const held = rows.length ? undefined : await undeliveredOrder(tx, current.payment_intent, stripeInvoiceId);
+    if (!rows.length && !held) return 'ignored: not a payment to this server';
+    const checkoutId = await linkOrder(tx, actor, rows, held);
     if (type === 'charge.dispute.closed') {
       // Never auto-unrevoke: a won dispute is flagged so support can reverse deliberately.
       for (const r of rows) await tx`UPDATE entitlements SET review_required = true, review_reason = ${`dispute ${current.id} closed: ${current.status}`} WHERE id = ${r.id}`;
+      // The money came back to us, so the payment stands again.
+      if (purchaseId && ['won', 'warning_closed'].includes(current.status)) await tx`UPDATE purchases SET status = CASE WHEN amount_refunded > 0 THEN 'partially_refunded' ELSE 'completed' END WHERE id = ${purchaseId} AND status = 'disputed'`;
+      await clearAlerts(tx, actor, current.id, `closed: ${current.status}`);
       return `dispute closed (${current.status}); flagged for review`;
     }
+    await raiseAlert(tx, config, actor, { kind: 'dispute_opened', subjectType: 'dispute', subjectId: current.id, checkoutId, livemode: stripe.livemode,
+      summary: `A customer disputed a payment (${current.reason.replace(/_/g, ' ')})`, dueAt: fromUnixSeconds(current.evidence_details?.due_by ?? null),
+      action: `Answer dispute ${current.id} in the Stripe dashboard, or accept it. ${held ? `Order ${held.id} was not delivered.` : `Licences affected: ${rows.map((r) => r.license_id).join(', ')}.`}` });
     if (purchaseId) await tx`UPDATE purchases SET status = 'disputed' WHERE id = ${purchaseId}`;
+    if (held) return `undelivered order ${held.id} disputed: operator alerted`;
     return (await applyPaymentReversal(tx, config, actor, rows, 'dispute', current.id, true)).join('; ');
   });
 }
@@ -605,12 +738,20 @@ async function handleDispute(sql: Sql, config: Config, stripe: StripeClient, act
 export async function reconcileCheckouts(sql: Sql, config: Config, stripe: StripeClient, limit = 5, now = new Date()): Promise<string[]> {
   const rows = await sql<{ id: string; stripe_checkout_session_id: string }[]>`
     SELECT id, stripe_checkout_session_id FROM checkouts
-    WHERE status IN ('open', 'awaiting_payment') AND stripe_checkout_session_id IS NOT NULL AND created_at < ${new Date(now.getTime() - 10 * 60_000)}
+    WHERE status IN ('open', 'awaiting_payment') AND livemode = ${stripe.livemode} AND stripe_checkout_session_id IS NOT NULL AND created_at < ${new Date(now.getTime() - 10 * 60_000)}
     ORDER BY updated_at LIMIT ${limit}`;
   const out: string[] = [];
+  const actor = stripeActor('reconcile');
   for (const r of rows) {
     await sql`UPDATE checkouts SET updated_at = now() WHERE id = ${r.id}`;
-    out.push(`${r.id}: ${await handleCheckoutSession(sql, config, stripe, stripeActor('reconcile'), r.stripe_checkout_session_id, now)}`);
+    const outcome = await handleCheckoutSession(sql, config, stripe, actor, r.stripe_checkout_session_id, now);
+    out.push(`${r.id}: ${outcome}`);
+    // Delivered here, with no event from Stripe at all: every buyer is waiting ten minutes for this.
+    if (outcome.startsWith('fulfilled')) {
+      const seen = await sql`SELECT 1 FROM stripe_events WHERE object_id = ${r.stripe_checkout_session_id} LIMIT 1`;
+      if (!seen.length) await raiseAlert(sql, config, actor, { kind: 'webhooks_not_arriving', subjectType: 'webhook', subjectId: 'stripe', livemode: stripe.livemode,
+        summary: 'Stripe is not telling this server about payments', action: `Order ${r.id} was delivered late by the regular check. Compare the webhook endpoint, its mode and its signing secret in Stripe with this server.` });
+    }
   }
   return out;
 }
@@ -618,7 +759,7 @@ export async function reconcileCheckouts(sql: Sql, config: Config, stripe: Strip
 /** Re-sync live subscriptions and apply any paid-but-unapplied latest invoice. */
 export async function reconcileSubscriptions(sql: Sql, config: Config, stripe: StripeClient, limit = 5): Promise<string[]> {
   const rows = await sql<{ stripe_subscription_id: string }[]>`
-    SELECT stripe_subscription_id FROM subscriptions WHERE status NOT IN ('canceled', 'incomplete_expired')
+    SELECT stripe_subscription_id FROM subscriptions WHERE status NOT IN ('canceled', 'incomplete_expired') AND livemode = ${stripe.livemode}
     ORDER BY stripe_state_at NULLS FIRST LIMIT ${limit}`;
   const out: string[] = [];
   for (const r of rows) {
@@ -630,14 +771,27 @@ export async function reconcileSubscriptions(sql: Sql, config: Config, stripe: S
   return out;
 }
 
-/** Pull recent events from the Stripe Events API (authenticated by our key) to backfill gaps. */
-export async function backfillEvents(sql: Sql, stripe: StripeClient, actor: Actor, sinceSeconds: number): Promise<{ fetched: number; stored: number }> {
+/**
+ * Pull recent events from the Stripe Events API (authenticated by our key) to backfill gaps.
+ * One call reads up to 500; pass the returned `next` as `after` to carry on from there.
+ */
+export async function backfillEvents(sql: Sql, stripe: StripeClient, actor: Actor, sinceSeconds: number, startAfter?: string | null): Promise<{ fetched: number; stored: number; next: string | null }> {
   requirePermission(actor, 'webhooks:reconcile');
-  const list = await stripe.request<{ data: VerifiedStripeEvent[] }>('GET', '/v1/events', { created: { gte: sinceSeconds }, limit: 100, types: [...HANDLED] });
+  let fetched = 0;
   let stored = 0;
-  for (const ev of list.data ?? []) if ((await storeEvent(sql, ev)).status === 'stored') stored++;
-  await audit(sql, actor, { action: 'stripe.events_backfilled', detail: { since: sinceSeconds, fetched: list.data?.length ?? 0, stored } });
-  return { fetched: list.data?.length ?? 0, stored };
+  let after = startAfter || undefined;
+  if (after && !/^evt_\w+$/.test(after)) throw invalid('after must be a Stripe event id (evt_…)');
+  let more = true;
+  // Newest first, 100 a page. Other projects share the account, so one page may hold none of ours.
+  for (let page = 0; more && page < 5; page++) {
+    const list = await stripe.request<{ data: VerifiedStripeEvent[]; has_more?: boolean }>('GET', '/v1/events', { created: { gte: sinceSeconds }, limit: 100, types: [...HANDLED], ...(after ? { starting_after: after } : {}) });
+    for (const ev of list.data ?? []) if ((await storeEvent(sql, ev)).status === 'stored') stored++;
+    fetched += list.data?.length ?? 0;
+    after = list.data?.at(-1)?.id;
+    more = Boolean(list.has_more && after);
+  }
+  await audit(sql, actor, { action: 'stripe.events_backfilled', detail: { since: sinceSeconds, after: startAfter ?? null, fetched, stored, next: more ? after! : null } });
+  return { fetched, stored, next: more ? after! : null };
 }
 
 export async function replayStripeEvent(sql: Sql, actor: Actor, eventId: string) {
@@ -658,7 +812,7 @@ export async function listStripeEvents(db: Db, opts: { status?: string; type?: s
 
 /** Customer Portal session for self-service billing (payment methods, cancel, invoices). */
 export async function createBillingPortalSession(sql: Sql, config: Config, stripe: StripeClient, customerId: string): Promise<string> {
-  const [c] = await sql<{ stripe_customer_id: string | null }[]>`SELECT stripe_customer_id FROM customers WHERE id = ${customerId}`;
+  const [c] = await sql<{ stripe_customer_id: string }[]>`SELECT stripe_customer_id FROM stripe_customers WHERE customer_id = ${customerId} AND livemode = ${stripe.livemode}`;
   if (!c?.stripe_customer_id) throw new AppError('precondition_failed', 'No billing account exists for this customer yet');
   try {
     const s = await stripe.request<{ url: string }>('POST', '/v1/billing_portal/sessions', { customer: c.stripe_customer_id, return_url: new URL('/portal', config.publicBaseUrl).toString() }, `repass-portal-${customerId}-${Math.floor(Date.now() / 60_000)}`);

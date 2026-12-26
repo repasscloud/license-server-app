@@ -2,8 +2,17 @@
 import type { Child, FC } from 'hono/jsx';
 import { SiteFooter } from './footer.tsx';
 import { APP_ASSET_VERSION } from './assets.ts';
+import type { Permission } from '../auth/permissions.ts';
 
-export const Layout: FC<{ title: string; controls?: Child; indexable?: boolean; description?: string; canonical?: string; image?: string; realm: 'admin' | 'customer' | 'public'; who?: string | null; csrf?: string; flash?: { kind: 'ok' | 'err'; text: string } | null; children?: Child }> = (p) => (
+/** Admin pages by task. A link is shown only to administrators who may open the page. */
+const ADMIN_NAV: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, string, Permission?]>]> = [
+  ['Today', [['/admin', 'Overview']]],
+  ['Catalogue', [['/admin/products', 'Products', 'products:read'], ['/admin/offers', 'Offers', 'products:read'], ['/admin/catalogue/imports', 'Import', 'products:write']]],
+  ['Sales', [['/admin/orders', 'Orders', 'checkouts:read'], ['/admin/customers', 'Customers', 'customers:read'], ['/admin/licenses', 'Licences', 'licenses:read']]],
+  ['System', [['/admin/billing', 'Payments', 'webhooks:read'], ['/admin/email', 'Email', 'email:read'], ['/admin/keys', 'Signing keys', 'signing_keys:read_public'], ['/admin/access', 'Access'], ['/admin/audit', 'Audit', 'audit:read']]],
+];
+
+export const Layout: FC<{ title: string; controls?: Child; indexable?: boolean; description?: string; canonical?: string; image?: string; realm: 'admin' | 'customer' | 'public'; who?: string | null; csrf?: string; can?: (permission: Permission) => boolean; flash?: { kind: 'ok' | 'err'; text: string } | null; children?: Child }> = (p) => (
   <html lang="en">
     <head>
       <meta charset="utf-8" />
@@ -11,25 +20,25 @@ export const Layout: FC<{ title: string; controls?: Child; indexable?: boolean; 
       <meta name="robots" content={p.indexable ? 'index,follow' : 'noindex,nofollow'} />
       {p.description ? <meta name="description" content={p.description.slice(0, 300)} /> : null}
       {p.canonical ? <link rel="canonical" href={p.canonical} /> : null}
-      {p.indexable ? <><meta property="og:title" content={`${p.title} · RePass Cloud`} /><meta property="og:type" content="website" />{p.canonical ? <meta property="og:url" content={p.canonical} /> : null}{p.description ? <meta property="og:description" content={p.description.slice(0, 300)} /> : null}{p.image ? <meta property="og:image" content={p.image} /> : null}</> : null}
+      {p.indexable ? <><meta property="og:title" content={`${p.title} · RePass Cloud`} /><meta property="og:type" content="website" />{p.canonical ? <meta property="og:url" content={p.canonical} /> : null}{p.description ? <meta property="og:description" content={p.description.slice(0, 300)} /> : null}{p.image ? <><meta property="og:image" content={p.image} /><meta name="twitter:card" content="summary" /></>
+        : p.canonical ? <><meta property="og:image" content={new URL('/assets/social.png', p.canonical).href} /><meta property="og:image:width" content="1200" /><meta property="og:image:height" content="630" /><meta property="og:image:alt" content="RePass Cloud: software and licences" /><meta name="twitter:card" content="summary_large_image" /></> : null}</> : null}
       <meta name="color-scheme" content="light dark" />
       <link rel="icon" href="/assets/brand.svg" type="image/svg+xml" />
-      <title>{p.title} · RePassCloud Licensing</title>
+      <title>{p.title} · RePass Cloud</title>
       <link rel="stylesheet" href={`/assets/app.css?v=${APP_ASSET_VERSION}`} />
       <script src={`/assets/app.js?v=${APP_ASSET_VERSION}`}></script>
     </head>
     <body class={`realm-${p.realm}`}><a class="skip-link" href="#main">Skip to content</a>
       <header class="top">
-        <a class="brand" href={p.realm === 'admin' ? '/admin' : '/store'}><img src="/assets/brand.svg" alt="" width="36" height="36" /><span>RePass Cloud<small>{p.realm === 'admin' ? 'Administration' : p.realm === 'customer' ? 'Customer portal' : 'Software & licensing'}</small></span></a>
+        <a class="brand" href={p.realm === 'admin' ? '/admin' : '/'}><img src="/assets/brand.svg" alt="" width="36" height="36" /><span>RePass Cloud<small>{p.realm === 'admin' ? 'Administration' : p.realm === 'customer' ? 'Customer portal' : 'Software & licensing'}</small></span></a>
         {p.realm === 'admin' && p.who ? (
           <nav aria-label="Admin">
-            <a href="/admin">Overview</a><a href="/admin/products">Products</a><a href="/admin/offers">Offers</a><a href="/admin/customers">Customers</a>
-            <a href="/admin/licenses">Licences</a><a href="/admin/keys">Signing keys</a><a href="/admin/billing">Billing</a><a href="/admin/email">Email</a>
-            <a href="/admin/access">Access</a><a href="/admin/audit">Audit</a>
+            {ADMIN_NAV.map(([group, links]) => { const mine = links.filter(([, , need]) => !need || !p.can || p.can(need));
+              return mine.length ? <div class="nav-group"><span>{group}</span>{mine.map(([href, label]) => <a href={href}>{label}</a>)}</div> : null; })}
           </nav>
         ) : null}
         {p.realm === 'customer' && p.who ? (<nav aria-label="Portal"><a href="/portal">My licences</a><a href="/store">Store</a></nav>) : null}
-        {p.realm === 'public' ? (<nav aria-label="Site"><a href="/store">Store</a><a href="/portal">Customer portal</a></nav>) : null}
+        {p.realm === 'public' ? (<nav aria-label="Site"><a href="/store">Software</a><a href="/portal">Manage my licences</a></nav>) : null}
         {p.controls}
         <div class="account-controls">
           {p.who ? <><span class="who">{p.who}</span><form class="signout-form" method="post" action={p.realm === 'admin' ? '/admin/logout' : '/portal/logout'}>
@@ -52,7 +61,7 @@ export const Csrf: FC<{ token: string }> = ({ token }) => <input type="hidden" n
 export const Badge: FC<{ v: string }> = ({ v }) => {
   const ok = ['active', 'synced', 'published', 'completed', 'processed', 'sent', 'delivered', 'done', 'shipped', 'success', 'applied', 'created'];
   const bad = ['revoked', 'failed', 'dead', 'compromised', 'drifted', 'disabled', 'denied', 'failure', 'bounced', 'expired', 'error'];
-  return <span class={`badge ${ok.includes(v) ? 'ok' : bad.includes(v) ? 'bad' : 'warn'}`}>{v}</span>;
+  return <span class={`badge ${ok.includes(v) ? 'ok' : bad.includes(v) ? 'bad' : 'warn'}`}>{v.replace(/_/g, ' ')}</span>;
 };
 
 export const fmt = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC') : '—');

@@ -19,6 +19,7 @@ import {
   LicensingRefusal,
   loadLicenseContext,
   normaliseActivationKey,
+  protocolOf,
   signActivationCertificate,
   signLicense,
   transferStatus,
@@ -145,7 +146,8 @@ export async function activate(sql: Sql, config: Config, actor: Actor, body: Act
     return await sql.begin(async (tx) => {
       // Serialise all seat work for this licence.
       const ctx = await loadLicenseContext(tx, licenseId, true);
-      if (!ctx) throw new MachineError('invalid_key');
+      // Offline licences are not part of this API: they answer exactly like an unknown key or licence.
+      if (!ctx || !protocolOf(ctx.policy).activation) throw new MachineError('invalid_key');
       checkProduct(ctx, body.productId, body.majorVersion);
       if (ctx.status === 'revoked') throw new MachineError('revoked');
       if (ctx.expiresAt && ctx.expiresAt <= now) throw new MachineError('subscription_expired');
@@ -223,7 +225,7 @@ export async function renew(sql: Sql, config: Config, actor: Actor, licenseId: s
   try {
     return await sql.begin(async (tx) => {
       const ctx = await loadLicenseContext(tx, licenseId, true);
-      if (!ctx) throw new MachineError('not_found');
+      if (!ctx || !protocolOf(ctx.policy).activation) throw new MachineError('not_found');
       checkProduct(ctx, body.productId, body.majorVersion);
       if (ctx.status === 'revoked') throw new MachineError('revoked');
       let activationEnvelope: Envelope | null = null;
@@ -255,7 +257,7 @@ export async function deactivate(sql: Sql, config: Config, actor: Actor, activat
       const [pre] = await tx<{ license_id: string }[]>`SELECT license_id FROM activations WHERE id = ${activationId}`;
       if (!pre) throw new MachineError('not_found');
       const ctx = await loadLicenseContext(tx, pre.license_id, true);
-      if (!ctx) throw new MachineError('not_found');
+      if (!ctx || !protocolOf(ctx.policy).activation) throw new MachineError('not_found');
       checkProduct(ctx, body.productId, body.majorVersion);
       const a = await verifyActivationCredentials(tx, config, pre.license_id, activationId, body.deviceId, body.clientSecret);
       if (a.status !== 'active') throw new MachineError('activation_inactive');

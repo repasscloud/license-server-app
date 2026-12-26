@@ -205,6 +205,18 @@ describe('admin presentation refinements', () => {
     expect((await limited.request('/admin/audit/export.json')).status).toBe(403);
     expect((await limited.request('/admin/audit/1')).status).toBe(403);
   });
+  it('shows each administrator only the pages their role allows, as the API does', async () => {
+    await sql`INSERT INTO admin_users (id, email, display_name, totp_enrolled_at) VALUES ('adm_cat', 'cat@example.test', 'Catalogue', now())`;
+    await sql`INSERT INTO admin_user_roles (admin_user_id, role_id) VALUES ('adm_cat', 'catalogue_manager')`;
+    const session = newOpaqueToken();
+    await sql`INSERT INTO auth_sessions (id_hash, realm, subject_id, state, mfa_at, expires_at, idle_expires_at, ip_hash) VALUES (${await hmac(loadConfig(env).secret('AUTH_PEPPER'), 'session/v1', session)}, 'admin', 'adm_cat', 'active', now(), now()+interval '1 hour', now()+interval '1 hour', 'x')`;
+    const cat = new Client(env); cat.cookies.set('rp_adm', session);
+    for (const path of ['/admin/customers', '/admin/customers/cus_x', '/admin/licenses', '/admin/licenses/lic_x', '/admin/orders', '/admin/orders/chk_x', '/admin/billing', '/admin/email', '/admin/invoices/x.pdf']) expect((await cat.request(path)).status, path).toBe(403);
+    for (const path of ['/admin/products', '/admin/offers', '/admin/keys', '/admin/audit', '/admin/access']) expect((await cat.request(path)).status, path).toBe(200);
+    const home = await (await cat.request('/admin')).text();
+    expect(home).toContain('href="/admin/offers"');
+    expect(home).not.toMatch(/href="\/admin\/(customers|licenses|orders|billing|email)/);
+  });
   it('opens public keys on a dedicated detail surface with copy support', async () => {
     const html = await (await ui.request('/admin/keys')).text();
     expect(html).toContain('data-dialog-open="public-key-ui-ed25519-2026"');
