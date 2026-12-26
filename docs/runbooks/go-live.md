@@ -1,8 +1,8 @@
 # Go-live checklist
 
-The order matters. Commands are for zsh on a Mac, with the Keychain names from [deployment.md](deployment.md). Nothing here has been run against production.
+The order matters. Commands are for zsh on a Mac, with the Keychain names from [deployment.md](deployment.md).
 
-Production already runs the October release (database version 0008). This release adds migrations 0009 to 0012. On a copy of that version's database they kept every licence unchanged.
+Production runs 1.0.0-rc.2 on a new, empty database, in Stripe test mode, and serves as the test site until launch. Merging to `main` does not deploy: use the **Deploy** workflow or `wrangler deploy`.
 
 ## 1. Staging
 
