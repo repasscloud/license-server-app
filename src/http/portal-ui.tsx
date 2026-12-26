@@ -7,26 +7,23 @@
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
 import type { Db } from '../db/client.ts';
-import { AppError, notFound } from '../lib/errors.ts';
+import { AppError } from '../lib/errors.ts';
+import { BILLING, MANAGERS, requireMembership, type Role } from '../services/access.ts';
 import type { Actor } from '../services/actor.ts';
 import { createBillingPortalSession } from '../services/billing.ts';
 import { selectionUrl, storefront } from './storefront.tsx';
 import { createCheckout, getCheckoutStatus } from '../services/checkout.ts';
 import { addMember, listCustomerEntitlements, removeMember } from '../services/customers.ts';
-import { consumeLoginLink, logout, requestLogin } from '../services/human-auth.ts';
+import { assertCodeShape, beginTotpEnrolment, consumeLoginLink, logout, requestLogin, totpEnrolled, verifyTotpCode } from '../services/human-auth.ts';
 import { getInvoice, invoiceNumber, listInvoices, renderInvoicePdf } from '../services/invoices.ts';
 import * as licensing from '../services/licensing.ts';
 import { listUndeliveredOrders } from '../services/orders.ts';
 import { OrderCancelled, OrderStatus, Problem } from '../views/storefront.tsx';
 import { BillingAction } from '../views/billing.tsx';
 import { Csrf, Layout, money } from '../views/layout.tsx';
-import { Invoices, LicenceCard, PendingOrders, People, PrivacyNote, ROLE_TEXT, type PortalDevice, type PortalLicence } from '../views/portal.tsx';
+import { AuthenticatorForm, Invoices, LicenceCard, PendingOrders, People, PrivacyNote, ROLE_TEXT, type PortalDevice, type PortalLicence } from '../views/portal.tsx';
 import { type AppEnv, type Ctx, kickEmailDispatch, logError, pdfResponse, toAppError } from './context.ts';
 import { buyerHash, clearSessionCookie, csrfGuard, formData, loadSession, setSessionCookie } from './session.ts';
-
-type Role = 'owner' | 'admin' | 'billing' | 'member';
-const MANAGE: Role[] = ['owner', 'admin'];
-const BILLING: Role[] = ['owner', 'admin', 'billing'];
 
 export const portalUi = new Hono<AppEnv>();
 portalUi.use('*', csrfGuard('customer'));
@@ -62,14 +59,14 @@ portalUi.post('/auth/verify', async (c) => {
   try {
     const r = await consumeLoginLink(c.get('deps').sql, c.get('deps').config, 'customer', f.token ?? '', c.get('ipHash'));
     setSessionCookie(c, 'customer', r.sessionToken, 12 * 3600);
-    return c.redirect(r.redirect, 303);
+    return c.redirect(r.state === 'pending_mfa' ? mfaUrl(r.redirect) : r.redirect, 303);
   } catch (e) {
     return page(c, 'Sign-in failed', <p><a href="/portal/login">Request a new link</a></p>, { kind: 'err', text: toAppError(e).message }, 401);
   }
 });
 
 portalUi.post('/logout', async (c) => {
-  const s = await loadSession(c, 'customer');
+  const s = await loadSession(c, 'customer', { pending: true });
   await logout(c.get('deps').sql, c.get('deps').config, 'customer', s?.token);
   clearSessionCookie(c, 'customer');
   return c.redirect('/portal/login', 303);
@@ -78,16 +75,44 @@ portalUi.post('/logout', async (c) => {
 portalUi.use('*', async (c, next) => {
   const path = new URL(c.req.url).pathname;
   if (['/portal/login', '/portal/auth/verify', '/portal/logout'].includes(path)) return next();
-  const s = await loadSession(c, 'customer');
-  if (!s) return c.redirect(`/portal/login?next=${encodeURIComponent(path)}`, 303);
+  const s = await loadSession(c, 'customer', { pending: true });
+  // Keep the query: an invitation link carries its token there.
+  const here = path + new URL(c.req.url).search;
+  if (!s) return c.redirect(`/portal/login?next=${encodeURIComponent(here)}`, 303);
+  if (s.state !== 'active' && path !== '/portal/mfa') return c.redirect(mfaUrl(here), 303);
   const [u] = await c.get('deps').sql<{ email: string; status: string }[]>`SELECT email, status FROM portal_users WHERE id = ${s.subjectId}`;
   if (!u || u.status !== 'active') {
     clearSessionCookie(c, 'customer');
     return c.redirect('/portal/login', 303);
   }
-  const actor: Actor = { type: 'customer', id: s.subjectId, label: u.email, requestId: c.get('requestId'), ipHash: c.get('ipHash') };
+  const actor: Actor = { type: 'customer', id: s.subjectId, label: u.email, requestId: c.get('requestId'), ipHash: c.get('ipHash'), mfaAt: s.mfaAt, partnersOff: !c.get('deps').config.partnersEnabled };
   c.set('actor', actor);
   await next();
+});
+
+/** Only ever back into the portal. */
+const safeNext = (n: string | undefined) => (n && /^\/portal(\/|\?|$)/.test(n) && !/[\r\n\\]/.test(n) && !n.startsWith('/portal/mfa') ? n : '/portal');
+const mfaUrl = (next: string) => (safeNext(next) === '/portal' ? '/portal/mfa' : `/portal/mfa?next=${encodeURIComponent(next)}`);
+
+async function mfaPage(c: Ctx, error?: string) {
+  const { sql, config } = c.get('deps');
+  const s = (await loadSession(c, 'customer', { pending: true }))!;
+  const enrolled = await totpEnrolled(sql, 'customer', s.subjectId);
+  const setup = enrolled ? null : await beginTotpEnrolment(sql, config, s, { fresh: !error });
+  return page(c, enrolled ? 'Authenticator code' : 'Set up an authenticator', <AuthenticatorForm csrf={c.get('csrf')} next={safeNext(c.req.query('next'))} setup={setup} supportEmail={config.supportEmail} />, error ? { kind: 'err', text: error } : null, error ? 401 : 200);
+}
+portalUi.get('/mfa', (c) => mfaPage(c));
+portalUi.post('/mfa', async (c) => {
+  const f = await formData(c);
+  const s = (await loadSession(c, 'customer', { pending: true }))!;
+  try {
+    await verifyTotpCode(c.get('deps').sql, c.get('deps').config, s, assertCodeShape(f.code), c.get('ipHash'));
+    return c.redirect(safeNext(c.req.query('next')), 303);
+  } catch (e) {
+    const ae = toAppError(e);
+    if (ae.status >= 500) logError(c, e);
+    return mfaPage(c, ae.message);
+  }
 });
 
 async function memberships(db: Db, userId: string, livemode: boolean) {
@@ -95,21 +120,6 @@ async function memberships(db: Db, userId: string, livemode: boolean) {
     SELECT m.customer_id, m.role, c.display_name, c.organisation_name, c.kind, s.stripe_customer_id FROM customer_members m JOIN customers c ON c.id = m.customer_id
     LEFT JOIN stripe_customers s ON s.customer_id = c.id AND s.livemode = ${livemode}
     WHERE m.portal_user_id = ${userId} AND c.status = 'active' ORDER BY c.created_at`;
-}
-
-/** Authorise access to a licence through customer membership. 404 when not permitted. */
-async function licenceAccess(c: Ctx, licenseId: string, roles: Role[]): Promise<string> {
-  const [r] = await c.get('deps').sql<{ customer_id: string; role: Role }[]>`
-    SELECT e.customer_id, m.role FROM licenses l JOIN entitlements e ON e.id = l.entitlement_id
-    JOIN customer_members m ON m.customer_id = e.customer_id AND m.portal_user_id = ${c.get('actor').id}
-    WHERE l.id = ${licenseId}`;
-  if (!r || !roles.includes(r.role)) throw notFound('Licence');
-  return r.customer_id;
-}
-
-async function customerAccess(c: Ctx, customerId: string, roles: Role[]) {
-  const [r] = await c.get('deps').sql<{ role: Role }[]>`SELECT role FROM customer_members WHERE customer_id = ${customerId} AND portal_user_id = ${c.get('actor').id}`;
-  if (!r || !roles.includes(r.role)) throw notFound('Customer');
 }
 
 function guarded(fn: (c: Ctx, f: Record<string, string>) => Promise<Response>) {
@@ -139,7 +149,7 @@ portalUi.get('/', async (c) => {
       WHERE e.customer_id = ${m.customer_id} AND a.status = 'active' ORDER BY a.activated_at`;
     const transfer: Record<string, Awaited<ReturnType<typeof licensing.transferStatus>>> = {};
     for (const e of ents) if (e.activation_model === 'device_seats') transfer[e.license_id] = await licensing.transferStatus(sql, e.license_id);
-    const manage = MANAGE.includes(m.role);
+    const manage = MANAGERS.includes(m.role);
     const billing = BILLING.includes(m.role);
     const members = manage ? await sql<{ portal_user_id: string; email: string; role: string }[]>`SELECT m.portal_user_id, u.email, m.role FROM customer_members m JOIN portal_users u ON u.id = m.portal_user_id WHERE m.customer_id = ${m.customer_id} ORDER BY m.role = 'owner' DESC, u.email` : [];
     const invoices = billing ? await listInvoices(sql, m.customer_id) : [];
@@ -168,30 +178,23 @@ portalUi.get('/', async (c) => {
 });
 
 portalUi.get('/licenses/:id/file', guarded(async (c) => {
-  await licenceAccess(c, c.req.param('id')!, ['owner', 'admin', 'billing', 'member']);
   const f = await licensing.licenseFileForDownload(c.get('deps').sql, c.get('deps').config, c.get('actor'), c.req.param('id')!);
   c.header('Content-Disposition', `attachment; filename="${f.fileName}"`);
   return c.json(f.envelope);
 }));
 
 portalUi.post('/licenses/:id/reveal-key', guarded(async (c) => {
-  await licenceAccess(c, c.req.param('id')!, MANAGE);
   const key = await licensing.revealActivationKey(c.get('deps').sql, c.get('deps').config, c.get('actor'), c.req.param('id')!);
   if (!key) return back(c, 'This key can no longer be revealed. Rotate it to get a new key.', 'err');
   return page(c, 'Activation key', <div class="card"><h1>Activation key</h1><p>Shown once — store it safely. Anyone with this key can activate your licence.</p><code class="secret">{key}</code><p><a href="/portal">Back</a></p></div>);
 }));
 
 portalUi.post('/licenses/:id/rotate-key', guarded(async (c) => {
-  const customerId = await licenceAccess(c, c.req.param('id')!, MANAGE);
   const r = await licensing.rotateActivationKey(c.get('deps').sql, c.get('deps').config, c.get('actor'), c.req.param('id')!);
-  void customerId;
   return page(c, 'New activation key', <div class="card"><h1>New activation key</h1><p>The previous key no longer works. Devices already activated keep working. This key is shown once.</p><code class="secret">{r.activationKey}</code><p><a href="/portal">Back</a></p></div>);
 }));
 
 portalUi.post('/activations/:id/release', guarded(async (c) => {
-  const [a] = await c.get('deps').sql<{ license_id: string }[]>`SELECT license_id FROM activations WHERE id = ${c.req.param('id')!}`;
-  if (!a) throw notFound('Activation');
-  await licenceAccess(c, a.license_id, MANAGE);
   await licensing.releaseActivation(c.get('deps').sql, c.get('actor'), c.req.param('id')!, 'portal', c.get('deps').config);
   return back(c, 'Device released. An offline device learns about this the next time it renews.');
 }));
@@ -201,7 +204,7 @@ portalUi.get('/invoices/:file', async (c) => {
   const { sql, config } = c.get('deps');
   try {
     const inv = await getInvoice(sql, id);
-    await customerAccess(c, inv.customer_id, BILLING);
+    await requireMembership(sql, c.get('actor'), inv.customer_id, BILLING);
     return pdfResponse(renderInvoicePdf(config, inv), `${invoiceNumber(config, inv.number, inv.livemode)}.pdf`);
   } catch {
     return back(c, 'Invoice not found', 'err');
@@ -209,20 +212,17 @@ portalUi.get('/invoices/:file', async (c) => {
 });
 
 portalUi.post('/customers/:id/billing', guarded(async (c) => {
-  await customerAccess(c, c.req.param('id')!, BILLING);
-  const url = await createBillingPortalSession(c.get('deps').sql, c.get('deps').config, c.get('deps').stripe, c.req.param('id')!);
+  const url = await createBillingPortalSession(c.get('deps').sql, c.get('deps').config, c.get('deps').stripe, c.get('actor'), c.req.param('id')!);
   return c.redirect(url, 303);
 }));
 
 portalUi.post('/customers/:id/members', guarded(async (c, f) => {
-  await customerAccess(c, c.req.param('id')!, MANAGE);
   if (!['member', 'billing', 'admin'].includes(f.role ?? '')) throw new AppError('validation_failed', 'Invalid role');
   await addMember(c.get('deps').sql, c.get('actor'), c.req.param('id')!, f.email ?? '', f.role as 'member', c.get('deps').config);
   return back(c, 'Access granted. They can sign in with their email address.');
 }));
 
 portalUi.post('/customers/:id/members/:userId/remove', guarded(async (c) => {
-  await customerAccess(c, c.req.param('id')!, MANAGE);
   await removeMember(c.get('deps').sql, c.get('actor'), c.req.param('id')!, c.req.param('userId')!);
   return back(c, 'Access removed');
 }));

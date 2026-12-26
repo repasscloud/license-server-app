@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { Db, Sql, Tx } from '../db/client.ts';
 import { AppError, conflict, notFound } from '../lib/errors.ts';
 import { newId } from '../lib/ids.ts';
+import { MANAGERS, requireMembership } from './access.ts';
 import { requirePermission, type Actor } from './actor.ts';
 import { audit } from './audit.ts';
 import { enqueueEmail } from './email.ts';
@@ -134,6 +135,7 @@ export async function ensurePortalUser(db: Db, rawEmail: string): Promise<string
 export async function addMember(sql: Sql, actor: Actor, customerId: string, rawEmail: string, role: 'admin' | 'billing' | 'member', config?: Config) {
   if (actor.type !== 'customer') requirePermission(actor, 'customers:write');
   return sql.begin(async (tx) => {
+    if (actor.type === 'customer') await requireMembership(tx, actor, customerId, MANAGERS);
     const [c] = await tx<{ display_name: string; organisation_name: string | null }[]>`SELECT display_name, organisation_name FROM customers WHERE id = ${customerId}`;
     if (!c) throw notFound('Customer');
     const userId = await ensurePortalUser(tx, rawEmail);
@@ -151,6 +153,7 @@ export async function addMember(sql: Sql, actor: Actor, customerId: string, rawE
 export async function removeMember(sql: Sql, actor: Actor, customerId: string, portalUserId: string) {
   if (actor.type !== 'customer') requirePermission(actor, 'customers:write');
   return sql.begin(async (tx) => {
+    if (actor.type === 'customer') await requireMembership(tx, actor, customerId, MANAGERS);
     const owners = await tx<{ portal_user_id: string }[]>`SELECT portal_user_id FROM customer_members WHERE customer_id = ${customerId} AND role = 'owner' FOR UPDATE`;
     if (owners.length === 1 && owners[0]!.portal_user_id === portalUserId) throw conflict('Cannot remove the last owner');
     await tx`DELETE FROM customer_members WHERE customer_id = ${customerId} AND portal_user_id = ${portalUserId}`;
@@ -162,8 +165,8 @@ export async function getCustomer(db: Db, id: string) {
   const [c] = await db<{ id: string; kind: string; display_name: string; organisation_name: string | null; billing_email: string; tax_id: string | null; country: string | null; marketing_consent: boolean; status: string; created_at: Date }[]>`
     SELECT id, kind, display_name, organisation_name, billing_email, tax_id, country, marketing_consent, marketing_consent_at, status, created_at, updated_at FROM customers WHERE id = ${id}`;
   if (!c) throw notFound('Customer');
-  const members = await db<{ portal_user_id: string; email: string; role: string; email_verified_at: Date | null }[]>`
-    SELECT m.portal_user_id, u.email, m.role, u.email_verified_at FROM customer_members m JOIN portal_users u ON u.id = m.portal_user_id
+  const members = await db<{ portal_user_id: string; email: string; role: string; email_verified_at: Date | null; mfa: boolean }[]>`
+    SELECT m.portal_user_id, u.email, m.role, u.email_verified_at, u.totp_enrolled_at IS NOT NULL AS mfa FROM customer_members m JOIN portal_users u ON u.id = m.portal_user_id
     WHERE m.customer_id = ${id} ORDER BY m.created_at`;
   const stripeCustomers = await db<{ livemode: boolean; stripe_customer_id: string }[]>`SELECT livemode, stripe_customer_id FROM stripe_customers WHERE customer_id = ${id} ORDER BY livemode DESC`;
   return { ...c, members, stripeCustomers };

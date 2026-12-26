@@ -38,3 +38,11 @@ export async function lastEmail(sql: Sql, config: Config, template: string): Pro
   return JSON.parse(decodeUtf8(await openCompact(config.appDataKeys, toBytes(r.payload_ciphertext), r.payload_key_version, appDataAad('email-outbox', r.id))));
 }
 export const tokenIn = (url: string) => new URL(url).searchParams.get('token')!;
+/** Mark a licence as supplied by a partner. Only an insert can do this in real use, so the guard is lifted briefly. */
+export async function supply(sql: Sql, licenseId: string, partnerId: string): Promise<void> {
+  await sql.begin(async (tx) => {
+    await tx`ALTER TABLE entitlements DISABLE TRIGGER entitlements_supplier_immutable`;
+    await tx`UPDATE entitlements SET supplied_by = ${partnerId} WHERE id = (SELECT entitlement_id FROM licenses WHERE id = ${licenseId})`;
+    await tx`ALTER TABLE entitlements ENABLE TRIGGER entitlements_supplier_immutable`;
+  });
+}

@@ -14,6 +14,8 @@ export interface Actor {
   permissions?: ReadonlySet<string>;
   /** For admin users: when the session last completed MFA (step-up checks). */
   mfaAt?: Date | null;
+  /** Set by the portal while the partner programme is switched off: nobody can act for a partner. */
+  partnersOff?: boolean;
   /** For api_token actors: the owning admin user or service account. */
   principalId?: string;
   requestId?: string;

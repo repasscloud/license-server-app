@@ -100,3 +100,14 @@ export const PrivacyNote = ({ licences, supportEmail }: { licences: PortalLicenc
     <p>Email <a href={`mailto:${supportEmail}`}>{supportEmail}</a> and quote the licence ID or order reference.</p>
     <p class="muted">Licence files are signed, not encrypted, and contain no email address.{server ? ' A server licence never contacts us: changes reach your server only when you install a new file.' : ''}{device ? ' A device that stays offline is not switched off remotely; changes reach it when it next connects.' : ''}</p></section>;
 };
+
+/** Enter a code, or set up the app first. The key is shown as text because the page may not run other scripts. */
+export const AuthenticatorForm = ({ csrf, next, setup, supportEmail }: { csrf: string; next: string; setup: { otpauthUri: string; secretBase32: string } | null; supportEmail: string }) => (
+  <div class="card"><h1>{setup ? 'Set up an authenticator app' : 'Enter your authenticator code'}</h1>
+    {setup ? <><p>An authenticator app makes a new 6-digit code every 30 seconds. You need one to work for a partner or to approve a partner's access. Once set up, you will be asked for a code each time you sign in.</p>
+      <ol><li>Open an authenticator app on your phone.</li><li><a href={setup.otpauthUri}>Add this account</a> if the app is on this device, or type this key into it:<br /><code class="secret" data-secret={setup.secretBase32}>{setup.secretBase32.replace(/(.{4})(?=.)/g, '$1 ')}</code></li><li>Enter the code it shows.</li></ol></> : null}
+    <form method="post" action={`/portal/mfa${next === '/portal' ? '' : `?next=${encodeURIComponent(next)}`}`}><Csrf token={csrf} />
+      <label for="code">6-digit code</label><input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" required />
+      <button type="submit">{setup ? 'Finish' : 'Continue'}</button></form>
+    {setup ? null : <p class="muted">Lost your phone? <a href={`mailto:${supportEmail}?subject=Lost%20authenticator`}>Contact support</a> to reset it.</p>}
+  </div>);

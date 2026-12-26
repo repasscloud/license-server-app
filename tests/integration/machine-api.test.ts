@@ -10,6 +10,7 @@ import { grantEntitlements } from '../../src/services/entitlements.ts';
 import { amendEntitlement, grantTransfers, releaseActivation, resetTransfers, revokeEntitlement, unrevokeEntitlement } from '../../src/services/licensing.ts';
 import { activate, deactivate, MachineError, renew } from '../../src/services/machine.ts';
 import { freshDatabase } from '../helpers/db.ts';
+import { person } from '../helpers/partners.ts';
 import { deviceActor, makeCustomer, makeOffer, seedProduct, superActor, testConfig, VECTORS, type SeededProduct } from '../helpers/fixtures.ts';
 
 let sql: Sql;
@@ -145,7 +146,9 @@ describe('business seats and transfers', () => {
     await expectMachineError(deactivate(sql, config, deviceActor, acts[1]!, { productId: 'cursedelete', majorVersion: 2, deviceId: device(1), clientSecret: secrets[1]! }), 'activation_inactive');
     await activate(sql, config, deviceActor, { productId: 'cursedelete', majorVersion: 2, activationKey: g.activationKey!, deviceId: device(4), clientSecret: secret() });
     // Portal release of device 2; next renew from device 2 learns it is inactive.
-    await releaseActivation(sql, { type: 'customer', id: g.customerId, label: 'customer' }, acts[2]!, 'portal');
+    const owner = await person(sql, 'owner@transfer.example');
+    await sql`INSERT INTO customer_members (customer_id, portal_user_id, role) VALUES (${g.customerId}, ${owner.id}, 'admin')`;
+    await releaseActivation(sql, owner, acts[2]!, 'portal');
     await expectMachineError(renew(sql, config, deviceActor, g.licenseId, { productId: 'cursedelete', majorVersion: 2, activation: { activationId: acts[2]!, deviceId: device(2), clientSecret: secrets[2]! } }), 'activation_inactive');
     await activate(sql, config, deviceActor, { productId: 'cursedelete', majorVersion: 2, activationKey: g.activationKey!, deviceId: device(5), clientSecret: secret() }); // transfer #2
     await releaseActivation(sql, admin, acts[3]!, 'support');

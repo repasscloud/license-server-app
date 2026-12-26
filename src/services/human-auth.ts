@@ -10,10 +10,10 @@ import { appDataAad, openCompact, sealCompact } from '../crypto/aead.ts';
 import { hmac } from '../crypto/hashing.ts';
 import { toBytes, type Db, type Sql } from '../db/client.ts';
 import { base64UrlEncode, timingSafeEqual } from '../lib/encoding.ts';
-import { AppError, conflict, invalid } from '../lib/errors.ts';
+import { AppError, conflict, invalid, notFound } from '../lib/errors.ts';
 import { newId, randomBytes } from '../lib/ids.ts';
 import { newTotpSecret, otpauthUri, verifyTotp } from '../auth/totp.ts';
-import type { Actor } from './actor.ts';
+import { requireHighRisk, type Actor } from './actor.ts';
 import { audit } from './audit.ts';
 import { normaliseEmail } from './customers.ts';
 import { enqueueEmail } from './email.ts';
@@ -23,7 +23,7 @@ export type Realm = 'customer' | 'admin';
 
 const LINK_TTL_MIN = 15;
 const POLICY = {
-  customer: { absoluteMs: 12 * 3600_000, idleMs: 2 * 3600_000 },
+  customer: { absoluteMs: 12 * 3600_000, idleMs: 2 * 3600_000, pendingMs: 10 * 60_000 },
   admin: { absoluteMs: 8 * 3600_000, idleMs: 30 * 60_000, pendingMs: 10 * 60_000 },
 };
 
@@ -100,10 +100,11 @@ export async function consumeLoginLink(sql: Sql, config: Config, realm: Realm, t
     let expires: Date;
     let idle: Date;
     if (realm === 'customer') {
-      const [u] = await tx<{ status: string }[]>`UPDATE portal_users SET email_verified_at = coalesce(email_verified_at, now()), last_login_at = now() WHERE id = ${c.subject_id} RETURNING status`;
+      const [u] = await tx<{ status: string; enrolled: boolean }[]>`UPDATE portal_users SET email_verified_at = coalesce(email_verified_at, now()), last_login_at = now() WHERE id = ${c.subject_id} RETURNING status, totp_enrolled_at IS NOT NULL AS enrolled`;
       if (u?.status !== 'active') throw new AppError('unauthorized', 'This account is disabled.');
-      expires = new Date(now + POLICY.customer.absoluteMs);
-      idle = new Date(now + POLICY.customer.idleMs);
+      if (u.enrolled) state = 'pending_mfa';
+      expires = new Date(now + (u.enrolled ? POLICY.customer.pendingMs : POLICY.customer.absoluteMs));
+      idle = new Date(now + (u.enrolled ? POLICY.customer.pendingMs : POLICY.customer.idleMs));
     } else {
       const [a] = await tx<{ status: string }[]>`SELECT status FROM admin_users WHERE id = ${c.subject_id}`;
       if (a?.status !== 'active') throw new AppError('unauthorized', 'This account is disabled.');
@@ -154,10 +155,16 @@ export async function verifyCsrf(config: Config, sessionToken: string, presented
 }
 
 // ---------------------------------------------------------------------------------------------
-// Admin TOTP second factor
+// Authenticator codes: required for administrators, and for customers who set one up or work for a
+// partner. The secrets of the two realms are sealed for their own realm and cannot be swapped.
 // ---------------------------------------------------------------------------------------------
 
-interface AdminTotpRow {
+const TOTP = {
+  admin: { table: 'admin_users', aad: 'admin-totp', resource: 'admin_user' },
+  customer: { table: 'portal_users', aad: 'portal-totp', resource: 'portal_user' },
+} as const;
+
+interface TotpRow {
   totp_secret_ciphertext: Uint8Array | null;
   totp_key_version: number | null;
   totp_enrolled_at: Date | null;
@@ -165,54 +172,74 @@ interface AdminTotpRow {
   email: string;
 }
 
-async function loadTotpSecret(config: Config, adminId: string, row: AdminTotpRow): Promise<Uint8Array<ArrayBuffer> | null> {
+async function loadTotpSecret(config: Config, realm: Realm, subjectId: string, row: TotpRow): Promise<Uint8Array<ArrayBuffer> | null> {
   if (!row.totp_secret_ciphertext || !row.totp_key_version) return null;
-  return openCompact(config.appDataKeys, toBytes(row.totp_secret_ciphertext), row.totp_key_version, appDataAad('admin-totp', adminId));
+  return openCompact(config.appDataKeys, toBytes(row.totp_secret_ciphertext), row.totp_key_version, appDataAad(TOTP[realm].aad, subjectId));
 }
 
-/** Begin TOTP enrolment for an admin who has none (first login after invite/bootstrap). */
-export async function beginTotpEnrolment(sql: Sql, config: Config, session: SessionInfo): Promise<{ otpauthUri: string; secretBase32: string }> {
-  const [a] = await sql<AdminTotpRow[]>`SELECT totp_secret_ciphertext, totp_key_version, totp_enrolled_at, totp_last_step, email FROM admin_users WHERE id = ${session.subjectId}`;
-  if (!a) throw new AppError('unauthorized', 'Unknown administrator');
+/** Begin enrolment for someone who has no authenticator yet. `fresh` replaces a key that an earlier visit may have seen. */
+export async function beginTotpEnrolment(sql: Sql, config: Config, session: SessionInfo, opts: { fresh?: boolean } = {}): Promise<{ otpauthUri: string; secretBase32: string }> {
+  const t = TOTP[session.realm];
+  const read = async () => (await sql<TotpRow[]>`SELECT totp_secret_ciphertext, totp_key_version, totp_enrolled_at, totp_last_step, email FROM ${sql(t.table)} WHERE id = ${session.subjectId}`)[0];
+  let a = await read();
+  if (!a) throw new AppError('unauthorized', 'Unknown account');
   if (a.totp_enrolled_at) throw conflict('An authenticator is already enrolled');
-  let secret = await loadTotpSecret(config, session.subjectId, a);
-  if (!secret) {
-    secret = newTotpSecret();
-    const sealed = await sealCompact(config.appDataKeys, secret, appDataAad('admin-totp', session.subjectId));
-    await sql`UPDATE admin_users SET totp_secret_ciphertext = ${sealed.blob}, totp_key_version = ${sealed.keyVersion} WHERE id = ${session.subjectId} AND totp_enrolled_at IS NULL`;
+  if (!a.totp_secret_ciphertext || opts.fresh) {
+    const sealed = await sealCompact(config.appDataKeys, newTotpSecret(), appDataAad(t.aad, session.subjectId));
+    await sql`UPDATE ${sql(t.table)} SET totp_secret_ciphertext = ${sealed.blob}, totp_key_version = ${sealed.keyVersion} WHERE id = ${session.subjectId} AND totp_enrolled_at IS NULL ${opts.fresh ? sql`` : sql`AND totp_secret_ciphertext IS NULL`}`;
+    a = (await read())!;
   }
-  const uri = otpauthUri(secret, a.email);
+  const secret = await loadTotpSecret(config, session.realm, session.subjectId, a);
+  const uri = otpauthUri(secret!, a.email);
   return { otpauthUri: uri, secretBase32: new URL(uri).searchParams.get('secret')! };
 }
 
-/** Verify a TOTP code: completes login (pending_mfa -> active), enrolment, or step-up. */
-export async function verifyAdminTotp(sql: Sql, config: Config, session: SessionInfo, code: string, ipHash: string): Promise<void> {
-  const rl = await checkRateLimits(sql, [{ key: `totp:admin:${session.subjectId}`, limit: 8, windowSeconds: 300 }]);
+/** Verify a code: completes sign-in (pending_mfa -> active), enrolment, or a fresh confirmation. */
+export async function verifyTotpCode(sql: Sql, config: Config, session: SessionInfo, code: string, ipHash: string): Promise<void> {
+  const { realm } = session;
+  const t = TOTP[realm];
+  const rl = await checkRateLimits(sql, [{ key: `totp:${realm}:${session.subjectId}`, limit: 8, windowSeconds: 300 }]);
   if (!rl.allowed) throw new AppError('rate_limited', 'Too many attempts. Wait a few minutes.');
-  await sql.begin(async (tx) => {
-    const [a] = await tx<AdminTotpRow[]>`SELECT totp_secret_ciphertext, totp_key_version, totp_enrolled_at, totp_last_step, email FROM admin_users WHERE id = ${session.subjectId} AND status = 'active' FOR UPDATE`;
-    const actor: Actor = { type: 'admin', id: session.subjectId, label: a?.email ?? 'admin', ipHash };
-    const secret = a ? await loadTotpSecret(config, session.subjectId, a) : null;
+  const ok = await sql.begin(async (tx) => {
+    const [a] = await tx<TotpRow[]>`SELECT totp_secret_ciphertext, totp_key_version, totp_enrolled_at, totp_last_step, email FROM ${tx(t.table)} WHERE id = ${session.subjectId} AND status = 'active' FOR UPDATE`;
+    const actor: Actor = { type: realm, id: session.subjectId, label: a?.email ?? realm, ipHash };
+    const secret = a ? await loadTotpSecret(config, realm, session.subjectId, a) : null;
     const step = secret ? await verifyTotp(secret, code.trim(), a!.totp_last_step) : null;
     if (step === null) {
-      await audit(tx, actor, { action: 'admin.mfa_failed', outcome: 'failure', resourceType: 'admin_user', resourceId: session.subjectId });
-      throw new AppError('unauthorized', 'That code is not valid.');
+      await audit(tx, actor, { action: `${realm}.mfa_failed`, outcome: 'failure', resourceType: t.resource, resourceId: session.subjectId });
+      return false;
     }
-    await tx`UPDATE admin_users SET totp_last_step = ${step}, totp_enrolled_at = coalesce(totp_enrolled_at, now()), last_login_at = now() WHERE id = ${session.subjectId}`;
+    await tx`UPDATE ${tx(t.table)} SET totp_last_step = ${step}, totp_enrolled_at = coalesce(totp_enrolled_at, now()), last_login_at = now() WHERE id = ${session.subjectId}`;
     const now = Date.now();
     if (session.state === 'pending_mfa') {
-      await tx`UPDATE auth_sessions SET state = 'active', mfa_at = now(), expires_at = ${new Date(now + POLICY.admin.absoluteMs)},
-               idle_expires_at = ${new Date(now + POLICY.admin.idleMs)}, last_seen_at = now() WHERE id_hash = ${session.idHash}`;
+      await tx`UPDATE auth_sessions SET state = 'active', mfa_at = now(), expires_at = ${new Date(now + POLICY[realm].absoluteMs)},
+               idle_expires_at = ${new Date(now + POLICY[realm].idleMs)}, last_seen_at = now() WHERE id_hash = ${session.idHash} AND revoked_at IS NULL`;
     } else {
-      await tx`UPDATE auth_sessions SET mfa_at = now() WHERE id_hash = ${session.idHash}`;
+      await tx`UPDATE auth_sessions SET mfa_at = now() WHERE id_hash = ${session.idHash} AND revoked_at IS NULL`;
     }
-    await audit(tx, actor, { action: session.state === 'pending_mfa' ? 'admin.login_completed' : 'admin.step_up', resourceType: 'admin_user', resourceId: session.subjectId, detail: { enrolled: !a!.totp_enrolled_at } });
+    // Setting one up ends every other session: they were opened without it.
+    if (!a!.totp_enrolled_at && realm === 'customer') await tx`UPDATE auth_sessions SET revoked_at = now() WHERE realm = 'customer' AND subject_id = ${session.subjectId} AND id_hash <> ${session.idHash} AND revoked_at IS NULL`;
+    await audit(tx, actor, { action: session.state === 'pending_mfa' ? `${realm}.login_completed` : `${realm}.step_up`, resourceType: t.resource, resourceId: session.subjectId, detail: { enrolled: !a!.totp_enrolled_at } });
+    return true;
   });
+  // Outside the transaction, so the failed attempt stays in the audit log.
+  if (!ok) throw new AppError('unauthorized', 'That code is not valid.');
 }
 
-export async function adminTotpEnrolled(db: Db, adminId: string): Promise<boolean> {
-  const [a] = await db<{ e: boolean }[]>`SELECT totp_enrolled_at IS NOT NULL AS e FROM admin_users WHERE id = ${adminId}`;
+export async function totpEnrolled(db: Db, realm: Realm, subjectId: string): Promise<boolean> {
+  const [a] = await db<{ e: boolean }[]>`SELECT totp_enrolled_at IS NOT NULL AS e FROM ${db(TOTP[realm].table)} WHERE id = ${subjectId}`;
   return !!a?.e;
+}
+
+/** Support clears a customer's lost authenticator. Every session ends; the next sign-in is by email link. */
+export async function resetPortalTotp(sql: Sql, actor: Actor, portalUserId: string): Promise<void> {
+  requireHighRisk(actor, 'customers:write');
+  await sql.begin(async (tx) => {
+    const r = await tx`UPDATE portal_users SET totp_secret_ciphertext = NULL, totp_key_version = NULL, totp_enrolled_at = NULL, totp_last_step = NULL WHERE id = ${portalUserId} RETURNING id`;
+    if (!r.length) throw notFound('Person');
+    await revokeAllSessions(tx, 'customer', portalUserId);
+    await audit(tx, actor, { action: 'customer.totp_reset', resourceType: 'portal_user', resourceId: portalUserId });
+  });
 }
 
 export function assertCodeShape(code: unknown): string {

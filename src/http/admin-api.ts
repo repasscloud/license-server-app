@@ -18,6 +18,7 @@ import * as catalogue from '../services/catalogue.ts';
 import * as catalogueImport from '../services/catalogue-import.ts';
 import { listCheckouts } from '../services/checkout.ts';
 import { getOrder, listOrders } from '../services/orders.ts';
+import { resetPortalTotp } from '../services/human-auth.ts';
 import * as customers from '../services/customers.ts';
 import * as email from '../services/email.ts';
 import { getLicenseDetail, grantEntitlements, previewOfferLicences, replaceLicense, searchLicenses } from '../services/entitlements.ts';
@@ -185,6 +186,7 @@ adminApi.patch('/customers/:id', mutation(200, (c, b) => customers.updateCustome
 adminApi.get('/customers/:id/entitlements', async (c) => (need(c, 'entitlements:read'), c.json({ data: await customers.listCustomerEntitlements(c.get('deps').sql, c.req.param('id')) })));
 adminApi.post('/customers/:id/members', mutation(201, (c, b) => customers.addMember(c.get('deps').sql, actor(c), c.req.param('id')!, z.string().parse(b.email), z.enum(['admin', 'billing', 'member']).parse(b.role), c.get('deps').config)));
 adminApi.delete('/customers/:id/members/:userId', mutation(200, async (c) => (await customers.removeMember(c.get('deps').sql, actor(c), c.req.param('id')!, c.req.param('userId')!), { removed: true })));
+adminApi.post('/portal-users/:userId/reset-mfa', mutation(200, async (c, b) => (confirm(b, c.req.param('userId')!), await resetPortalTotp(c.get('deps').sql, actor(c), c.req.param('userId')!), { reset: true })));
 adminApi.post('/entitlements/grants', mutation(201, async (c, b) => {
   const r = await grantEntitlements(c.get('deps').sql, c.get('deps').config, actor(c), b);
   // Activation keys are returned once here (grant response) and are otherwise unrecoverable.

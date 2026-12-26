@@ -44,6 +44,7 @@ const ADMIN_OPS: Op[] = [
   { tag: 'Customers', method: 'get', path: `${A}/customers/{id}/entitlements`, summary: 'Entitlements and licences of a customer', scope: 'entitlements:read' },
   { tag: 'Customers', method: 'post', path: `${A}/customers/{id}/members`, summary: 'Add a portal member', scope: 'customers:write', example: { email: 'colleague@example.com', role: 'member' } },
   { tag: 'Customers', method: 'delete', path: `${A}/customers/{id}/members/{userId}`, summary: 'Remove a portal member', scope: 'customers:write' },
+  { tag: 'Customers', method: 'post', path: `${A}/portal-users/{userId}/reset-mfa`, summary: 'Clear a lost portal authenticator and end every session of that person', scope: 'customers:write', example: { confirm: 'usr_…' } },
   { tag: 'Licensing', method: 'post', path: `${A}/entitlements/grants`, summary: 'Grant entitlements from an offer (returns activation keys ONCE)', scope: 'entitlements:issue', example: { customerId: 'cus_…', offerSku: 'cd2-enterprise', quantity: 1, reason: 'Partner licence' } },
   { tag: 'Licensing', method: 'get', path: `${A}/licenses`, summary: 'Search licences (?q, ?status, ?product)', scope: 'licenses:read' },
   { tag: 'Licensing', method: 'get', path: `${A}/licenses/{id}`, summary: 'Licence detail: entitlement, snapshot, activations, issuances, revocations', scope: 'licenses:read' },
