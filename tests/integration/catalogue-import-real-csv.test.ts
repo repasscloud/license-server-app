@@ -1,7 +1,7 @@
 // The real stripe-catalogue/products.csv, uploaded as-is into an EMPTY licence-server database
-// (no CurseDelete product yet), with Stripe holding exactly what the Stripe script created.
+// (no CurseDelete product yet), with Stripe holding only the products the file links to.
 // This is the owner's actual first import: it must create the product, major, editions and
-// offers from the file alone, link the existing Stripe products, and then be a no-op.
+// offers from the file alone, create nothing in Stripe, and then be a no-op.
 
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -36,8 +36,8 @@ beforeAll(async () => {
   config = loadConfig(env);
   admin = new Client(env);
   ({ token } = await bootstrapAdminToken(sql, config, ['products:read', 'products:write', 'prices:read', 'prices:write']));
-  // Mirror what sync-products.sh created: same ids, names, descriptions and sku metadata.
-  for (const { values: v } of parseCsv(text).rows) {
+  // Rows without a product_id have no Stripe product until their first checkout.
+  for (const { values: v } of parseCsv(text).rows.filter((row) => row.values.product_id)) {
     stripe.products.set(v.product_id!, { id: v.product_id, object: 'product', name: v.name, description: v.description, active: v.active !== 'no', metadata: { sku: v['_meta:sku'] } });
   }
 });
@@ -71,17 +71,17 @@ describe('the real stripe-catalogue/products.csv into an empty catalogue', () =>
     const applied = await call('POST', `/catalogue/imports/${imp.id}/apply`, {});
     expect(applied.status).toBe(200);
     expect(applied.body.result.counts).toMatchObject({ applied: 6, errors: 0, partial: 0, entitiesCreated: 6 });
-    const offers = await sql<{ sku: string; edition_id: string; display_name: string; stripe_product_id: string }[]>`
+    const offers = await sql<{ sku: string; edition_id: string; display_name: string; stripe_product_id: string | null }[]>`
       SELECT o.sku, ep.edition_id, ep.display_name, pm.stripe_product_id FROM offers o
       JOIN offer_entitlement_components c ON c.offer_id = o.id JOIN product_edition_policies ep ON ep.id = c.edition_policy_id
-      JOIN stripe_product_mappings pm ON pm.offer_id = o.id ORDER BY o.sku`;
+      LEFT JOIN stripe_product_mappings pm ON pm.offer_id = o.id ORDER BY o.sku`;
     expect(offers.map((o) => [o.sku, o.edition_id, o.display_name])).toEqual([
       ['cd2-business-annual', 'business', 'business'], ['cd2-business-monthly', 'business', 'business'], ['cd2-business-perpetual', 'business', 'business'],
       ['cd2-community', 'community', 'community'], ['cd2-education', 'education', 'education'], ['cd2-enterprise', 'enterprise', 'enterprise'],
     ]);
-    const csvIds = new Map(parseCsv(text).rows.map((r) => [r.values['_meta:sku'], r.values.product_id]));
+    const csvIds = new Map(parseCsv(text).rows.map((r) => [r.values['_meta:sku'], r.values.product_id || null]));
     for (const o of offers) expect(o.stripe_product_id).toBe(csvIds.get(o.sku));
-    // Existing Stripe products were linked, never created.
+    // Importing never creates a Stripe product: the server does that at an offer's first checkout.
     expect(stripe.requests.filter((r) => r.method === 'POST' && r.path === '/v1/products').length).toBe(0);
   });
 
