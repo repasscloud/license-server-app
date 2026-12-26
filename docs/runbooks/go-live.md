@@ -2,7 +2,7 @@
 
 The order matters. Commands are for zsh on a Mac, with the Keychain names from [deployment.md](deployment.md).
 
-Production runs 1.0.0-rc.3 on a new, empty database, in Stripe test mode, and serves as the test site until launch. Merging to `main` does not deploy: use the **Deploy** workflow or `wrangler deploy`.
+Production runs 1.0.0-rc.4 on a new, empty database, in Stripe test mode, and serves as the test site until launch. Merging to `main` does not deploy: use the **Deploy** workflow or `wrangler deploy`.
 
 ## 1. Staging
 
