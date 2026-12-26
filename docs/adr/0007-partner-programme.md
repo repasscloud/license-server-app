@@ -43,6 +43,10 @@ cost a customer a licence.
 8. **What a reseller owes is worked out, never stored.** Each invoiced order has a total, and `partner_entries` is an append-only list of
    payments, corrections and cancellations against it. The view `partner_order_balances` adds them up. Orders on account lock the partner's row first,
    so two orders at once cannot pass the credit limit.
+9. **Who supplied a licence is history; who looks after it can change.** `entitlements.supplied_by` never changes. `support_by` and
+   `renewal_by` start with the supplier and move by two separate customer decisions, each recorded in `licence_handovers`. A
+   partner reaches the licences it supports now, plus any the customer granted. Ending a relationship hands both duties to
+   RePass Cloud and revokes grants, but never touches a licence, an order or what is owed.
 
 ## Consequences
 

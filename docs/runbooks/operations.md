@@ -82,6 +82,24 @@ Everything is on the partner's page (**Partners**, then the reseller), and in th
 - **Credit** is used first on their next order. To send it to their bank instead, make the transfer, then record it under **Account credit**.
 - **A card refund that Stripe keeps refusing** raises "A background job gave up (partner.refund_card)". Fix the cause, then retry the job.
 
+## Ending a partnership, or moving a customer to another partner
+
+**Admin → Partners → the partner → End the partnership** is permanent and needs a fresh code. It:
+
+- ends its work with every customer, its extra access, its open invitations and its ordering;
+- leaves every licence working, and makes us the contact for them;
+- emails the managers of each customer, without your reason;
+- leaves what it owes due. It can still sign in to see and pay that. Record payments as usual.
+
+To pause a partner instead, use **Suspend**. While it is suspended, its customers see our support address.
+
+Customers do the rest themselves in the portal, under **Partners and access**: stop working with one partner, or move help, or
+renewals, for chosen licences to another partner that they already work with. Never move these for a customer because of an
+email or a matching domain. If a customer cannot sign in, restore an owner's access first.
+
+**Download its licences (CSV)** on the partner's page shows who supplied, supports and renews each licence. Take a copy before
+you end a partnership. Afterwards, the last two columns should name RePass Cloud or the new partner, never the one that left.
+
 ## Email (MailerSend)
 
 | Status | Meaning | Action |

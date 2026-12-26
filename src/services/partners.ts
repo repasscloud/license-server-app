@@ -11,6 +11,7 @@ import { audit } from './audit.ts';
 import { normaliseEmail } from './customers.ts';
 import { enqueueEmail } from './email.ts';
 import { emailManagers } from './grants.ts';
+import { endAllRelationships } from './handover.ts';
 import { createOrganisationIn } from './organisations.ts';
 
 const kind = z.enum(['referral', 'sales', 'reseller']);
@@ -52,20 +53,22 @@ export async function applyAsPartner(sql: Sql, config: Config, actor: Actor, org
 // ---------------------------------------------------------------------------------------------
 
 type Status = 'applied' | 'approved' | 'rejected' | 'suspended' | 'terminated';
-const MOVES: Record<string, { from: Status[]; to: Status; said: string; next: string; careful: boolean }> = {
+const MOVES: Record<string, { from: Status[]; to: Status; said: string; next: string; careful: boolean; final?: boolean }> = {
   approve: { from: ['applied'], to: 'approved', said: 'approved', next: 'Sign in, set up your authenticator app and accept the partner agreement to start.', careful: true },
   reject: { from: ['applied'], to: 'rejected', said: 'not approved', next: 'You can apply again when your situation changes.', careful: false },
   suspend: { from: ['approved'], to: 'suspended', said: 'suspended', next: 'You cannot use the partner workspace for now. Your customers\' licences keep working.', careful: false },
+  terminate: { from: ['approved', 'suspended'], to: 'terminated', said: 'ended', next: 'Your customers\' licences keep working, and we look after them now. You can still see and pay what you owe.', careful: false, final: true },
   reinstate: { from: ['suspended'], to: 'approved', said: 'active again', next: 'You can use the partner workspace again.', careful: true },
 };
-export const DecisionInput = z.object({ decision: z.enum(['approve', 'reject', 'suspend', 'reinstate']), reason: z.string().trim().min(3).max(500) }).strict();
+export const DecisionInput = z.object({ decision: z.enum(['approve', 'reject', 'suspend', 'reinstate', 'terminate']), reason: z.string().trim().min(3).max(500) }).strict();
 
 export async function decidePartner(sql: Sql, config: Config, actor: Actor, partnerId: string, raw: unknown): Promise<{ partnerId: string; status: Status }> {
   requirePermission(actor, 'partners:manage');
   const input = DecisionInput.parse(raw);
   const move = MOVES[input.decision]!;
   // Letting someone in needs a fresh code. Stopping someone must never be slowed down.
-  if (move.careful) requireHighRisk(actor, 'partners:manage');
+  // Neither must a partnership end by accident.
+  if (move.careful || move.final) requireHighRisk(actor, 'partners:manage');
   return sql.begin(async (tx) => {
     const [p] = await tx<{ status: Status; kind: PartnerKind }[]>`SELECT status, kind FROM partners WHERE customer_id = ${partnerId} FOR UPDATE`;
     if (!p) throw notFound('Partner');
@@ -73,6 +76,7 @@ export async function decidePartner(sql: Sql, config: Config, actor: Actor, part
     if (move.careful && !(await tx<{ id: string | null }[]>`SELECT current_partner_agreement(${p.kind}) AS id`)[0]!.id) throw conflict(`Publish the ${KIND_TEXT[p.kind]} agreement first`);
     await tx`UPDATE partners SET status = ${move.to}, decision_reason = ${input.reason}, decided_at = now() WHERE customer_id = ${partnerId}`;
     await audit(tx, actor, { action: `partner.${input.decision}`, resourceType: 'partner', resourceId: partnerId, detail: { from: p.status, to: move.to, reason: input.reason } });
+    if (move.final) await endAllRelationships(tx, config, actor, partnerId, input.reason);
     await emailManagers(tx, config, partnerId, `partner_decision:${partnerId}:${newId('req')}`, 'partner_decision', { organisationName: await nameOf(tx, partnerId), kindText: KIND_TEXT[p.kind], decision: move.said, nextStep: move.next });
     return { partnerId, status: move.to };
   });

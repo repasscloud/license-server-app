@@ -9,6 +9,8 @@ import { listProducts } from '../services/catalogue.ts';
 import { listRates, percent, RATE_RANGE, setPartnerRate } from '../services/partner-rates.ts';
 import { decideReturn, outcomeText } from '../services/partner-returns.ts';
 import { staffOrders, staffUnpaidOrders } from '../services/partner-orders.ts';
+import { partnerLicences } from '../services/handover.ts';
+import { toCsv } from '../lib/csv.ts';
 import * as accounts from '../services/partner-accounts.ts';
 import { invoiceNumber } from '../services/invoices.ts';
 import { invalid } from '../lib/errors.ts';
@@ -148,7 +150,7 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
 
   ui.get('/partners/:id', action(async (c) => {
     const p = await partners.getPartner(db(c), c.get('actor'), c.req.param('id')!);
-    const choices = p.status === 'applied' ? [['approve', 'Approve'], ['reject', 'Do not approve']] : p.status === 'approved' ? [['suspend', 'Suspend']] : p.status === 'suspended' ? [['reinstate', 'Reinstate']] : [];
+    const choices = p.status === 'applied' ? [['approve', 'Approve'], ['reject', 'Do not approve']] : p.status === 'approved' ? [['suspend', 'Suspend'], ['terminate', 'End the partnership']] : p.status === 'suspended' ? [['reinstate', 'Reinstate'], ['terminate', 'End the partnership']] : [];
     return render(c, { title: p.name, body: <>
       <p><a href="/admin/partners">← Partners</a></p><h1>{p.name} <Badge v={p.status} /></h1>
       <Facts><Fact label="Kind">{KIND_TEXT[p.kind]}</Fact><Fact label="Country">{p.country ?? '—'}</Fact><Fact label="ABN or tax number">{p.tax_id ?? '—'}</Fact><Fact label="Support email">{p.support_email ?? '—'}</Fact>
@@ -157,7 +159,8 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
       {p.decision_reason ? <p>Last decision: {p.decision_reason}</p> : null}
       {can(c, 'partners:manage') && choices.length ? <form class="card" method="post" action={`/admin/partners/${p.customer_id}/decision`}><Csrf token={c.get('csrf')} /><h2>Decide</h2>
         <label for="reason">Reason (kept in the audit log, not sent to them)</label><input id="reason" name="reason" required minlength={3} maxlength={500} />
-        {choices.map(([v, t]) => <button type="submit" name="decision" value={v} class={v === 'reject' || v === 'suspend' ? 'secondary' : ''}>{t}</button>)}</form> : null}
+        {choices.some(([v]) => v === 'terminate') ? <p class="muted">Ending the partnership is permanent and ends its work with every customer. Their licences keep working, and we look after them. What the partner owes stays due.</p> : null}
+        {choices.map(([v, t]) => <button type="submit" name="decision" value={v} class={v === 'terminate' ? 'danger' : v === 'reject' || v === 'suspend' ? 'secondary' : ''}>{t}</button>)}</form> : null}
       {can(c, 'partners:manage') ? <details class="card"><summary>Change kind, currency or support email</summary><form method="post" action={`/admin/partners/${p.customer_id}`}><Csrf token={c.get('csrf')} />
         <div class="row"><div><label for="kind">Kind (they must accept that agreement)</label><select id="kind" name="kind">{KINDS.map(([k, t]) => <option value={k} selected={k === p.kind}>{t}</option>)}</select></div><div><label for="se">Support email</label><input id="se" name="supportEmail" type="email" value={p.support_email ?? ''} /></div><div><label for="cu">Currency</label><input id="cu" name="currency" value={p.currency.toUpperCase()} pattern="[A-Za-z]{3}" maxlength={3} required /></div></div><button type="submit">Save</button></form></details> : null}
       {p.status === 'applied' || p.status === 'rejected' ? null : <><h2>Rates for this partner</h2><p class="muted">Leave a box empty to use the usual rate.</p>{await rateTable(c, KINDS.filter(([k]) => k === p.kind), p.customer_id)}</>}
@@ -165,12 +168,20 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
       <h2>Agreements accepted</h2>
       {p.acceptances.length ? <div class="table-wrap"><table><thead><tr><th>Agreement</th><th>Accepted by</th><th>When</th></tr></thead><tbody>{p.acceptances.map((a) => <tr><td>{a.title}, version {a.version}</td><td>{a.accepted_name}<br />{a.accepted_email}</td><td class="nowrap">{fmt(a.accepted_at)}</td></tr>)}</tbody></table></div> : <p>None yet.</p>}
       <h2>Customers</h2>
+      <p><a href={`/admin/partners/${p.customer_id}/licences.csv`}>Download its licences (CSV)</a>: who supplied, supports and renews each one.</p>
       {p.customers.length ? <div class="table-wrap"><table><thead><tr><th>Customer</th><th>Status</th><th>Since</th></tr></thead><tbody>{p.customers.map((x) => <tr><td><a href={`/admin/customers/${x.customer_id}`}>{x.name}</a></td><td><Badge v={x.status} /></td><td class="nowrap">{fmt(x.created_at)}</td></tr>)}</tbody></table></div> : <p>None yet.</p>}
     </> });
   }));
   ui.post('/partners/:id', action(async (c, f) => {
     await partners.updatePartner(db(c), c.get('actor'), c.req.param('id')!, { kind: f.kind, ...(strOrNull(f.currency) ? { currency: f.currency } : {}), ...(strOrNull(f.supportEmail) ? { supportEmail: f.supportEmail } : {}) });
     return back(c, `/admin/partners/${c.req.param('id')}`, 'Saved');
+  }));
+  ui.get('/partners/:id/licences.csv', action(async (c) => {
+    const id = c.req.param('id')!;
+    await partners.getPartner(db(c), c.get('actor'), id);
+    const rows = await partnerLicences(db(c), c.get('actor'), id);
+    const cols = ['licence', 'customer', 'product', 'status', 'supplied_by', 'support_by', 'renewal_by', 'expires_at', 'created_at'] as const;
+    return new Response(toCsv([...cols], rows.map((r) => cols.map((k) => r[k]))), { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="partner-licences-${id}.csv"`, 'cache-control': 'private, no-store' } });
   }));
   ui.post('/partners/:id/decision', action(async (c, f) => {
     const r = await partners.decidePartner(db(c), c.get('deps').config, c.get('actor'), c.req.param('id')!, { decision: f.decision, reason: f.reason ?? '' });

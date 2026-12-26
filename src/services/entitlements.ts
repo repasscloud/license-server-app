@@ -97,7 +97,7 @@ export async function replaceLicense(sql: Sql, config: Config, actor: Actor, lic
     if (old.status !== 'active') throw conflict('This licence is revoked');
     const [earlier] = await tx<{ id: string }[]>`SELECT l.id FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE e.replaces_license_id = ${licenseId}`;
     if (earlier) throw conflict(`This licence was already replaced once, by ${earlier.id}. Revoke this one, restore ${earlier.id} and change that instead.`);
-    // The new licence keeps the same supplier and region.
+    // The new licence keeps the same supplier, region and people who look after it.
     const [from] = await tx<{ supplied_by: string | null; unit_id: string | null }[]>`SELECT supplied_by, unit_id FROM entitlements WHERE id = ${old.entitlementId}`;
     const targets = await tx<{ slug: string }[]>`
       SELECT p.slug FROM offers o JOIN offer_entitlement_components c ON c.offer_id = o.id JOIN product_edition_policies ep ON ep.id = c.edition_policy_id
@@ -107,6 +107,7 @@ export async function replaceLicense(sql: Sql, config: Config, actor: Actor, lic
     const granted = await grantInTx(tx, config, actor, { customerId: old.customerId, offerSku: input.offerSku, quantity: input.quantity, expiresAt: null, reason: input.reason }, now,
       { licenseId, organisationName: input.organisationName ?? old.organisationName, suppliedBy: from!.supplied_by, unitId: from!.unit_id });
     const next = (await loadLicenseContext(tx, granted.entitlements[0]!.licenseId))!;
+    await tx`UPDATE entitlements n SET support_by = o.support_by, renewal_by = o.renewal_by FROM entitlements o WHERE n.id = (SELECT entitlement_id FROM licenses WHERE id = ${next.licenseId}) AND o.id = ${old.entitlementId}`;
     await revokeInTx(tx, actor, licenseId, { reason: `replaced by ${next.licenseId}: ${input.reason}` });
     await audit(tx, actor, { action: 'license.replaced', resourceType: 'license', resourceId: licenseId, detail: { newLicenseId: next.licenseId, offerSku: input.offerSku, quantity: input.quantity, reason: input.reason } });
     await notifyLicenceUpdated(tx, config, next, `it replaces licence ${licenseId}`);

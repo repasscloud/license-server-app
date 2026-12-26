@@ -79,6 +79,8 @@ export async function requestReturn(sql: Sql, config: Config, stripe: StripeClie
     if (open?.status === 'requested') throw conflict('You already asked to return this order. We are checking it.');
     await assertReturnable(tx, config, o);
     if (!(await stillWorksTogether(tx, o))) throw conflict(`This customer no longer works with you. Contact ${config.supportEmail} about this order.`);
+    const [moved] = await tx`SELECT 1 FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id WHERE pl.purchase_id = ${o.purchase_id} AND e.support_by IS DISTINCT FROM ${partnerId}`;
+    if (moved) throw conflict(`The customer chose that someone else looks after this licence. Contact ${config.supportEmail} about this order.`);
     const returnId = newId('prr'), s = split(o, inTime, cost);
     await tx`INSERT INTO partner_returns (id, order_id, partner_id, status, reason, refund, off, credit, cost, requested_by, requested_at, decided_by, decided_at)
              VALUES (${returnId}, ${orderId}, ${partnerId}, ${inTime ? 'done' : 'requested'}, ${input.reason}, ${s.refund}, ${s.off}, ${s.credit}, ${s.cost}, ${actor.label}, ${now}, ${inTime ? actor.label : null}, ${inTime ? now : null})`;

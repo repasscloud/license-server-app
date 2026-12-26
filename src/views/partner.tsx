@@ -52,7 +52,7 @@ export const PartnerCustomerPage = ({ d, customerId, devices, csrf, supportEmail
     <p><a href={base}>← {d.workspace.name}</a></p>
     <div class="page-head"><div><h1>{d.name}</h1><p class="muted">Your customer since {longDate(d.since)}</p></div>{d.workspace.kind === 'reseller' && d.workspace.role !== 'member' ? <a class="button" href={`${base}/orders/new?customer=${customerId}`}>Order a licence</a> : null}</div>
     {d.licences.length ? d.licences.map((e) => <LicenceCard e={e} devices={devices.filter((x) => x.license_id === e.license_id)} can={{ download: e.access >= 2, release: e.access >= 2, keys: e.access >= 3 }} csrf={csrf} supportEmail={supportEmail}
-      supplier={e.suppliedByUs ? 'You' : 'Not you: the customer gave you access'} />) : <p>There are no licences here that you can see.</p>}
+      supplier={e.suppliedByUs ? 'You' : 'Not you'} care={{ support: e.supportedByUs ? 'You' : 'Someone else', renewals: e.renewedByUs ? 'You' : 'Someone else' }} />) : <p>There are no licences here that you can see.</p>}
     <section class="card"><h2>Ask for more access</h2>
       {d.grants.filter((g) => g.status === 'active' && (!g.expires_at || new Date(g.expires_at) > new Date())).map((g) => <p>You {LEVEL_TEXT[g.level!]} for {ASK_SCOPE[g.scope!]}{g.expires_at ? `, until ${longDate(g.expires_at)}` : ''}.</p>)}
       {waiting ? <p>Your request from {longDate(waiting.created_at)} is waiting for the customer.</p> : manage ? (
@@ -62,6 +62,8 @@ export const PartnerCustomerPage = ({ d, customerId, devices, csrf, supportEmail
           <label for="ask-reason">Why you need it</label><input id="ask-reason" name="reason" required minlength={3} maxlength={500} />
           <p class="muted">The customer reads this, chooses exactly what to allow and can end it at any time.</p><button type="submit">Ask the customer</button></form>) : <p class="muted">An owner or administrator of {d.workspace.name} can ask for more.</p>}
     </section>
+    {manage ? <details class="card"><summary>Stop working with {d.name}</summary><p>Their licences keep working. You lose access to them at once and cannot order for {d.name} again unless they accept a new invitation. What you owe us does not change.</p>
+      <form method="post" action={`${base}/customers/${customerId}/end`}><Csrf token={csrf} /><label for="end-reason">Reason (kept in our records)</label><input id="end-reason" name="reason" required maxlength={500} /><button class="danger" type="submit">Stop working together</button></form></details> : null}
   </>;
 };
 
@@ -85,14 +87,26 @@ export const AccessPage = ({ views, csrf, fresh }: { views: AccessOverview[]; cs
         <button type="submit">Approve</button></form>
         : <p><a class="button" href="/portal/mfa?next=%2Fportal%2Faccess">Enter your authenticator code to approve</a></p>}
       <Post action={`/portal/access/grants/${g.id}/reject`} csrf={csrf} label="Decline" /></article>)}
-    {v.partners.length ? <div class="card"><h3>Your partners</h3><div class="table-wrap"><table><thead><tr><th>Partner</th><th>Licences supplied</th><th>With those licences they can</th></tr></thead><tbody>
-      {v.partners.map((p) => <tr><td>{p.name}{p.support_email ? <><br /><a href={`mailto:${p.support_email}`}>{p.support_email}</a></> : null}</td><td>{p.licences}</td>
+    {v.partners.length ? <div class="card"><h3>Your partners</h3><div class="table-wrap"><table><thead><tr><th>Partner</th><th>Supplied</th><th>Looks after</th><th>With the licences they look after, they can</th></tr></thead><tbody>
+      {v.partners.map((p) => <tr><td>{p.name}{p.support_email ? <><br /><a href={`mailto:${p.support_email}`}>{p.support_email}</a></> : null}</td><td>{p.licences}</td><td>{p.supports}</td>
         <td><form method="post" action={`/portal/access/${v.customerId}/supplied/${p.id}`}><Csrf token={csrf} /><Levels id={`sa-${p.id}`} name="level" value={p.supplied_access} none label={`What ${p.name} can do`} /> <button class="secondary" type="submit">Save</button></form></td></tr>)}
     </tbody></table></div>{fresh ? null : <p class="muted">Giving a partner more needs your <a href="/portal/mfa?next=%2Fportal%2Faccess">authenticator code</a>. Giving less does not.</p>}</div> : <p>No partner supplies {v.name}.</p>}
+    {v.partners.length && v.licences.length ? <details class="card"><summary>Change who helps with, or renews, your licences</summary>
+      <p class="muted">These are two separate choices. Changing one leaves the other alone, and earlier orders and invoices stay as they are.</p>
+      {fresh ? <form method="post" action={`/portal/access/${v.customerId}/move`}><Csrf token={csrf} />
+        <fieldset><legend>What to change</legend><p><label><input type="radio" name="duty" value="support" required checked /> Help and support, with the access that partner has above</label></p><p><label><input type="radio" name="duty" value="renewals" required /> Future renewals and billing</label></p></fieldset>
+        <label for={`to-${v.customerId}`}>Give it to</label><select id={`to-${v.customerId}`} name="to">{v.partners.filter((p) => p.status === 'approved').map((p) => <option value={p.partner_id}>{p.name}{p.kind === 'reseller' ? '' : ' (support only)'}</option>)}<option value="direct">RePass Cloud</option></select>
+        <fieldset><legend>Which licences</legend><div class="choices">{v.licences.map((l) => <p><label><input type="checkbox" name="licenseIds" value={l.license_id} /> <span>{l.label} <code>{l.license_id}</code><br /><span class="muted">Help: {l.support}. Renewals: {l.renewals}.</span></span></label></p>)}</div></fieldset>
+        <label for={`mr-${v.customerId}`}>Reason</label><input id={`mr-${v.customerId}`} name="reason" required maxlength={500} /><button type="submit">Change</button></form>
+        : <p><a class="button" href="/portal/mfa?next=%2Fportal%2Faccess">Enter your authenticator code to change this</a></p>}</details> : null}
+    {v.partners.map((p) => <details class="card"><summary>Stop working with {p.name}</summary><p>Every licence keeps working. {p.name} loses access at once and cannot order for you. RePass Cloud helps with {p.supports === 1 ? 'the licence' : 'the licences'} it looks after until you choose someone else.</p>
+      <form method="post" action={`/portal/access/${v.customerId}/end/${p.id}`}><Csrf token={csrf} /><label for={`er-${p.id}`}>Reason (kept in our records)</label><input id={`er-${p.id}`} name="reason" required maxlength={500} /><button class="danger" type="submit">Stop working together</button></form></details>)}
     {v.grants.some((g) => g.status === 'active') ? <div class="card"><h3>Extra access you approved</h3><div class="table-wrap"><table><thead><tr><th>Partner</th><th>Access</th><th>Until</th><th></th></tr></thead><tbody>
       {v.grants.filter((g) => g.status === 'active').map((g) => <tr><td>{g.partner_name}</td><td>{LEVEL_TEXT[g.level!]}, for {g.scope === 'unit' ? g.unit_name : g.scope === 'licence' ? `${g.licences} ${g.licences === 1 ? 'licence' : 'licences'}` : 'every licence'}</td>
         <td class="nowrap">{g.expires_at ? longDate(g.expires_at) : 'You end it'}</td><td><Post action={`/portal/access/grants/${g.id}/revoke`} csrf={csrf} label="End now" danger /></td></tr>)}
     </tbody></table></div></div> : null}
+    {v.history.length ? <details class="card"><summary>Changes to who looks after your licences</summary><div class="table-wrap"><table><thead><tr><th>When</th><th>Licence</th><th>What</th><th>From</th><th>To</th><th>Why</th></tr></thead><tbody>
+      {v.history.map((h) => <tr><td class="nowrap">{longDate(h.created_at)}</td><td><code>{h.license_id}</code></td><td>{h.duty === 'support' ? 'Help' : 'Renewals'}</td><td>{h.from_name}</td><td>{h.to_name}</td><td>{h.reason}</td></tr>)}</tbody></table></div></details> : null}
     <details class="card"><summary>Regions ({v.units.length})</summary><p class="muted">Group licences by state, division or office. You can then give a partner access to one region.</p>
       {v.units.length ? <ul>{v.units.map((u) => <li>{u.name}</li>)}</ul> : null}
       <form method="post" action={`/portal/access/${v.customerId}/units`}><Csrf token={csrf} /><label for={`un-${v.customerId}`}>New region</label><input id={`un-${v.customerId}`} name="name" required maxlength={100} /><button type="submit">Add region</button></form></details>

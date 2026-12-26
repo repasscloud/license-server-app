@@ -4,6 +4,7 @@
 
 import { Hono } from 'hono';
 import { newId } from '../lib/ids.ts';
+import { endRelationship, moveDuty } from '../services/handover.ts';
 import { requirePartnersEnabled } from '../services/access.ts';
 import * as grants from '../services/grants.ts';
 import { invoiceNumber } from '../services/invoices.ts';
@@ -145,6 +146,20 @@ partnerUi.post('/access/:cid/supplied/:rel', guarded(async (c, f) => {
   await grants.setSuppliedAccess(deps(c).sql, me(c), c.req.param('cid')!, c.req.param('rel')!, f.level ?? '');
   return back(c, 'Saved.', 'ok', toAccess);
 }, () => toAccess));
+partnerUi.post('/access/:cid/move', guarded(async (c, f) => {
+  const r = await moveDuty(deps(c).sql, deps(c).config, me(c), c.req.param('cid')!, { duty: f.duty, to: f.to ?? '', licenseIds: (f.licenseIds ?? '').split(',').filter(Boolean), reason: f.reason ?? '' });
+  return back(c, `Changed for ${r.moved === 1 ? 'one licence' : `${r.moved} licences`}. We emailed everyone involved.`, 'ok', toAccess);
+}, () => toAccess));
+partnerUi.post('/access/:cid/end/:rel', guarded(async (c, f) => {
+  await endRelationship(deps(c).sql, deps(c).config, me(c), { relationshipId: c.req.param('rel')!, customerId: c.req.param('cid')! }, f.reason ?? '');
+  return back(c, 'You no longer work together. Your licences keep working.', 'ok', toAccess);
+}, () => toAccess));
+partnerUi.post('/partner/:pid/customers/:cid/end', guarded(async (c, f) => {
+  const { sql, config } = deps(c);
+  const d = await ws.partnerCustomer(sql, config, me(c), c.req.param('pid')!, c.req.param('cid')!);
+  await endRelationship(sql, config, me(c), { relationshipId: d.relationship_id, partnerId: c.req.param('pid')! }, f.reason ?? '');
+  return back(c, `You no longer work with ${d.name}.`, 'ok', `/portal/partner/${c.req.param('pid')}`);
+}));
 partnerUi.post('/access/grants/:id/approve', guarded(async (c, f) => {
   const scope = f.scope;
   await grants.approveAccess(deps(c).sql, deps(c).config, me(c), c.req.param('id')!, {

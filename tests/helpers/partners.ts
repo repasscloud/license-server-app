@@ -48,7 +48,7 @@ export const tokenIn = (url: string) => new URL(url).searchParams.get('token')!;
 export async function supply(sql: Sql, licenseId: string, partnerId: string): Promise<void> {
   await sql.begin(async (tx) => {
     await tx`ALTER TABLE entitlements DISABLE TRIGGER entitlements_supplier_immutable`;
-    await tx`UPDATE entitlements SET supplied_by = ${partnerId} WHERE id = (SELECT entitlement_id FROM licenses WHERE id = ${licenseId})`;
+    await tx`UPDATE entitlements SET supplied_by = ${partnerId}, support_by = ${partnerId}, renewal_by = ${partnerId} WHERE id = (SELECT entitlement_id FROM licenses WHERE id = ${licenseId})`;
     await tx`ALTER TABLE entitlements ENABLE TRIGGER entitlements_supplier_immutable`;
   });
 }

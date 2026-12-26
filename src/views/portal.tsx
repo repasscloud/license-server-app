@@ -29,9 +29,9 @@ function allows(e: PortalLicence): string {
 }
 
 /** What it is, whether it works and the one thing most people came for: the file. */
-export const LicenceCard = ({ e, devices, transfer, can, csrf, supportEmail, supplier, units }: {
+export const LicenceCard = ({ e, devices, transfer, can, csrf, supportEmail, supplier, care, units }: {
   e: PortalLicence; devices: PortalDevice[]; transfer?: { remaining: number; allowance: number } | undefined; can: { download: boolean; release: boolean; keys: boolean }; csrf: string; supportEmail: string;
-  supplier?: string | undefined; units?: ReadonlyArray<{ id: string; name: string }> | undefined;
+  supplier?: string | undefined; care?: { support: string; renewals: string } | undefined; units?: ReadonlyArray<{ id: string; name: string }> | undefined;
 }) => {
   const server = e.activation_model === 'concurrent_users';
   const active = e.status === 'active';
@@ -47,6 +47,7 @@ export const LicenceCard = ({ e, devices, transfer, can, csrf, supportEmail, sup
         <Fact label="Valid">{validity(e)}</Fact>
         {e.organisation_name ? <Fact label="Licensed to">{e.organisation_name}</Fact> : null}
         {supplier ? <Fact label="Supplied by">{supplier}</Fact> : null}
+        {care ? <><Fact label="Help from">{care.support}, <a href={`mailto:${supportEmail}`}>{supportEmail}</a></Fact>{e.term_type === 'perpetual' ? null : <Fact label="Renewals with">{care.renewals}</Fact>}</> : null}
         {e.unit_name && !units?.length ? <Fact label="Region">{e.unit_name}</Fact> : null}
         <Fact label="Licence"><Id v={e.license_id} label="licence ID" /></Fact>
       </Facts>
