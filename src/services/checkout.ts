@@ -194,6 +194,15 @@ async function closeEarlierCheckouts(sql: Sql, stripe: StripeClient, actor: Acto
   }
 }
 
+/** The buyer was signed in with a confirmed email that owns, or may pay for, this checkout's customer. */
+async function buyerIsCustomer(db: Db, checkoutId: string): Promise<boolean> {
+  return (await db`
+    SELECT 1 FROM checkouts k JOIN customers c ON c.id = k.customer_id
+    JOIN portal_users u ON u.id = k.portal_user_id AND u.status = 'active' AND u.email_verified_at IS NOT NULL
+    WHERE k.id = ${checkoutId} AND (u.email = c.billing_email OR EXISTS (
+      SELECT 1 FROM customer_members m WHERE m.customer_id = c.id AND m.portal_user_id = u.id AND m.role <> 'member'))`).length > 0;
+}
+
 /** Open the Stripe page for a stored checkout. Its caller decided who may pay what. */
 export async function startStripeSession(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, checkoutId: string, now: Date): Promise<CheckoutView> {
   const [c] = await sql<{ id: string; status: string; stripe_checkout_url: string | null; quantity: number; currency: string; expected_subtotal: number; snapshot: CheckoutSnapshot; email: string; mode: string; customer_id: string | null; expires_at: Date }[]>`
@@ -249,6 +258,13 @@ export async function startStripeSession(sql: Sql, config: Config, stripe: Strip
   if (!stripeCustomerId) throw new AppError('precondition_failed', 'Checkout requires a customer');
   params.customer = stripeCustomerId;
   if (offer!.automatic_tax || params.tax_id_collection) params.customer_update = { address: 'auto', name: 'auto' };
+  // Buyers can save a card on Stripe's page. Checkout opens on the customer whose email was typed, so
+  // saved cards are only for someone who has proved the customer is theirs. For anyone else, Stripe is
+  // told to offer only cards of a kind this server never saves ("always" are ticked, "limited" are subscriptions).
+  if (p.unitAmount > 0) {
+    params.saved_payment_method_options = await buyerIsCustomer(sql, c.id)
+      ? { payment_method_save: 'enabled', payment_method_remove: 'enabled' } : { allow_redisplay_filters: ['unspecified'] };
+  }
   if (c.mode === 'subscription') {
     params.subscription_data = { metadata: { repass_checkout_id: c.id }, ...(trialDays ? { trial_period_days: trialDays } : {}) };
   } else {

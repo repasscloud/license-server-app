@@ -18,10 +18,13 @@ export const DARK: Palette = {
 
 const declare = (scheme: 'light' | 'dark', p: Palette) => `color-scheme:${scheme};${Object.entries(p).map(([k, v]) => `--${k}:${v}`).join(';')}`;
 
+/** Artwork that comes in one colour per theme: show the dark one instead of the light one. */
+const badge = (root: string) => `${root} .on-light{display:none}${root} .on-dark{display:block}`;
+
 /** Light by default, dark when the system asks for it, and an explicit choice beats both. */
 export const THEME_CSS = `:root{${declare('light', LIGHT)}}
-@media(prefers-color-scheme:dark){:root:not([data-theme=light]){${declare('dark', DARK)}}}
-:root[data-theme=dark]{${declare('dark', DARK)}}`;
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){${declare('dark', DARK)}}${badge(':root:not([data-theme=light])')}}
+:root[data-theme=dark]{${declare('dark', DARK)}}${badge(':root[data-theme=dark]')}`;
 
 function luminance(hex: string): number {
   const [r, g, b] = [1, 3, 5].map((i) => {

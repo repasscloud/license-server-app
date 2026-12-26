@@ -766,6 +766,33 @@ describe('store: one customer per email, flat tax, prices registered from Stripe
     expect(stripe.requests.filter((r) => r.method === 'POST' && r.path === '/v1/tax_rates').length).toBe(1);
   });
 
+  it('offers saved cards only to the signed-in owner of the email, never to someone who typed it', async () => {
+    const own = 'cards@school.example', buy = async (who: Client, email: string, sku = 'cd2-education') => {
+      const res = await who.request('/checkout', { method: 'POST', form: { _csrf: await who.csrfFrom('/store/products/cursedelete'), sku, currency: 'aud', quantity: '1', email, idempotencyKey: `ck_${crypto.randomUUID()}`, name: 'Cara Cards', businessName: 'Card School', country: 'AU' } });
+      expect(res.status).toBe(303);
+      return sessionParams();
+    };
+    const hidden = { allow_redisplay_filters: ['unspecified'] };
+    expect((await buy(new Client(env), own)).saved_payment_method_options).toEqual(hidden);
+
+    const owner = new Client(env);
+    await owner.request('/portal/login', { method: 'POST', form: { _csrf: await owner.csrfFrom('/portal/login'), email: own } });
+    await sendMail();
+    const link = new URL((mail.sent.at(-1) as any).text.match(/https?:\/\/\S+portal\/auth\/verify\S+/)![0]);
+    await owner.request('/portal/auth/verify', { method: 'POST', form: { _csrf: await owner.csrfFrom(link.pathname + link.search), token: link.searchParams.get('token')! } });
+    // Typing another address changes nothing: a signed-in buyer always buys as themselves.
+    const mine = await buy(owner, EMAIL);
+    expect(mine.saved_payment_method_options).toEqual({ payment_method_save: 'enabled', payment_method_remove: 'enabled' });
+    expect(mine.customer).toBe((await custRows(own))[0]!.stripe_customer_id);
+    // The owner having an account does not open their cards to a guest.
+    expect((await buy(new Client(env), own)).saved_payment_method_options).toEqual(hidden);
+    // An account whose emailed link was never used proves nothing.
+    await sql`UPDATE portal_users SET email_verified_at = NULL WHERE email = ${own}`;
+    expect((await buy(owner, own)).saved_payment_method_options).toEqual(hidden);
+    // A free order takes no card.
+    expect((await buy(new Client(env), 'free@school.example', 'cd2-community-reg')).saved_payment_method_options).toBeUndefined();
+  });
+
   it('refuses to sell an edition the email already owns, until a subscription has expired', async () => {
     const sid = sessionIdFrom((await checkout('cd2-education', EMAIL)).location);
     stripe.completeSession(sid, { email: EMAIL, name: 'Office' });

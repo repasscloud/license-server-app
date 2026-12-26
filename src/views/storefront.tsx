@@ -105,7 +105,7 @@ export const ProductDetail = ({ entry, selected, quantity, currency, currencies,
           <input type="hidden" name="sku" value={v.sku} /><input type="hidden" name="currency" value={currency} /><input type="hidden" name="quantity" value={String(quantity)} />
           <input type="hidden" name="idempotencyKey" value={newId('req').replace('req_', 'ck_')} />
           <label for="buyer-email">Email</label><input id="buyer-email" name="email" type="email" required autocomplete="email" readonly={!!email} value={email ?? ''} aria-describedby="email-hint" />
-          <p class="hint" id="email-hint">{email ? 'You are signed in, so this is added to your account.' : 'Your licence is sent here. If you have bought before, use the same address.'}</p>
+          <p class="hint" id="email-hint">{email ? 'You are signed in, so this is added to your account.' : <>Your licence is sent here. If you have bought before, use the same address. To save your card or use a saved one, <a href="/portal/login">sign in first</a>.</>}</p>
           <label for="buyer-name">Your name</label><input id="buyer-name" name="name" required maxlength={200} autocomplete="name" />
           <fieldset data-organisation hidden={!v.org} disabled={!v.org}><legend>Organisation</legend>
             <label for="business">Registered name</label><input id="business" name="businessName" required maxlength={200} autocomplete="organization" aria-describedby="business-hint" /><p class="hint" id="business-hint">This name is written into the licence.</p>
