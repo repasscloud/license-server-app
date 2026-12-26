@@ -16,6 +16,16 @@ This document is **evidence-based**. "Done" means implemented **and** exercised 
 
 **Not verified:** a deployed copy, its Stripe webhook address, real email delivery and live payments. Skipped tests need the client verifiers, which run as separate CI jobs.
 
+## Partner programme (on `dev` or in review, switched off in production)
+
+| Check | Evidence |
+| --- | --- |
+| The whole Health scenario, with all three kinds of partner, on the least-privilege database role | `tests/integration/partner-acceptance.test.ts` |
+| Every portal route that names a record refuses other partners, other customers and strangers, shows nothing and changes nothing. Each form is proven to work for its owner | `tests/integration/partner-security.test.ts` |
+| Upgrade from migration 0012 leaves existing rows and licence files unchanged, and needs no extra grants | `tests/integration/partner-upgrade.test.ts` |
+
+**Not verified:** real Stripe payments and emails for partners, a deployed copy, and the legal and tax questions in [the launch guide](runbooks/partner-launch.md).
+
 ## Verification run (October release)
 
 | Check | Result |

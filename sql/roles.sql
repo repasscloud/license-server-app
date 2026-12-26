@@ -31,7 +31,7 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO repass_runtime;
 REVOKE UPDATE ON audit_events, license_issuances, transfer_events, revocations, key_lifecycle_events,
   entitlement_policy_snapshots, purchase_lines, access_grant_licences, partner_agreement_acceptances, partner_entries, licence_handovers, partner_commissions, commission_payments, partner_commission_values, partner_licence_access, partner_order_balances, partner_credit FROM repass_runtime;
 
-REVOKE INSERT ON partner_licence_access, partner_order_balances, partner_credit FROM repass_runtime; -- views
+REVOKE INSERT ON partner_licence_access, partner_order_balances, partner_credit, partner_commission_values FROM repass_runtime; -- views
 
 -- Housekeeping tables the application legitimately deletes from.
 GRANT DELETE ON rate_limit_buckets, auth_challenges, auth_sessions, idempotency_records, outbox_jobs,
