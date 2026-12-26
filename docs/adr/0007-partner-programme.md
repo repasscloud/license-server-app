@@ -52,6 +52,12 @@ cost a customer a licence.
    is worth now, so a refund or dispute counts however late it comes. `commission_payments` is an append-only list of what staff paid.
    Only the first payment of an order earns commission: renewals, and orders that start with a free trial, earn none.
 
+11. **Account credit is reserved, then used or released, never both.** Placing an order reserves credit. Delivering it uses the credit.
+   Cancelling it, or its payment page closing, releases the credit for good: the database refuses to undo a release, or to deliver
+   the order until the same amount arrives in another way. A card payment that arrives after a release is held, even when there is
+   enough credit. Staff refund it, or collect the missing amount and record it. Each step is in `audit_events` as
+   `partner.credit_reserved`, `credit_released`, `credit_consumed`, `held_payment`, `held_collected` or `held_refunded`.
+
 ## Consequences
 
 - Existing licences need no backfill: no supplier means direct, which is true of all of them.

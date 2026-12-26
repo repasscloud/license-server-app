@@ -114,6 +114,7 @@ export async function placeOrder(sql: Sql, config: Config, stripe: StripeClient,
         VALUES (${id}, ${partnerId}, ${input.customerId}, ${licensee}, ${actor.id}, ${input.idempotencyKey}, ${input.reference}, ${offer.id}, ${price.id}, ${input.quantity}, ${price.currency}, ${price.unit_amount}, ${rate}, ${unitAmount},
                 ${subtotal}, ${tax}, ${total}, ${tx.json(snapshot as never)}, ${stripe.livemode}, ${input.payment}, ${byInvoice ? terms.terms_days : null}, ${onAccount}, ${dueAt}, ${credit}) ON CONFLICT (partner_id, idempotency_key) DO NOTHING RETURNING *`;
       if (!made) return; // the same form, sent twice at once
+      if (credit) await audit(tx, actor, { action: 'partner.credit_reserved', resourceType: 'partner_order', resourceId: id, detail: { partnerId, amount: credit, currency: price.currency } });
       await audit(tx, actor, { action: 'partner.order_placed', resourceType: 'partner_order', resourceId: id, detail: { partnerId, customerId: input.customerId, sku: offer.sku, quantity: input.quantity, rateBps: rate, total, currency: price.currency, payment: input.payment, onAccount, credit } });
       if (byInvoice) {
         const o = await owing(tx, partnerId, stripe.livemode, now);
@@ -222,7 +223,12 @@ export async function owing(db: Db, partnerId: string, livemode: boolean, now = 
   return { owed: Number(r!.owed), overdue: Number(r!.overdue) };
 }
 
-export interface CardPayment { checkoutId: string; paymentIntentId: string | null; reference: string; total: number | null; tax: number; address: InvoiceAddress | null }
+export interface CardPayment { checkoutId: string; paymentIntentId: string | null; reference: string; total: number | null; tax: number; address: InvoiceAddress | null;
+  /** Staff received this order's released credit in another way: the reference of that payment. */
+  collected?: string }
+
+/** Why a late payment is held although it matches its order. Staff can complete only these. */
+export const LATE_PAYMENT = ['its account credit was already released', 'the partner order is cancelled'];
 
 /** The reseller paid by card. Returns why it cannot be delivered, or null once it is. The caller holds the checkout lock. */
 export async function deliverPaidOrder(tx: Tx, config: Config, actor: Actor, orderId: string, pay: CardPayment, now: Date): Promise<string | null> {
@@ -230,14 +236,20 @@ export async function deliverPaidOrder(tx: Tx, config: Config, actor: Actor, ord
   await tx`SELECT 1 FROM partners WHERE customer_id = (SELECT partner_id FROM partner_orders WHERE id = ${orderId}) FOR UPDATE`;
   const [o] = await tx<OrderRow[]>`SELECT * FROM partner_orders WHERE id = ${orderId} FOR UPDATE`;
   if (!o || o.checkout_id !== pay.checkoutId) return 'the partner order does not match this payment';
-  if (o.status !== 'awaiting_payment') return `the partner order is ${o.status}`;
+  const late = !!o.credit_released_at && !!pay.collected;
+  if (o.status !== 'awaiting_payment' && !(late && o.status === 'cancelled')) return `the partner order is ${o.status}`;
   const due = o.total - o.credit, tax = o.credit ? 0 : o.tax;
   if (pay.total !== due || pay.tax !== tax) return `paid ${pay.total} with tax ${pay.tax}, expected ${due} with tax ${tax}`;
-  if (o.credit_released_at) return 'its account credit was already released';
+  if (o.credit_released_at && !late) return 'its account credit was already released';
   // Suspending a partner stops new orders, not one that is already paid. A customer who left gets nothing new.
   if (!(await stillWorksTogether(tx, o))) return 'the customer no longer works with this partner';
+  if (late) {
+    const entryId = await addEntry(tx, actor, o, { kind: 'payment', amount: o.credit, reference: pay.collected! });
+    await audit(tx, actor, { action: 'partner.held_collected', resourceType: 'partner_order', resourceId: o.id, detail: { partnerId: o.partner_id, entryId, collected: o.credit, card: due, total: o.total, currency: o.currency } });
+  }
   const sent = await issueLicences(tx, config, actor, o, { source: 'stripe_checkout', checkoutId: pay.checkoutId, paymentIntentId: pay.paymentIntentId }, now);
-  const invoice = await invoiceOrder(tx, config, o, { licenceIds: sent.licenceIds, purchaseId: sent.purchaseId, address: pay.address, reference: pay.reference, now });
+  // Nothing on this invoice came from account credit when the credit was collected in another way.
+  const invoice = await invoiceOrder(tx, config, late ? { ...o, credit: 0 } : o, { licenceIds: sent.licenceIds, purchaseId: sent.purchaseId, address: pay.address, reference: late ? `${pay.reference}, ${pay.collected}` : pay.reference, now });
   await tellDelivered(tx, config, o, sent.licenceIds, invoice, `Invoice ${invoice.no} is attached (PDF).`);
   return null;
 }
@@ -261,6 +273,7 @@ export async function issueLicences(tx: Tx, config: Config, actor: Actor, o: Ord
     licenceIds.push(ent.licenseId);
   }
   await tx`UPDATE partner_orders SET status = 'delivered', purchase_id = ${purchaseId}, delivered_at = ${now} WHERE id = ${o.id}`;
+  if (o.credit && !o.credit_released_at) await audit(tx, actor, { action: 'partner.credit_consumed', resourceType: 'partner_order', resourceId: o.id, detail: { partnerId: o.partner_id, amount: o.credit, currency: o.currency } });
   await audit(tx, actor, { action: 'partner.order_delivered', resourceType: 'partner_order', resourceId: o.id, detail: { partnerId: o.partner_id, customerId: o.customer_id, purchaseId, licenseIds: licenceIds } });
   return { purchaseId, licenceIds };
 }
@@ -337,6 +350,14 @@ export async function getOrder(db: Db, config: Config, actor: Actor, partnerId: 
 export async function staffOrders(db: Db, actor: Actor, partnerId: string): Promise<OrderView[]> {
   requirePermission(actor, 'partners:read');
   return [...await orderRows(db, partnerId, null)].map((o) => ({ ...o, pay_url: null }));
+}
+export interface HeldOrder { id: string; organisation_name: string; product: string; currency: string; total: number; card: number; missing: number; payment: string | null }
+/** Card payments that arrived after the order's credit was released. Staff refund them, or collect what is missing. */
+export async function heldOrders(db: Db, actor: Actor, partnerId: string, livemode: boolean): Promise<HeldOrder[]> {
+  requirePermission(actor, 'partners:read');
+  return [...await db<HeldOrder[]>`
+    SELECT o.id, o.organisation_name, o.snapshot->'offer'->>'name' AS product, o.currency, o.total, o.total - o.credit AS card, o.credit AS missing, k.stripe_payment_ref AS payment
+    FROM partner_orders o JOIN checkouts k ON k.id = o.checkout_id WHERE o.partner_id = ${partnerId} AND o.livemode = ${livemode} AND o.status <> 'delivered' AND o.credit_released_at IS NOT NULL AND k.status = 'needs_review' AND k.failure_reason IN ${db(LATE_PAYMENT)} ORDER BY o.created_at`];
 }
 /** Every order that still has money owed on it, however old. */
 export async function staffUnpaidOrders(db: Db, actor: Actor, partnerId: string): Promise<OrderView[]> {

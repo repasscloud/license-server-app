@@ -6,7 +6,7 @@ import { DisabledTransport } from '../../src/integrations/mail.ts';
 import { StripeClient } from '../../src/integrations/stripe.ts';
 import { drainJobs } from '../../src/jobs/runner.ts';
 import type { Actor } from '../../src/services/actor.ts';
-import { receiveStripeWebhook } from '../../src/services/billing.ts';
+import { collectHeldOrder, receiveStripeWebhook } from '../../src/services/billing.ts';
 import { listCustomerEntitlements } from '../../src/services/customers.ts';
 import { getInvoice, listInvoices, renderInvoicePdf } from '../../src/services/invoices.ts';
 import * as accounts from '../../src/services/partner-accounts.ts';
@@ -46,7 +46,7 @@ const decide = (o: string, decision: 'approve' | 'decline', note = 'Checked') =>
 const account = () => accounts.accountSummary(sql, config, kim, id, false);
 const licence = async (o: string) => { const l = (await get(o)).licence_ids[0]; return (await listCustomerEntitlements(sql, health)).find((e) => e.license_id === l)!.status; };
 /** Credit from a paid invoice that was returned in time. */
-async function credit() { const o = await order(); await accounts.recordPayment(sql, config, admin, o, { amount: TOTAL, reference: `B-${++n}` }); await giveBack(o); }
+async function credit() { const o = await order(); await accounts.recordPayment(sql, config, admin, o, { amount: (await get(o)).owed, reference: `B-${++n}` }); await giveBack(o); }
 
 beforeAll(async () => {
   let url: string;
@@ -321,6 +321,93 @@ describe('money that moves twice', () => {
     for (let i = 0; i < 2; i++) expect(await hook('checkout.session.completed', fake.publicSession(s))).toMatch(/held|credit was already released/);
     expect((await account()).credit).toBe(0);
     expect((await get(o)).licence_ids).toEqual([]);
+  });
+  /** An order with credit whose card payment arrives after its payment page expired. The credit was spent elsewhere. */
+  async function lateHeld(cancel = false) {
+    await credit(); await accounts.payOutCredit(sql, admin, id, { amount: TOTAL - 5000, reference: `KEEP 50 ${++n}` }, false);
+    const o = await order({ payment: 'card' }), s = await sessionOf(o);
+    expect((await get(o)).credit).toBe(5000);
+    if (cancel) { await orders.cancelOrder(sql, config, stripe, kim, id, o); }
+    else { fake.sessions.get(s)!.status = 'expired'; await hook('checkout.session.expired', fake.publicSession(s)); }
+    expect((await account()).credit).toBe(5000);
+    fake.completeSession(s, { email: kim.label });
+    expect(await hook('checkout.session.completed', fake.publicSession(s))).toMatch(/^held/);
+    return { o, s, charge: fake.charges.get(`ch_for_${fake.sessions.get(s)!.payment_intent}`)! };
+  }
+  const trail = async (o: string) => (await sql<{ action: string }[]>`SELECT action FROM audit_events WHERE resource_id = ${o} AND (action LIKE 'partner.credit_%' OR action LIKE 'partner.held_%') ORDER BY id`).map((r) => r.action);
+  const collect = (o: string, amount = 5000, reference = `EFT ${++n}`) => collectHeldOrder(sql, config, stripe, admin, o, { amount, reference });
+
+  it('every step of a credit reservation is in the audit history', async () => {
+    const some = async () => { await credit(); await accounts.payOutCredit(sql, admin, id, { amount: TOTAL - 5000, reference: `KEEP 50 ${++n}` }, false); };
+    await some();
+    const used = await order({ payment: 'card' }), s = await sessionOf(used);
+    fake.completeSession(s, { email: kim.label });
+    for (let i = 0; i < 2; i++) await hook('checkout.session.completed', fake.publicSession(s));
+    expect(await trail(used)).toEqual(['partner.credit_reserved', 'partner.credit_consumed']);
+    expect((await account()).credit).toBe(0);
+    await some();
+    const left = await order({ payment: 'card' });
+    await orders.cancelOrder(sql, config, stripe, kim, id, left);
+    expect(await trail(left)).toEqual(['partner.credit_reserved', 'partner.credit_released']);
+    await accounts.setTerms(sql, admin, id, { termsDays: 30, creditLimit: null });
+    const invoiced = await order();
+    await orders.cancelOrder(sql, config, stripe, kim, id, invoiced);
+    expect(await trail(invoiced)).toEqual(['partner.credit_reserved', 'partner.credit_released']);
+    expect((await account()).credit).toBe(5000);
+  });
+  it('a late payment is held even when enough credit is there, until staff collect the rest', async () => {
+    const { o, s } = await lateHeld();
+    for (let i = 0; i < 2; i++) expect(await hook('checkout.session.completed', fake.publicSession(s))).toMatch(/^held/);
+    expect(await get(o)).toMatchObject({ state: 'checking', licence_ids: [] });
+    expect((await sql`SELECT 1 FROM audit_events WHERE action = 'partner.held_payment' AND resource_id = ${o}`).length).toBe(1);
+    expect((await lastEmail(sql, config, 'operator_alert'))!.vars.action).toMatch(/50\.00 AUD/);
+    await expect(collect(o, 4999)).rejects.toThrow(/exactly 50\.00 AUD/);
+    await expect(collectHeldOrder(sql, config, stripe, { ...admin, mfaAt: null } as Actor, o, { amount: 5000, reference: 'X' })).rejects.toThrow();
+    const both = await Promise.allSettled([collect(o), collect(o)]);
+    expect(both.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const v = await get(o);
+    expect(v).toMatchObject({ state: 'delivered' }); expect(v.licence_ids).toHaveLength(1);
+    expect((await account()).credit).toBe(5000); // never taken again
+    expect(await trail(o)).toEqual(['partner.credit_reserved', 'partner.credit_released', 'partner.held_payment', 'partner.held_collected']);
+    expect(await hook('checkout.session.completed', fake.publicSession(s))).toMatch(/^duplicate/);
+    expect((await get(o)).licence_ids).toHaveLength(1);
+    const paid = (await accounts.staffAccount(sql, admin, id, false)).entries.find((e) => e.order_id === o && e.kind === 'payment')!;
+    await expect(accounts.correctPayment(sql, admin, paid.id, 'Bounced')).rejects.toThrow(/licence/);
+  });
+  it('an order cancelled before its payment arrived can be refunded or completed too', async () => {
+    const { o, charge } = await lateHeld(true);
+    Object.assign(charge, { amount_refunded: 100 });
+    await expect(collect(o)).rejects.toThrow(/refunded or disputed/);
+    Object.assign(charge, { amount_refunded: charge.amount, refunded: true });
+    expect(await hook('charge.refunded', charge)).toMatch(/refunded/);
+    expect((await trail(o)).at(-1)).toBe('partner.held_refunded');
+    await expect(collect(o)).rejects.toThrow(/not waiting/);
+    expect((await account()).credit).toBe(5000);
+    const again = await lateHeld(true);
+    await collect(again.o);
+    expect((await get(again.o)).licence_ids).toHaveLength(1);
+  });
+  it('the database itself refuses to reuse released credit or deliver what is not fully paid', async () => {
+    const { o } = await lateHeld();
+    await expect(sql`UPDATE partner_orders SET credit_released_at = NULL WHERE id = ${o}`).rejects.toThrow(/released/);
+    const p = await credit().then(() => sql<{ id: string }[]>`SELECT purchase_id AS id FROM partner_orders WHERE partner_id = ${id} AND purchase_id IS NOT NULL ORDER BY created_at DESC LIMIT 1`);
+    await expect(sql`UPDATE partner_orders SET status = 'delivered', delivered_at = now(), purchase_id = ${p[0]!.id} WHERE id = ${o}`).rejects.toThrow(/not fully paid/);
+  });
+  it('a payment held because it does not match the order cannot be completed this way', async () => {
+    await credit(); await accounts.payOutCredit(sql, admin, id, { amount: TOTAL - 5000, reference: `KEEP 50 ${++n}` }, false);
+    const o = await order({ payment: 'card' }), s = await sessionOf(o);
+    fake.sessions.get(s)!.status = 'expired'; await hook('checkout.session.expired', fake.publicSession(s));
+    fake.completeSession(s, { email: kim.label }); fake.sessions.get(s)!.currency = 'usd';
+    expect(await hook('checkout.session.completed', fake.publicSession(s))).toMatch(/currency differs/);
+    expect(await orders.heldOrders(sql, admin, id, false)).toEqual([]);
+    await expect(collect(o)).rejects.toThrow(/not waiting/);
+  });
+  it('staff complete a held order on the partner page', async () => {
+    const { o } = await lateHeld(), s = await signInStaff(env, sql, config), page = `/admin/partners/${id}`;
+    expect(await (await s.request(page)).text()).toContain('Payments on hold');
+    expect(await submit(s, page, `/admin/partner-orders/${o}/collect`, { partnerId: id, currency: 'aud', amount: '50.00', reference: 'EFT PAGE' })).toMatch(/Licence issued/);
+    expect((await get(o)).state).toBe('delivered');
+    expect(await (await s.request(page)).text()).not.toContain('Payments on hold');
   });
   it('an account that stopped reselling cannot gain debt, and can always go back', async () => {
     const o = await order(); await accounts.recordPayment(sql, config, admin, o, { amount: TOTAL, reference: 'PAID' });
