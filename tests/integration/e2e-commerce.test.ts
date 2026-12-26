@@ -789,6 +789,20 @@ describe('store: one customer per email, flat tax, prices registered from Stripe
     // An account whose emailed link was never used proves nothing.
     await sql`UPDATE portal_users SET email_verified_at = NULL WHERE email = ${own}`;
     expect((await buy(owner, own)).saved_payment_method_options).toEqual(hidden);
+    // Cards other projects saved can be of the one kind a guest's page may show, so that guest must sign in.
+    const guest = async () => (await checkout('cd2-education', own)).res;
+    stripe.savedCards.set(mine.customer, [{ id: 'pm_a', allow_redisplay: 'always' }, { id: 'pm_l', allow_redisplay: 'limited' }]);
+    expect((await guest()).status).toBe(303);
+    stripe.savedCards.get(mine.customer)!.push({ id: 'pm_u', allow_redisplay: 'unspecified' });
+    const opened = stripe.requests.filter((r) => r.path === '/v1/checkout/sessions').length;
+    const refused = await guest();
+    expect(refused.status).toBe(412);
+    expect(await refused.text()).toMatch(/Please sign in first/);
+    // The same when the Stripe key may not read cards: never guess.
+    stripe.savedCards.delete(mine.customer);
+    stripe.failNext(/payment_methods/, 403);
+    expect((await guest()).status).toBe(412);
+    expect(stripe.requests.filter((r) => r.path === '/v1/checkout/sessions').length).toBe(opened);
     // A free order takes no card.
     expect((await buy(new Client(env), 'free@school.example', 'cd2-community-reg')).saved_payment_method_options).toBeUndefined();
   });

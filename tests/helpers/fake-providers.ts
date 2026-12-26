@@ -58,6 +58,8 @@ export class FakeStripe {
   prices = new Map<string, Record<string, unknown>>();
   sessions = new Map<string, Record<string, any>>();
   customers = new Map<string, Record<string, any>>();
+  /** Saved cards by customer; tests fill it. */
+  readonly savedCards = new Map<string, Array<{ id: string; allow_redisplay: string }>>();
   taxRates = new Map<string, Record<string, any>>();
   subscriptions = new Map<string, Record<string, any>>();
   invoices = new Map<string, Record<string, any>>();
@@ -161,6 +163,9 @@ export class FakeStripe {
     }
     if (method === 'GET' && path === '/v1/customers') {
       return { object: 'list', data: [...this.customers.values()].filter((c) => !p.email || c.email === p.email).sort((a, b) => b.created - a.created) };
+    }
+    if (method === 'GET' && (m = path.match(/^\/v1\/customers\/([^/]+)\/payment_methods$/))) {
+      return this.customers.has(m[1]!) ? { object: 'list', data: this.savedCards.get(m[1]!) ?? [], has_more: false } : null;
     }
     if (method === 'POST' && path === '/v1/customers') {
       const id = sid('cus');

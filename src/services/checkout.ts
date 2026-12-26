@@ -203,6 +203,22 @@ async function buyerIsCustomer(db: Db, checkoutId: string): Promise<boolean> {
       SELECT 1 FROM customer_members m WHERE m.customer_id = c.id AND m.portal_user_id = u.id AND m.role <> 'member'))`).length > 0;
 }
 
+/**
+ * Buyers can save a card on Stripe's page. Checkout opens on the customer whose email was typed, so saved cards are
+ * only for someone who has proved the customer is theirs. Stripe has no "show none" setting, so anyone else's page is
+ * limited to `unspecified` cards. This server never saves that kind, but other projects in the Stripe account may have:
+ * if this customer has one, or Stripe will not say, the buyer has to sign in.
+ */
+async function savedCardOptions(db: Db, stripe: StripeClient, checkoutId: string, stripeCustomerId: string): Promise<Record<string, unknown>> {
+  if (await buyerIsCustomer(db, checkoutId)) return { payment_method_save: 'enabled', payment_method_remove: 'enabled' };
+  const cards = await stripe.request<{ data: Array<{ allow_redisplay?: string }>; has_more: boolean }>('GET', `/v1/customers/${stripeCustomerId}/payment_methods`, { limit: 100 })
+    .catch((e) => { if (e instanceof StripeError && (e.status === 401 || e.status === 403)) return null; throw e; });
+  if (!cards || cards.has_more || cards.data.some((m) => m.allow_redisplay !== 'always' && m.allow_redisplay !== 'limited')) {
+    throw new AppError('precondition_failed', 'Please sign in first, under "Manage my licences", with the email address you want to buy with. Then place your order again.');
+  }
+  return { allow_redisplay_filters: ['unspecified'] };
+}
+
 /** Open the Stripe page for a stored checkout. Its caller decided who may pay what. */
 export async function startStripeSession(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, checkoutId: string, now: Date): Promise<CheckoutView> {
   const [c] = await sql<{ id: string; status: string; stripe_checkout_url: string | null; quantity: number; currency: string; expected_subtotal: number; snapshot: CheckoutSnapshot; email: string; mode: string; customer_id: string | null; expires_at: Date }[]>`
@@ -218,11 +234,13 @@ export async function startStripeSession(sql: Sql, config: Config, stripe: Strip
   const p = c.snapshot.price;
   let taxRateId: string | null = null;
   let stripeCustomerId: string | null = null;
+  let savedCards: Record<string, unknown> | null = null;
   let stripeProductId: string;
   try {
     stripeProductId = await ensureStripeProduct(sql, stripe, c.snapshot.offer.id);
     if (p.taxRateBps && p.taxLabel) taxRateId = await ensureStripeTaxRate(sql, stripe, p.taxLabel, p.taxRateBps);
     if (c.customer_id) stripeCustomerId = await ensureStripeCustomer(sql, stripe, c.customer_id);
+    if (stripeCustomerId && p.unitAmount > 0) savedCards = await savedCardOptions(sql, stripe, c.id, stripeCustomerId);
   } catch (e) {
     await sql`UPDATE checkouts SET status = 'failed', failure_reason = ${(e as Error).message.slice(0, 500)} WHERE id = ${c.id} AND status IN ('creating', 'failed')`;
     if (e instanceof StripeError) throw new AppError('provider_unavailable', 'Payment provider is unavailable. Please try again shortly.');
@@ -258,13 +276,7 @@ export async function startStripeSession(sql: Sql, config: Config, stripe: Strip
   if (!stripeCustomerId) throw new AppError('precondition_failed', 'Checkout requires a customer');
   params.customer = stripeCustomerId;
   if (offer!.automatic_tax || params.tax_id_collection) params.customer_update = { address: 'auto', name: 'auto' };
-  // Buyers can save a card on Stripe's page. Checkout opens on the customer whose email was typed, so
-  // saved cards are only for someone who has proved the customer is theirs. For anyone else, Stripe is
-  // told to offer only cards of a kind this server never saves ("always" are ticked, "limited" are subscriptions).
-  if (p.unitAmount > 0) {
-    params.saved_payment_method_options = await buyerIsCustomer(sql, c.id)
-      ? { payment_method_save: 'enabled', payment_method_remove: 'enabled' } : { allow_redisplay_filters: ['unspecified'] };
-  }
+  if (savedCards) params.saved_payment_method_options = savedCards;
   if (c.mode === 'subscription') {
     params.subscription_data = { metadata: { repass_checkout_id: c.id }, ...(trialDays ? { trial_period_days: trialDays } : {}) };
   } else {
