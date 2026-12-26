@@ -289,6 +289,33 @@ describe('renewals', () => {
     expect((await theirs()).totals).toMatchObject([{ earned: 25000 }]);
     expect((await licences()).at(-1)).toMatchObject({ renewal_by: B });
   });
+  const endedAgo = (days: number, id = '') => sql`UPDATE entitlements SET expires_at = now() - ${`${days} days`}::interval WHERE customer_id = ${health} AND (${id} = '' OR id = ${id})`;
+  it('a test licence never decides who earns on a real sale', async () => {
+    await first('yearly'); await move(B); await endedAgo(2);
+    await sql`UPDATE checkouts SET livemode = NOT livemode WHERE customer_id = ${health}`;
+    await sale(undefined, hana.label, 'yearly');
+    expect((await theirs()).totals).toEqual([]);
+    expect((await licences()).at(-1)).toMatchObject({ renewal_by: null });
+  });
+  it('the latest licence decides, also when its renewals were moved to us', async () => {
+    await first('yearly'); await move(B); await endedAgo(60);
+    await sale(undefined, hana.label, 'yearly');
+    await move('direct', 'renewals'); await endedAgo(1, (await licences()).at(-1)!.id);
+    await sale(undefined, hana.label, 'yearly');
+    expect((await theirs()).totals).toMatchObject([{ earned: 25000 }]);
+    expect((await licences()).at(-1)).toMatchObject({ renewal_by: null });
+  });
+  it('a suspended partner keeps the renewals after one it earned nothing on', async () => {
+    await first('yearly'); await move(B); await endedAgo(2);
+    await decidePartner(sql, config, admin, B, { decision: 'suspend', reason: 'Checking' });
+    await sale(undefined, hana.label, 'yearly');
+    expect((await licences()).at(-1)).toMatchObject({ renewal_by: B });
+    await decidePartner(sql, config, admin, B, { decision: 'reinstate', reason: 'Checked' });
+    expect((await theirs()).totals).toEqual([]);
+    await endedAgo(1);
+    await sale(undefined, hana.label, 'yearly');
+    expect((await theirs()).totals).toMatchObject([{ earned: 25000 }]);
+  });
   it('a suspended partner earns nothing on a renewal, which is on record; a reseller never does', async () => {
     await first('auto'); await move(B);
     await decidePartner(sql, config, admin, B, { decision: 'suspend', reason: 'Checking' });
