@@ -2,7 +2,7 @@
 
 import { z } from 'zod';
 import type { Config } from '../config.ts';
-import type { Db, Sql, Tx } from '../db/client.ts';
+import type { Db, Sql } from '../db/client.ts';
 import { conflict, invalid, notFound } from '../lib/errors.ts';
 import { newId } from '../lib/ids.ts';
 import { KIND_TEXT, MANAGERS, requireMembership, requirePartnersEnabled, type PartnerKind } from './access.ts';

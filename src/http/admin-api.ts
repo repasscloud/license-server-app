@@ -19,6 +19,7 @@ import * as catalogueImport from '../services/catalogue-import.ts';
 import { listCheckouts } from '../services/checkout.ts';
 import { getOrder, listOrders } from '../services/orders.ts';
 import { resetPortalTotp } from '../services/human-auth.ts';
+import * as partners from '../services/partners.ts';
 import * as customers from '../services/customers.ts';
 import * as email from '../services/email.ts';
 import { getLicenseDetail, grantEntitlements, previewOfferLicences, replaceLicense, searchLicenses } from '../services/entitlements.ts';
@@ -187,6 +188,14 @@ adminApi.get('/customers/:id/entitlements', async (c) => (need(c, 'entitlements:
 adminApi.post('/customers/:id/members', mutation(201, (c, b) => customers.addMember(c.get('deps').sql, actor(c), c.req.param('id')!, z.string().parse(b.email), z.enum(['admin', 'billing', 'member']).parse(b.role), c.get('deps').config)));
 adminApi.delete('/customers/:id/members/:userId', mutation(200, async (c) => (await customers.removeMember(c.get('deps').sql, actor(c), c.req.param('id')!, c.req.param('userId')!), { removed: true })));
 adminApi.post('/portal-users/:userId/reset-mfa', mutation(200, async (c, b) => (confirm(b, c.req.param('userId')!), await resetPortalTotp(c.get('deps').sql, actor(c), c.req.param('userId')!), { reset: true })));
+// --- partners --------------------------------------------------------------------------------
+adminApi.get('/partners', async (c) => c.json({ data: await partners.listPartners(c.get('deps').sql, actor(c)) }));
+adminApi.get('/partners/:id', async (c) => c.json(await partners.getPartner(c.get('deps').sql, actor(c), c.req.param('id'))));
+adminApi.patch('/partners/:id', mutation(200, async (c, b) => (await partners.updatePartner(c.get('deps').sql, actor(c), c.req.param('id')!, b), partners.getPartner(c.get('deps').sql, actor(c), c.req.param('id')!))));
+adminApi.post('/partners/:id/decision', mutation(200, (c, b) => partners.decidePartner(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!, b)));
+adminApi.get('/partner-agreements', async (c) => c.json({ data: await partners.listAgreements(c.get('deps').sql, actor(c)) }));
+adminApi.put('/partner-agreements/:kind/draft', mutation(200, (c, b) => partners.saveAgreementDraft(c.get('deps').sql, actor(c), c.req.param('kind')!, b)));
+adminApi.post('/partner-agreements/:id/publish', mutation(200, (c, b) => (confirm(b, c.req.param('id')!), partners.publishAgreement(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!))));
 adminApi.post('/entitlements/grants', mutation(201, async (c, b) => {
   const r = await grantEntitlements(c.get('deps').sql, c.get('deps').config, actor(c), b);
   // Activation keys are returned once here (grant response) and are otherwise unrecoverable.

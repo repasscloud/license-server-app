@@ -87,7 +87,7 @@ ON CONFLICT DO NOTHING;
 
 -- Starting points for a lawyer to review. They are drafts: no partner can be approved until staff publish one.
 INSERT INTO partner_agreements (id, kind, version, title, body) VALUES
-('agv_referral_1', 'referral', 1, 'Referral Partner Agreement', $T$This agreement is between RePass Cloud ("we", "us") and the organisation that accepts it in the partner portal ("you").
+('agv_referral_1', 'referral', 1, 'Referral Partner Agreement', $T$This agreement is between RePass Cloud Pty Ltd ("we", "us") and the organisation that accepts it in the partner portal ("you").
 
 ## 1. What you do
 You introduce customers to us. We sell to them, invoice them, supply the software and support them. You do not quote prices other than our published prices, and you cannot make promises or agree terms for us.
@@ -124,7 +124,7 @@ Nothing here removes rights that the law, including the Australian Consumer Law,
 
 ## 10. Law
 The law of South Australia applies, and its courts decide disputes. Before going to court, we both try to settle a dispute by talking for at least 14 days.$T$),
-('agv_sales_1', 'sales', 1, 'Authorised Sales Partner Agreement', $T$This agreement is between RePass Cloud ("we", "us") and the organisation that accepts it in the partner portal ("you").
+('agv_sales_1', 'sales', 1, 'Authorised Sales Partner Agreement', $T$This agreement is between RePass Cloud Pty Ltd ("we", "us") and the organisation that accepts it in the partner portal ("you").
 
 ## 1. What you do
 You find customers, help them choose the right licence and may help them to install it. The customer buys from us. We invoice the customer, and the customer's licence is with us. You may quote our published prices. You cannot change them or agree other terms for us.
@@ -167,7 +167,7 @@ Nothing here removes rights that the law, including the Australian Consumer Law,
 
 ## 12. Law
 The law of South Australia applies, and its courts decide disputes. Before going to court, we both try to settle a dispute by talking for at least 14 days.$T$),
-('agv_reseller_1', 'reseller', 1, 'Authorised Reseller Agreement', $T$This agreement is between RePass Cloud ("we", "us") and the organisation that accepts it in the partner portal ("you").
+('agv_reseller_1', 'reseller', 1, 'Authorised Reseller Agreement', $T$This agreement is between RePass Cloud Pty Ltd ("we", "us") and the organisation that accepts it in the partner portal ("you").
 
 ## 1. What you do
 You buy licences from us and sell them to your customers in your own name. You set your own prices, invoice your customers and give them first-line support. The customer is the licence holder named in the licence, and our software licence terms apply between the customer and us.
@@ -178,7 +178,7 @@ You buy licences from us and sell them to your customers in your own name. You s
 - You may not sell on through other resellers unless we agree in writing.
 
 ## 3. Prices
-Your discount for each product is shown in the portal. It is between 25% and 40% off our published price. We can change prices and discounts for future orders. Orders already placed keep their price. Prices are without GST unless we say otherwise.
+Your discount for each product is shown in the portal. It is between 25% and 40% off our published price. We can change prices and discounts for future orders. Orders already placed keep their price. The portal shows each price and whether it includes GST.
 
 ## 4. Payment
 - We send you a tax invoice for each order. Your payment terms are shown in the portal: payment with the order, or 14 days, 30 days or another number of days from the invoice.
