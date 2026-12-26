@@ -60,6 +60,7 @@ Follow [deployment.md, section 5.2](deployment.md#52-taking-real-payments): acti
 
 ## 5. Custodia
 
+- [ ] Create [Custodia's production signing key](custodia-production-key.md).
 - [ ] Follow [custodia-launch.md](custodia-launch.md).
 
 ## 6. Advertise

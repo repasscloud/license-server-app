@@ -11,12 +11,14 @@ It uses test keys and test prices, works in a temporary copy and never contacts 
 ## Before you start
 
 - This server is deployed ([go-live.md](go-live.md)).
-- `docs/catalogue/custodia.csv` has a price in all 11 currencies. AUD is filled in. The other 10 are blank and nothing can go on sale until you set them. Use minor units: `99900` is 999.00, but yen are whole.
+- You have approved the [prices](../catalogue/README.md#prices). Ten of the 11 currencies were calculated from AUD.
 - You have `rp` from [terminal-admin-api.md](terminal-admin-api.md), with a token that has `products:read`, `products:write`, `prices:read`, `prices:write`, `signing_keys:read_public` and `signing_keys:manage`.
 
 Every step can also be done in the admin portal under **Signing keys**, **Import** and **Products**.
 
 ## 1. Create the signing key
+
+[Custodia's production signing key](custodia-production-key.md) explains this step in full, including what to back up first.
 
 ```zsh
 KEY=custodia-p256-2026
