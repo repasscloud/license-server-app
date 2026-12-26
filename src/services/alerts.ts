@@ -39,7 +39,8 @@ export async function raiseAlert(db: Db, config: Config, actor: Actor, a: AlertI
 
 /** Emails a customer needs to use, renew or stop using what they paid for. Sign-in links are left out: they expire and can be requested again. */
 const CUSTOMER_EMAILS = ['purchase_confirmation', 'order_under_review', 'refund_confirmation', 'licence_updated', 'payment_receipt', 'subscription_renewed',
-  'subscription_payment_failed', 'subscription_expiring', 'server_licence_expiring', 'entitlement_revoked'];
+  'subscription_payment_failed', 'subscription_expiring', 'server_licence_expiring', 'entitlement_revoked',
+  'partner_order_delivered', 'partner_invoice', 'licence_supplied'];
 
 /**
  * Failures no request will ever report: a customer email or a background job that gave up, or a queue

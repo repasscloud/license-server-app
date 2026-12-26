@@ -15,20 +15,19 @@ ALTER TABLE partner_orders
 CREATE TRIGGER partner_orders_terms_immutable BEFORE UPDATE ON partner_orders
   FOR EACH ROW EXECUTE FUNCTION forbid_column_changes('payment', 'terms_days', 'on_account', 'due_at');
 
--- Every change to what a reseller owes, or to its credit with us. Never edited: a mistake gets a second entry.
+-- Every change to what a reseller owes. Never edited: a mistake gets a second entry.
 CREATE TABLE partner_entries (
   id          text PRIMARY KEY,                         -- ple_…
   partner_id  text NOT NULL REFERENCES partners(customer_id),
-  order_id    text REFERENCES partner_orders(id),
-  kind        text NOT NULL CHECK (kind IN ('payment', 'correction', 'cancelled', 'returned', 'credit_added', 'credit_used')),
+  order_id    text NOT NULL REFERENCES partner_orders(id),
+  kind        text NOT NULL CHECK (kind IN ('payment', 'correction', 'cancelled')),
   currency    currency_code NOT NULL,
-  amount      bigint NOT NULL,                          -- in minor units; what it takes off the order, or adds to the credit
+  amount      bigint NOT NULL,                          -- in minor units; what it takes off the order
   reference   text NOT NULL CHECK (length(reference) BETWEEN 1 AND 200),
   corrects    text UNIQUE REFERENCES partner_entries(id),   -- the payment this takes back, once
   created_by  text NOT NULL,
   created_at  timestamptz NOT NULL DEFAULT now(),
-  CHECK (CASE WHEN kind = 'correction' THEN amount < 0 AND corrects IS NOT NULL ELSE amount > 0 AND corrects IS NULL END),
-  CHECK (order_id IS NOT NULL OR kind = 'credit_added')
+  CHECK (CASE WHEN kind = 'correction' THEN amount < 0 AND corrects IS NOT NULL ELSE amount > 0 AND corrects IS NULL END)
 );
 CREATE INDEX partner_entries_order ON partner_entries (order_id);
 CREATE INDEX partner_entries_partner ON partner_entries (partner_id, created_at DESC);
@@ -37,7 +36,7 @@ CREATE TRIGGER partner_entries_append_only BEFORE UPDATE OR DELETE ON partner_en
 -- The one definition of what is still owed on an invoiced order.
 CREATE VIEW partner_order_balances AS
   SELECT o.id AS order_id, o.partner_id, o.currency, o.due_at,
-    o.total - coalesce((SELECT sum(e.amount) FROM partner_entries e WHERE e.order_id = o.id AND e.kind <> 'credit_added'), 0)::bigint AS owed
+    o.total - coalesce((SELECT sum(e.amount) FROM partner_entries e WHERE e.order_id = o.id), 0)::bigint AS owed
   FROM partner_orders o WHERE o.payment = 'terms';
 
 ALTER TABLE purchases DROP CONSTRAINT purchases_source_check, ADD CONSTRAINT purchases_source_check CHECK (source IN ('stripe_checkout', 'admin_grant', 'partner_terms'));

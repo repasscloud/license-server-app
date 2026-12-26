@@ -41,7 +41,7 @@ cost a customer a licence.
    An emailed invitation link is not carried through sign-in: `/portal/invitations` lists what was sent to the verified address.
 7. **Production keeps the programme off** until the owner sets `PARTNERS_ENABLED` to `"true"`. The tables are inert without it.
 8. **What a reseller owes is worked out, never stored.** Each invoiced order has a total, and `partner_entries` is an append-only list of
-   payments, corrections and credits against it. The view `partner_order_balances` adds them up. Orders on account lock the partner's row first,
+   payments, corrections and cancellations against it. The view `partner_order_balances` adds them up. Orders on account lock the partner's row first,
    so two orders at once cannot pass the credit limit.
 
 ## Consequences

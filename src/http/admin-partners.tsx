@@ -56,7 +56,7 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
   const account = async (c: Ctx, id: string) => {
     const [a, orders] = [await accounts.staffAccount(db(c), c.get('actor'), id), await staffOrders(db(c), c.get('actor'), id)];
     const edit = can(c, 'partners:manage'), csrf = c.get('csrf');
-    const KIND: Record<string, string> = { payment: 'Payment', correction: 'Taken back', cancelled: 'Order cancelled', returned: 'Returned', credit_added: 'Credit added', credit_used: 'Credit used' };
+    const KIND: Record<string, string> = { payment: 'Payment', correction: 'Taken back', cancelled: 'Order cancelled' };
     return <>
       <h2>Payment terms</h2><p>{termsText(a)} Owes <strong>{money(a.owed, a.currency)}</strong>{a.overdue ? <>, <strong class="danger-text">{money(a.overdue, a.currency)} overdue</strong></> : null}.</p>
       {edit ? <form class="card" method="post" action={`/admin/partners/${id}/terms`}><Csrf token={csrf} /><div class="row">
