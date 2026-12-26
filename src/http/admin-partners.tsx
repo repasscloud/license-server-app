@@ -7,6 +7,8 @@ import { longDate } from '../lib/dates.ts';
 import { KIND_TEXT, type PartnerKind } from '../services/access.ts';
 import { listProducts } from '../services/catalogue.ts';
 import { listRates, percent, RATE_RANGE, setPartnerRate } from '../services/partner-rates.ts';
+import { staffOrders } from '../services/partner-orders.ts';
+import { OrderTable } from '../views/partner-orders.tsx';
 import * as partners from '../services/partners.ts';
 import { AgreementText } from '../views/agreement.tsx';
 import { Fact, Facts, Id } from '../views/console.tsx';
@@ -97,6 +99,7 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
       {can(c, 'partners:manage') ? <details class="card"><summary>Change kind, currency or support email</summary><form method="post" action={`/admin/partners/${p.customer_id}`}><Csrf token={c.get('csrf')} />
         <div class="row"><div><label for="kind">Kind (they must accept that agreement)</label><select id="kind" name="kind">{KINDS.map(([k, t]) => <option value={k} selected={k === p.kind}>{t}</option>)}</select></div><div><label for="se">Support email</label><input id="se" name="supportEmail" type="email" value={p.support_email ?? ''} /></div><div><label for="cu">Currency</label><input id="cu" name="currency" value={p.currency.toUpperCase()} pattern="[A-Za-z]{3}" maxlength={3} required /></div></div><button type="submit">Save</button></form></details> : null}
       {p.status === 'applied' || p.status === 'rejected' ? null : <><h2>Rates for this partner</h2><p class="muted">Leave a box empty to use the usual rate.</p>{await rateTable(c, KINDS.filter(([k]) => k === p.kind), p.customer_id)}</>}
+      {p.kind === 'reseller' ? <><h2>Orders</h2><OrderTable orders={await staffOrders(db(c), c.get('actor'), p.customer_id)} /></> : null}
       <h2>Agreements accepted</h2>
       {p.acceptances.length ? <div class="table-wrap"><table><thead><tr><th>Agreement</th><th>Accepted by</th><th>When</th></tr></thead><tbody>{p.acceptances.map((a) => <tr><td>{a.title}, version {a.version}</td><td>{a.accepted_name}<br />{a.accepted_email}</td><td class="nowrap">{fmt(a.accepted_at)}</td></tr>)}</tbody></table></div> : <p>None yet.</p>}
       <h2>Customers</h2>
