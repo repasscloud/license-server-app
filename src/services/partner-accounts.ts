@@ -75,6 +75,7 @@ export async function correctPayment(sql: Sql, actor: Actor, entryId: string, re
       await audit(tx, actor, { action: 'partner.credit_payout_corrected', resourceType: 'partner', resourceId: e.partner_id, detail: { entryId, amount: e.amount, currency: e.currency, reason: why } });
       return { owed: 0 };
     }
+    if ((await tx`SELECT 1 FROM partner_orders WHERE id = ${e.order_id} AND payment = 'card'`).length) throw conflict('This money completed an order paid by card, and its licence is already out. Settle it with the partner, and revoke the licence if needed.');
     const o = await lockInvoiced(tx, e.order_id);
     if ((await tx`SELECT 1 FROM partner_entries WHERE corrects = ${entryId}`).length) throw conflict('This payment was already taken back');
     const [p] = await tx<{ currency: string }[]>`SELECT currency FROM partners WHERE customer_id = ${o.partner_id}`;

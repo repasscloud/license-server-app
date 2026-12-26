@@ -8,7 +8,8 @@ import { KIND_TEXT, type PartnerKind } from '../services/access.ts';
 import { listProducts } from '../services/catalogue.ts';
 import { listRates, percent, RATE_RANGE, setPartnerRate } from '../services/partner-rates.ts';
 import { decideReturn, outcomeText } from '../services/partner-returns.ts';
-import { staffOrders, staffUnpaidOrders } from '../services/partner-orders.ts';
+import { collectHeldOrder } from '../services/billing.ts';
+import { heldOrders, staffOrders, staffUnpaidOrders } from '../services/partner-orders.ts';
 import { correctCommissionPayment, payCommission, staffCommissions } from '../services/commissions.ts';
 import { Sales, Totals } from '../views/commissions.tsx';
 import { partnerLicences } from '../services/handover.ts';
@@ -60,6 +61,7 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
   /** Terms, what is owed, and every order of a reseller, or of a partner that used to be one. */
   const account = async (c: Ctx, id: string, kind: PartnerKind) => {
     const [a, orders] = [await accounts.staffAccount(db(c), c.get('actor'), id, c.get('deps').stripe.livemode), await staffOrders(db(c), c.get('actor'), id)];
+    const held = await heldOrders(db(c), c.get('actor'), id, c.get('deps').stripe.livemode);
     const reseller = kind === 'reseller', edit = can(c, 'partners:manage'), csrf = c.get('csrf');
     if (!reseller && !orders.length && !a.entries.length) return null;
     const KIND: Record<string, string> = { payment: 'Payment', correction: 'Taken back', cancelled: 'Order cancelled', returned: 'Returned', credit_added: 'Credit added', credit_taken: 'Credit taken back', credit_paid: 'Credit paid out', credit_unpaid: 'Payout taken back' };
@@ -78,6 +80,11 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
         {edit ? <details class="card"><summary>Pay it to their bank instead</summary><form method="post" action={`/admin/partners/${id}/credit-payments`}><Csrf token={csrf} /><div class="row">
           <div><label for="cp">Amount sent, {a.currency.toUpperCase()}</label><input id="cp" name="amount" inputmode="decimal" value={moneyInput(a.credit, a.currency)} required /></div>
           <div><label for="cpr">Bank reference</label><input id="cpr" name="reference" required maxlength={200} /></div></div><p class="muted">Send the money first. This only records it.</p><button type="submit">Record</button></form></details> : null}</> : null}
+      {held.length ? <><h2>Payments on hold</h2><p>These card payments arrived after the payment page had closed and the account credit was given back. Refund the payment in Stripe, or collect the missing amount and record it here to issue the licence.</p>
+        {held.map((o) => <div class="card"><p><strong>{o.product} for {o.organisation_name}</strong>: {money(o.total, o.currency)}. Paid by card: {money(o.card, o.currency)}. Missing: <strong>{money(o.missing, o.currency)}</strong>.</p><p class="muted">Stripe payment <code>{o.payment}</code></p>
+          {edit ? <form method="post" action={`/admin/partner-orders/${o.id}/collect`}><Csrf token={csrf} /><input type="hidden" name="partnerId" value={id} /><input type="hidden" name="currency" value={o.currency} /><div class="row">
+            <div><label for={`ha-${o.id}`}>Amount collected, {o.currency.toUpperCase()}</label><input id={`ha-${o.id}`} name="amount" inputmode="decimal" value={moneyInput(o.missing, o.currency)} required /></div>
+            <div><label for={`hr-${o.id}`}>Bank reference</label><input id={`hr-${o.id}`} name="reference" required maxlength={150} /></div></div><button type="submit">Record and issue the licence</button></form> : null}</div>)}</> : null}
       <h2>Orders</h2><OrderTable orders={orders} />
       {edit ? (await staffUnpaidOrders(db(c), c.get('actor'), id)).map((o) => <details class="card"><summary>Invoice {o.invoice_no === null ? '' : invoiceNumber(c.get('deps').config, o.invoice_no, o.livemode)} for {o.organisation_name}: {money(o.owed, o.currency)} owed, due {longDate(o.due_at!)}</summary>
         <form method="post" action={`/admin/partner-orders/${o.id}/payments`}><Csrf token={csrf} /><input type="hidden" name="partnerId" value={id} /><input type="hidden" name="currency" value={o.currency} /><div class="row">
@@ -121,6 +128,10 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
   ui.post('/partner-orders/:id/payments', action(async (c, f) => {
     const r = await accounts.recordPayment(db(c), c.get('deps').config, c.get('actor'), c.req.param('id')!, { amount: amount(f.amount, f.currency ?? ''), reference: f.reference ?? '' });
     return back(c, `/admin/partners/${f.partnerId}`, r.delivered ? 'Payment recorded and licence issued' : 'Payment recorded');
+  }));
+  ui.post('/partner-orders/:id/collect', action(async (c, f) => {
+    await collectHeldOrder(db(c), c.get('deps').config, c.get('deps').stripe, c.get('actor'), c.req.param('id')!, { amount: amount(f.amount, f.currency ?? ''), reference: f.reference ?? '' });
+    return back(c, `/admin/partners/${f.partnerId}`, 'Licence issued');
   }));
   ui.post('/partner-orders/:id/cancel', action(async (c, f) => {
     await accounts.staffCancelOrder(db(c), c.get('deps').config, c.get('actor'), c.req.param('id')!);

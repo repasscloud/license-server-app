@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-The partner programme. Adds database migrations 0013 to 0024. Switched off in production; see
+The partner programme. Adds database migrations 0013 to 0025. Switched off in production; see
 [the launch guide](docs/runbooks/partner-launch.md) before turning it on.
 
 ### Added
@@ -17,6 +17,8 @@ The partner programme. Adds database migrations 0013 to 0024. Switched off in pr
 - Resellers order licences for their customers by card, by invoice (14, 30 or any number of days) or on account up to a credit limit.
   The reseller gets the GST invoice. The customer owns the licence and never sees the price.
 - Returns that resellers log themselves: in full within 7 days, later as account credit less the card fee.
+- A card payment that arrives after an order's account credit was given back is held. Staff refund it or collect the missing amount,
+  and every step of the credit is in the audit history.
 - Commission for referral and sales partners through a link or code, counted 7 days after payment and reduced by any refund.
 - Customers see who supplied each licence, group licences by region, and decide what each partner may see or do, for how long.
   They can move support or renewals to another partner, or stop working with one, without losing a licence.

@@ -19,13 +19,14 @@ import { editionLabel } from '../lib/editions.ts';
 import { recordCommission } from './commissions.ts';
 import { EffectivePolicySchema, type EffectivePolicy } from '../domain/policy.ts';
 import { StripeClient, StripeError, verifyStripeSignature, WebhookSignatureError, type VerifiedStripeEvent } from '../integrations/stripe.ts';
-import { AppError, invalid, notFound } from '../lib/errors.ts';
+import { z } from 'zod';
+import { AppError, conflict, invalid, notFound } from '../lib/errors.ts';
 import { newId } from '../lib/ids.ts';
 import { money } from '../lib/money.ts';
 import { longDate } from '../lib/dates.ts';
 import { fromUnixSeconds } from '../lib/time.ts';
 import { BILLING, requireMembership } from './access.ts';
-import { requirePermission, type Actor } from './actor.ts';
+import { requireHighRisk, requirePermission, type Actor } from './actor.ts';
 import { clearAlerts, raiseAlert } from './alerts.ts';
 import { audit } from './audit.ts';
 import type { CheckoutSnapshot } from './checkout.ts';
@@ -191,7 +192,7 @@ export async function handleCheckoutSession(sql: Sql, config: Config, stripe: St
 
 async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId: string, session: StripeSession, livemode: boolean, now: Date): Promise<string> {
   return sql.begin(async (tx) => {
-    const [chk] = await tx<{ id: string; status: string; customer_id: string | null; email: string; quantity: number; currency: string; expected_subtotal: number; snapshot: CheckoutSnapshot; stripe_price_id: string; stripe_product_id: string | null; refunded_at: Date | null }[]>`
+    const [chk] = await tx<{ id: string; status: string; customer_id: string | null; email: string; quantity: number; currency: string; expected_subtotal: number; snapshot: CheckoutSnapshot; stripe_price_id: string; stripe_product_id: string | null; refunded_at: Date | null; failure_reason: string | null }[]>`
       SELECT * FROM checkouts WHERE id = ${checkoutId} FOR UPDATE`;
     if (!chk) throw notFound('Checkout');
     if (chk.status === 'completed') return 'duplicate: already fulfilled';
@@ -243,7 +244,13 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
       const refused = await deliverPaidOrder(tx, config, actor, chk.snapshot.partnerOrder.id, {
         checkoutId, paymentIntentId: idOf(session.payment_intent), reference: idOf(session.payment_intent) ?? session.id, total: session.amount_total, tax: session.total_details?.amount_tax ?? 0, address: details.address ?? null,
       }, now);
-      if (refused) return holdOrder(tx, config, actor, chk, session, livemode, 'order_not_delivered', refused);
+      if (refused) {
+        if (chk.status === 'needs_review' && chk.failure_reason === refused) return `held: ${refused}`; // the same event again
+        const [o] = await tx<{ id: string; partner_id: string; credit: number; released: boolean }[]>`SELECT id, partner_id, credit, credit_released_at IS NOT NULL AS released FROM partner_orders WHERE id = ${chk.snapshot.partnerOrder.id}`;
+        if (o) await audit(tx, actor, { action: 'partner.held_payment', outcome: 'failure', resourceType: 'partner_order', resourceId: o.id, detail: { partnerId: o.partner_id, checkoutId, reason: refused, amount: session.amount_total, missing: o.released ? o.credit : 0, currency: chk.currency } });
+        const collect = o?.released ? ` Or collect the missing ${money(o.credit, chk.currency)} from the reseller and record it on their page (${o.partner_id}), which delivers the order. Their account credit is not used for this again.` : '';
+        return holdOrder(tx, config, actor, chk, session, livemode, 'order_not_delivered', refused, collect ? `The payment page had closed and the account credit was given back before this payment arrived. Refund payment ${idOf(session.payment_intent)} in Stripe.${collect}` : undefined);
+      }
       await tx`UPDATE checkouts SET status = 'completed', completed_at = now(), failure_reason = NULL WHERE id = ${checkoutId}`;
       await clearAlerts(tx, actor, checkoutId, 'delivered');
       return `fulfilled partner order ${chk.snapshot.partnerOrder.id}`;
@@ -322,12 +329,40 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
   });
 }
 
+export const CollectInput = z.object({ amount: z.number().int().min(1), reference: z.string().trim().min(1, 'Enter the bank reference').max(150) }).strict();
+
+/** Staff collected what was missing from a late payment after the order's credit was released. Only then is it delivered. */
+export async function collectHeldOrder(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, orderId: string, raw: unknown, now = new Date()): Promise<{ delivered: true }> {
+  requireHighRisk(actor, 'partners:manage');
+  const input = CollectInput.parse(raw);
+  const [w] = await sql<{ checkout_id: string | null; session: string | null; livemode: boolean }[]>`SELECT o.checkout_id, k.stripe_checkout_session_id AS session, o.livemode FROM partner_orders o LEFT JOIN checkouts k ON k.id = o.checkout_id WHERE o.id = ${orderId}`;
+  if (!w) throw notFound('Order');
+  if (!w.checkout_id || !w.session || w.livemode !== stripe.livemode) throw conflict('This order is not waiting for a missing amount');
+  const session = await stripe.request<StripeSession>('GET', `/v1/checkout/sessions/${w.session}`);
+  await sql.begin(async (tx) => {
+    const [k] = await tx<{ status: string; refunded_at: Date | null }[]>`SELECT status, refunded_at FROM checkouts WHERE id = ${w.checkout_id} FOR UPDATE`;
+    const [o] = await tx<{ credit: number; currency: string; status: string; released: boolean }[]>`SELECT credit, currency, status, credit_released_at IS NOT NULL AS released FROM partner_orders WHERE id = ${orderId}`;
+    if (k!.status !== 'needs_review' || k!.refunded_at || !o!.released || o!.status === 'delivered') throw conflict('This order is not waiting for a missing amount');
+    if (input.amount !== o!.credit) throw invalid(`Collect exactly ${money(o!.credit, o!.currency)} to complete this order`);
+    // Asked under the lock: the card payment must still be ours in full.
+    const pi = idOf(session.payment_intent);
+    const paid = pi ? (await stripe.request<{ latest_charge: (StripeCharge & { disputed?: boolean }) | null }>('GET', `/v1/payment_intents/${pi}`, { expand: ['latest_charge.balance_transaction'] })).latest_charge : null;
+    if (session.payment_status !== 'paid' || !paid || paid.amount_refunded > 0 || paid.disputed) throw conflict('The card payment was refunded or disputed, so this order cannot be completed');
+    const refused = await deliverPaidOrder(tx, config, actor, orderId, { checkoutId: w.checkout_id!, paymentIntentId: pi, reference: pi!, total: session.amount_total, tax: session.total_details?.amount_tax ?? 0,
+      address: session.customer_details?.address ?? null, collected: input.reference }, now);
+    if (refused) throw conflict(`This order cannot be delivered: ${refused}. Refund the card payment and return what you collected.`);
+    await tx`UPDATE checkouts SET status = 'completed', completed_at = now(), failure_reason = NULL WHERE id = ${w.checkout_id}`;
+    await clearAlerts(tx, actor, w.checkout_id!, 'the missing amount was collected');
+  });
+  return { delivered: true };
+}
+
 /**
  * The order cannot be delivered. If money was (or will be) taken, that is ours to fix: keep it
  * apart from failed payments, tell the operator what to do and tell the buyer not to pay again.
  */
 async function holdOrder(tx: Tx, config: Config, actor: Actor, chk: { id: string; email: string; expected_subtotal: number; snapshot: CheckoutSnapshot }, session: StripeSession, livemode: boolean,
-  kind: 'order_not_delivered' | 'duplicate_payment', reason: string): Promise<string> {
+  kind: 'order_not_delivered' | 'duplicate_payment', reason: string, whatToDo?: string): Promise<string> {
   const subscription = session.mode === 'subscription';
   const paid = subscription || (session.amount_total ?? chk.expected_subtotal) > 0;
   await tx`UPDATE checkouts SET status = ${paid ? 'needs_review' : 'failed'}, failure_reason = ${reason}, stripe_payment_ref = ${idOf(subscription ? session.invoice : session.payment_intent)} WHERE id = ${chk.id}`;
@@ -337,7 +372,7 @@ async function holdOrder(tx: Tx, config: Config, actor: Actor, chk: { id: string
   await raiseAlert(tx, config, actor, {
     kind, subjectType: 'checkout', subjectId: chk.id, livemode,
     summary: kind === 'duplicate_payment' ? `${chk.snapshot.offer.name} was paid for twice` : `A paid order for ${chk.snapshot.offer.name} was not delivered`,
-    action: kind === 'duplicate_payment' ? `The customer already has this licence, so no second one was issued. ${stop}. This alert closes when a one-time payment is fully refunded.`
+    action: whatToDo ? whatToDo : kind === 'duplicate_payment' ? `The customer already has this licence, so no second one was issued. ${stop}. This alert closes when a one-time payment is fully refunded.`
       : `Stripe's order does not match ours (${reason}). ${stop}, or grant the licence from the customer's page and resolve this alert.`,
   });
   await enqueueEmail(tx, config, { businessKey: `order_review:${chk.id}`, templateKey: 'order_under_review', to: chk.email, vars: { productSummary: chk.snapshot.offer.name, checkoutId: chk.id } });
@@ -692,6 +727,8 @@ async function handleRefund(sql: Sql, config: Config, stripe: StripeClient, acto
       if (!full) return `partial refund of undelivered order ${chk.id}`;
       await tx`UPDATE checkouts SET status = 'failed', refunded_at = now() WHERE id = ${chk.id} AND status <> 'completed'`;
       await clearAlerts(tx, actor, chk.id, 'refunded in Stripe');
+      const [o] = await tx<{ id: string; partner_id: string }[]>`SELECT id, partner_id FROM partner_orders WHERE checkout_id = ${chk.id}`;
+      if (o) await audit(tx, actor, { action: 'partner.held_refunded', resourceType: 'partner_order', resourceId: o.id, detail: { partnerId: o.partner_id, chargeId: current.id, amount: current.amount_refunded } });
       return `undelivered order ${chk.id} refunded`;
     }
     await linkOrder(tx, actor, rows);

@@ -202,6 +202,7 @@ adminApi.get('/partners/:id/orders', async (c) => c.json({ data: await staffOrde
 adminApi.get('/partners/:id/account', async (c) => c.json(await accounts.staffAccount(c.get('deps').sql, actor(c), c.req.param('id'), c.get('deps').stripe.livemode)));
 adminApi.put('/partners/:id/terms', mutation(200, (c, b) => accounts.setTerms(c.get('deps').sql, actor(c), c.req.param('id')!, b)));
 adminApi.post('/partner-orders/:id/payments', mutation(201, (c, b) => accounts.recordPayment(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!, b)));
+adminApi.post('/partner-orders/:id/collect', mutation(200, (c, b) => billing.collectHeldOrder(c.get('deps').sql, c.get('deps').config, c.get('deps').stripe, actor(c), c.req.param('id')!, b)));
 adminApi.post('/partner-orders/:id/cancel', mutation(200, (c, b) => (confirm(b, c.req.param('id')!), accounts.staffCancelOrder(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!))));
 adminApi.post('/partners/:id/credit-payments', mutation(201, (c, b) => accounts.payOutCredit(c.get('deps').sql, actor(c), c.req.param('id')!, b, c.get('deps').stripe.livemode)));
 adminApi.get('/partners/:id/commission', async (c) => c.json(await staffCommissions(c.get('deps').sql, actor(c), c.req.param('id'), c.get('deps').stripe.livemode)));
