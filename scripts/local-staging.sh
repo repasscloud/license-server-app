@@ -29,7 +29,7 @@ if ! docker start "$name" >/dev/null 2>&1; then
   POSTGRES_PASSWORD="$OWNER_PASSWORD" docker run -d --name "$name" -p "127.0.0.1:$port:5432" \
     -e POSTGRES_PASSWORD -e POSTGRES_DB=repass_staging postgres:18 >/dev/null
 fi
-export DATABASE_URL="postgres://postgres:$OWNER_PASSWORD@127.0.0.1:$port/repass_staging"
+export DATABASE_URL="postgres://postgres:${OWNER_PASSWORD}@127.0.0.1:$port/repass_staging"
 for _ in $(seq 60); do psql "$DATABASE_URL" -qc 'SELECT 1' >/dev/null 2>&1 && break; sleep 0.5; done
 
 npm run --silent db:migrate
@@ -42,6 +42,6 @@ fi
 echo "Staging database ready on 127.0.0.1:$port"
 
 if [ "${1:-up}" = run ]; then
-  export CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE="postgres://repass_runtime:$RUNTIME_PASSWORD@127.0.0.1:$port/repass_staging"
+  export CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE="postgres://repass_runtime:${RUNTIME_PASSWORD}@127.0.0.1:$port/repass_staging"
   exec npm run dev
 fi
