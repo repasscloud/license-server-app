@@ -222,7 +222,7 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
     const stripeCustomerId = idOf(session.customer);
     let customerId = chk.customer_id;
     if (!customerId && stripeCustomerId) customerId = (await tx<{ id: string }[]>`SELECT customer_id AS id FROM stripe_customers WHERE stripe_customer_id = ${stripeCustomerId}`)[0]?.id ?? null;
-    if (!customerId) customerId = (await tx<{ id: string }[]>`SELECT id FROM customers WHERE billing_email = ${(session.customer_details?.email ?? chk.email).toLowerCase()}`)[0]?.id ?? null;
+    if (!customerId) customerId = (await tx<{ id: string }[]>`SELECT id FROM customers WHERE billing_email = ${(session.customer_details?.email ?? chk.email).toLowerCase()} AND store_default`)[0]?.id ?? null;
     const details = session.customer_details ?? { email: null, name: null };
     const businessName = details.business_name?.trim() || null;
     if (!customerId) {

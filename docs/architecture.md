@@ -34,6 +34,9 @@ See the ADRs. In short:
 - [ADR-0004](adr/0004-identity-realms-and-api-tokens.md): two human realms, no passwords, TOTP, and PAT/service tokens.
 - [ADR-0005](adr/0005-stripe-and-mailersend.md): the DB is the catalogue master; Stripe adapter, API version pin, webhook inbox, MailerSend outbox.
 
+- [ADR-0006](adr/0006-offline-server-licences.md): offline server licences.
+- [ADR-0007](adr/0007-partner-programme.md): partners, their customers and who may see what.
+
 ## Data model (migrations/0001–0003)
 
 | Area | Tables |
@@ -41,6 +44,7 @@ See the ADRs. In short:
 | Protocol and catalogue | `license_protocols`, `products`, `product_majors`, `product_releases`, `edition_definitions`, `product_edition_policies` |
 | Sellable catalogue | `offers` (single/bundle), `offer_entitlement_components`, `price_versions` (immutable amounts), `stripe_product_mappings`, `stripe_price_mappings` (unused since prices became database-only), `catalogue_imports` (CSV import previews and results) |
 | Parties | `customers` (individual/organisation), `portal_users`, `customer_members` (owner/admin/billing/member) |
+| Partners | `partners`, `partner_relationships`, `partner_invitations` (hashed one-time links), `organisation_units` (regions); `entitlements.supplied_by` is permanent ([ADR-0007](adr/0007-partner-programme.md)) |
 | Administration | `admin_users` (encrypted TOTP), `roles`, `role_permissions`, `admin_user_roles`, `service_accounts`, `admin_api_tokens` (HMAC digests) |
 | Human auth | `auth_challenges` (hashed one-time links), `auth_sessions` (hashed tokens, realm, MFA state) |
 | Commerce | `checkouts` (immutable snapshot), `purchases`, `purchase_lines`, `subscriptions`, `invoices` |

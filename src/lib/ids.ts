@@ -22,6 +22,7 @@ export type IdPrefix =
   | 'cus' | 'usr' | 'adm' | 'svc' | 'tok' | 'chl'
   | 'chk' | 'sub' | 'pur' | 'pul' | 'inv' | 'cin'
   | 'eps' | 'ent' | 'lic' | 'akey' | 'act' | 'kcp'
+  | 'oun' | 'prl' | 'piv'
   | 'etp' | 'eml' | 'req' | 'imp' | 'alt';
 
 export function newId(prefix: IdPrefix): string {

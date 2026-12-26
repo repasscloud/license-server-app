@@ -1,0 +1,40 @@
+# ADR-0007: Partner programme and organisations
+
+- **Status:** Accepted, switched off in production (`PARTNERS_ENABLED`)
+- **Date:** 2026-12-26
+- **Issues:** #113 to #120
+
+## Context
+
+Referral partners, sales partners and resellers will sell alongside the store. One customer may buy directly and from several
+partners at once. A partner must never see another partner's customers, licences or prices, and losing a partner must never
+cost a customer a licence.
+
+## Decision
+
+1. **`customers` stays the legal licensee.** Its ID is the wire `customerId`, so licence files, vectors and clients do not change.
+   A partner is an organisation in `customers` with a row in `partners`; it can also hold licences itself.
+2. **These are separate facts, never one "account owner" field:**
+
+   | Question | Where |
+   | --- | --- |
+   | Who holds the licence? | `entitlements.customer_id` |
+   | Who paid us? | `purchases.customer_id` |
+   | Who supplied it? | `entitlements.supplied_by`: permanent, NULL means RePass Cloud |
+   | Which region uses it? | `entitlements.unit_id`: the customer decides |
+   | Which partners does a customer work with? | `partner_relationships` |
+   | Who may act for an organisation? | `customer_members`, checked in `src/services/access.ts` |
+
+3. **An email address identifies a person, not an organisation.** A person may run several. The store keeps using the address's
+   default customer (`customers.store_default`), which every existing customer is.
+4. **An invitation gives no authority.** Its link works once, for 14 days, only for the invited address, and only for an
+   organisation that person manages or creates while accepting. The partner is never told whether the address was known.
+5. **Services check access themselves**, not only the page. Anything not allowed is reported as not found.
+6. **Production keeps the programme off** until the owner sets `PARTNERS_ENABLED` to `"true"`. The tables are inert without it.
+
+## Consequences
+
+- Existing licences need no backfill: no supplier means direct, which is true of all of them.
+- Only the default customer may take over a Stripe customer found by email. A person's other organisations get their own.
+- After migration 0013, the previous Worker version cannot create **new** store customers, because the unique index on email is
+  now partial. Existing customers and licences keep working. Deploy straight after migrating, as the go-live checklist does.
