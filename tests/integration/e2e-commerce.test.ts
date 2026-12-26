@@ -766,6 +766,47 @@ describe('store: one customer per email, flat tax, prices registered from Stripe
     expect(stripe.requests.filter((r) => r.method === 'POST' && r.path === '/v1/tax_rates').length).toBe(1);
   });
 
+  it('offers saved cards only to the signed-in owner of the email, never to someone who typed it', async () => {
+    const own = 'cards@school.example', buy = async (who: Client, email: string, sku = 'cd2-education') => {
+      const res = await who.request('/checkout', { method: 'POST', form: { _csrf: await who.csrfFrom('/store/products/cursedelete'), sku, currency: 'aud', quantity: '1', email, idempotencyKey: `ck_${crypto.randomUUID()}`, name: 'Cara Cards', businessName: 'Card School', country: 'AU' } });
+      expect(res.status).toBe(303);
+      return sessionParams();
+    };
+    const hidden = { allow_redisplay_filters: ['unspecified'] };
+    expect((await buy(new Client(env), own)).saved_payment_method_options).toEqual(hidden);
+
+    const owner = new Client(env);
+    await owner.request('/portal/login', { method: 'POST', form: { _csrf: await owner.csrfFrom('/portal/login'), email: own } });
+    await sendMail();
+    const link = new URL((mail.sent.at(-1) as any).text.match(/https?:\/\/\S+portal\/auth\/verify\S+/)![0]);
+    await owner.request('/portal/auth/verify', { method: 'POST', form: { _csrf: await owner.csrfFrom(link.pathname + link.search), token: link.searchParams.get('token')! } });
+    // Typing another address changes nothing: a signed-in buyer always buys as themselves.
+    const mine = await buy(owner, EMAIL);
+    expect(mine.saved_payment_method_options).toEqual({ payment_method_save: 'enabled', payment_method_remove: 'enabled' });
+    expect(mine.customer).toBe((await custRows(own))[0]!.stripe_customer_id);
+    // The owner having an account does not open their cards to a guest.
+    expect((await buy(new Client(env), own)).saved_payment_method_options).toEqual(hidden);
+    // An account whose emailed link was never used proves nothing.
+    await sql`UPDATE portal_users SET email_verified_at = NULL WHERE email = ${own}`;
+    expect((await buy(owner, own)).saved_payment_method_options).toEqual(hidden);
+    // Cards other projects saved can be of the one kind a guest's page may show, so that guest must sign in.
+    const guest = async () => (await checkout('cd2-education', own)).res;
+    stripe.savedCards.set(mine.customer, [{ id: 'pm_a', allow_redisplay: 'always' }, { id: 'pm_l', allow_redisplay: 'limited' }]);
+    expect((await guest()).status).toBe(303);
+    stripe.savedCards.get(mine.customer)!.push({ id: 'pm_u', allow_redisplay: 'unspecified' });
+    const opened = stripe.requests.filter((r) => r.path === '/v1/checkout/sessions').length;
+    const refused = await guest();
+    expect(refused.status).toBe(412);
+    expect(await refused.text()).toMatch(/Please sign in first/);
+    // The same when the Stripe key may not read cards: never guess.
+    stripe.savedCards.delete(mine.customer);
+    stripe.failNext(/payment_methods/, 403);
+    expect((await guest()).status).toBe(412);
+    expect(stripe.requests.filter((r) => r.path === '/v1/checkout/sessions').length).toBe(opened);
+    // A free order takes no card.
+    expect((await buy(new Client(env), 'free@school.example', 'cd2-community-reg')).saved_payment_method_options).toBeUndefined();
+  });
+
   it('refuses to sell an edition the email already owns, until a subscription has expired', async () => {
     const sid = sessionIdFrom((await checkout('cd2-education', EMAIL)).location);
     stripe.completeSession(sid, { email: EMAIL, name: 'Office' });
