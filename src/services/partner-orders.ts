@@ -104,7 +104,7 @@ export async function placeOrder(sql: Sql, config: Config, stripe: StripeClient,
       if (byInvoice && !terms.terms_days) throw conflict('Your account pays with each order. Choose card.');
       const onAccount = byInvoice && terms.credit_limit !== null;
       const dueAt = byInvoice ? new Date(now.getTime() + terms.terms_days * 86_400_000) : null;
-      let credit = Math.min(total, await creditBalance(tx, partnerId, stripe.livemode));
+      let credit = Math.max(0, Math.min(total, await creditBalance(tx, partnerId, stripe.livemode, price.currency)));
       if (!byInvoice && credit < total && total - credit < CARD_MINIMUM) credit = Math.max(0, total - CARD_MINIMUM);
       const due = total - credit;
       const [made] = await tx<OrderRow[]>`
@@ -206,10 +206,10 @@ export async function lockInvoiced(tx: Tx, orderId: string): Promise<LockedOrder
 }
 const PAID_BY_CREDIT = (no: string) => `Invoice ${no} is attached (PDF). Your account credit covered it.`;
 /** The credit a reseller can spend. Credit from test orders is never spent on live ones. */
-export async function creditBalance(db: Db, partnerId: string, livemode: boolean): Promise<number> {
-  return (await db<{ balance: number }[]>`SELECT balance FROM partner_credit WHERE partner_id = ${partnerId} AND livemode = ${livemode}`)[0]?.balance ?? 0;
+export async function creditBalance(db: Db, partnerId: string, livemode: boolean, currency: string): Promise<number> {
+  return (await db<{ balance: number }[]>`SELECT balance FROM partner_credit WHERE partner_id = ${partnerId} AND livemode = ${livemode} AND currency = ${currency}`)[0]?.balance ?? 0;
 }
-export async function addEntry(tx: Tx, actor: Actor, o: { id: string | null; partner_id: string; currency: string; livemode: boolean }, e: { kind: 'payment' | 'correction' | 'cancelled' | 'returned' | 'credit_added' | 'credit_paid'; amount: number; reference: string; corrects?: string }): Promise<string> {
+export async function addEntry(tx: Tx, actor: Actor, o: { id: string | null; partner_id: string; currency: string; livemode: boolean }, e: { kind: 'payment' | 'correction' | 'cancelled' | 'returned' | 'credit_added' | 'credit_taken' | 'credit_paid' | 'credit_unpaid'; amount: number; reference: string; corrects?: string }): Promise<string> {
   const id = newId('ple');
   await tx`INSERT INTO partner_entries (id, partner_id, order_id, kind, currency, amount, reference, corrects, livemode, created_by) VALUES (${id}, ${o.partner_id}, ${o.id}, ${e.kind}, ${o.currency}, ${e.amount}, ${e.reference}, ${e.corrects ?? null}, ${o.livemode}, ${actor.label})`;
   return id;

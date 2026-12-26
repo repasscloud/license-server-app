@@ -20,9 +20,11 @@ export const OrderTable = ({ orders, base }: { orders: OrderView[]; base?: strin
 type Account = Awaited<ReturnType<typeof accountSummary>>;
 export const termsText = (a: { termsDays: number; creditLimit: number | null; currency: string }) =>
   !a.termsDays ? 'Pay with each order.' : a.creditLimit === null ? `Invoice due in ${a.termsDays} days. We issue the licence when it is paid.` : `Account: licences are issued at once. Invoices are due in ${a.termsDays} days. Limit ${money(a.creditLimit, a.currency)}.`;
-export const AccountCard = ({ a }: { a: Account }) => a.termsDays || a.unpaid.length || a.credit ? <section class="card"><h2>Your account</h2><p>{termsText(a)}</p>
+export const AccountCard = ({ a }: { a: Account }) => a.termsDays || a.unpaid.length || a.credit || a.otherCredit.length ? <section class="card"><h2>Your account</h2><p>{termsText(a)}</p>
   <p><strong>You owe {money(a.owed, a.currency)}</strong>{a.overdue ? <span class="danger-text">, of which {money(a.overdue, a.currency)} is overdue</span> : null}{a.available === null ? null : `. You can still order for ${money(a.available, a.currency)}`}.</p>
-  {a.credit ? <p><strong>You have {money(a.credit, a.currency)} of credit.</strong> Your next order uses it first.</p> : null}
+  {a.credit < 0 ? <p><strong>{money(-a.credit, a.currency)} of credit you spent was taken back</strong>, because the card payment behind it was refunded too. It comes off your next credit.</p> : null}
+  {a.otherCredit.map((o) => <p>You also have {money(o.balance, o.currency)} of credit from before your currency changed. Ask us to pay it out.</p>)}
+  {a.credit > 0 ? <p><strong>You have {money(a.credit, a.currency)} of credit.</strong> Your next order uses it first.</p> : null}
   {a.unpaid.length ? <><div class="table-wrap"><table><thead><tr><th>Invoice</th><th>For</th><th>Due</th><th>Owed</th></tr></thead><tbody>
     {a.unpaid.map((u) => <tr><td><a href={`/portal/invoices/${u.invoice_id}.pdf`}>{u.invoiceNo}</a></td><td>{u.product}, {u.organisation_name}</td><td class="nowrap">{longDate(u.due_at)}{u.overdue ? <strong class="danger-text"> (overdue)</strong> : null}</td><td class="nowrap">{money(u.owed, a.currency)}</td></tr>)}
   </tbody></table></div><p>To pay, quote the invoice number. {a.howToPay}</p></> : null}</section> : null;
@@ -43,7 +45,7 @@ export const NewOrderPage = ({ base, customers, chosen, currency, prices, accoun
         <p><label><input type="radio" name="payment" value="terms" checked={!account.overdue} disabled={account.overdue > 0} /> <span>By invoice, due in {account.termsDays} days. {account.overdue ? 'Not available until your overdue invoice is paid.' : account.creditLimit === null ? 'We issue the licence when it is paid.' : `We issue the licence at once. You can still order for ${money(account.available!, currency)}.`}</span></label></p>
         <p><label><input type="radio" name="payment" value="card" checked={account.overdue > 0} /> <span>By card now. We issue the licence at once.</span></label></p></fieldset>
         : <p>You pay by card on the next page.</p>}
-      {account.credit ? <p>Your credit of {money(account.credit, currency)} is used first.</p> : null}
+      {account.credit > 0 ? <p>Your credit of {money(account.credit, currency)} is used first.</p> : null}
       <p>You get the invoice. We tell your customer that the licence is ready, but not what you paid.</p>
       <button type="submit">{account.termsDays ? 'Place order' : 'Continue to payment'}</button></form>)}
 </>;

@@ -64,8 +64,16 @@ export async function correctPayment(sql: Sql, actor: Actor, entryId: string, re
   requireHighRisk(actor, 'partners:manage');
   const why = z.string().trim().min(3, 'Say why').max(200).parse(reason);
   return sql.begin(async (tx) => {
-    const [e] = await tx<{ order_id: string; amount: number }[]>`SELECT order_id, amount FROM partner_entries WHERE id = ${entryId} AND kind = 'payment'`;
+    const [e] = await tx<{ order_id: string | null; amount: number; partner_id: string; currency: string; livemode: boolean }[]>`SELECT order_id, amount, partner_id, currency, livemode FROM partner_entries WHERE id = ${entryId} AND kind IN ('payment', 'credit_paid')`;
     if (!e) throw notFound('Payment');
+    if (!e.order_id) {
+      // Credit that never reached their bank is theirs to spend again.
+      await tx`SELECT 1 FROM partners WHERE customer_id = ${e.partner_id} FOR UPDATE`;
+      if ((await tx`SELECT 1 FROM partner_entries WHERE corrects = ${entryId}`).length) throw conflict('This payment was already taken back');
+      await addEntry(tx, actor, { id: null, partner_id: e.partner_id, currency: e.currency, livemode: e.livemode }, { kind: 'credit_unpaid', amount: e.amount, reference: why, corrects: entryId });
+      await audit(tx, actor, { action: 'partner.credit_payout_corrected', resourceType: 'partner', resourceId: e.partner_id, detail: { entryId, amount: e.amount, currency: e.currency, reason: why } });
+      return { owed: 0 };
+    }
     const o = await lockInvoiced(tx, e.order_id);
     if ((await tx`SELECT 1 FROM partner_entries WHERE corrects = ${entryId}`).length) throw conflict('This payment was already taken back');
     const [p] = await tx<{ currency: string }[]>`SELECT currency FROM partners WHERE customer_id = ${o.partner_id}`;
@@ -89,7 +97,9 @@ export async function payOutCredit(sql: Sql, actor: Actor, partnerId: string, ra
   return sql.begin(async (tx) => {
     const [p] = await tx<{ currency: string }[]>`SELECT currency FROM partners WHERE customer_id = ${partnerId} FOR UPDATE`;
     if (!p) throw notFound('Partner');
-    const credit = await creditBalance(tx, partnerId, livemode);
+    const same = await tx`SELECT 1 FROM partner_entries e WHERE e.partner_id = ${partnerId} AND e.livemode = ${livemode} AND e.kind = 'credit_paid' AND lower(e.reference) = lower(${input.reference}) AND NOT EXISTS (SELECT 1 FROM partner_entries x WHERE x.corrects = e.id)`;
+    if (same.length) throw conflict('A payout with this reference is already recorded for this partner');
+    const credit = await creditBalance(tx, partnerId, livemode, p.currency);
     if (input.amount > credit) throw invalid(`Only ${money(credit, p.currency)} of credit is left`);
     const entryId = await addEntry(tx, actor, { id: null, partner_id: partnerId, currency: p.currency, livemode }, { kind: 'credit_paid', amount: input.amount, reference: input.reference });
     await audit(tx, actor, { action: 'partner.credit_paid', resourceType: 'partner', resourceId: partnerId, detail: { entryId, amount: input.amount, currency: p.currency } });
@@ -97,12 +107,13 @@ export async function payOutCredit(sql: Sql, actor: Actor, partnerId: string, ra
   });
 }
 
-export interface AccountSummary { currency: string; termsDays: number; creditLimit: number | null; owed: number; overdue: number; available: number | null; credit: number }
+export interface AccountSummary { currency: string; termsDays: number; creditLimit: number | null; owed: number; overdue: number; available: number | null; /** Below zero when credit already spent was taken back. */ credit: number; /** From before its currency changed. */ otherCredit: { currency: string; balance: number }[] }
 async function summary(db: Db, partnerId: string, livemode: boolean): Promise<AccountSummary> {
   const [p] = await db<{ currency: string; terms_days: number; credit_limit: number | null }[]>`SELECT currency, terms_days, credit_limit FROM partners WHERE customer_id = ${partnerId}`;
   if (!p) throw notFound('Partner');
   const o = await owing(db, partnerId, livemode);
-  return { currency: p.currency, termsDays: p.terms_days, creditLimit: p.credit_limit, ...o, available: p.credit_limit === null ? null : Math.max(0, p.credit_limit - o.owed), credit: await creditBalance(db, partnerId, livemode) };
+  return { currency: p.currency, termsDays: p.terms_days, creditLimit: p.credit_limit, ...o, available: p.credit_limit === null ? null : Math.max(0, p.credit_limit - o.owed), credit: await creditBalance(db, partnerId, livemode, p.currency),
+    otherCredit: [...await db<{ currency: string; balance: number }[]>`SELECT currency, balance FROM partner_credit WHERE partner_id = ${partnerId} AND livemode = ${livemode} AND currency <> ${p.currency} AND balance <> 0 ORDER BY currency`] };
 }
 
 /** For the reseller, even while suspended or after it left: invoices stay due, so they stay visible. */

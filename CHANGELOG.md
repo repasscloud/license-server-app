@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-The partner programme. Adds database migrations 0013 to 0023. Switched off in production; see
+The partner programme. Adds database migrations 0013 to 0024. Switched off in production; see
 [the launch guide](docs/runbooks/partner-launch.md) before turning it on.
 
 ### Added

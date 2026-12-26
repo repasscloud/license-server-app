@@ -1,7 +1,7 @@
 // Leaving and transfers (#119): a reseller leaves without breaking its customers, and the customer moves support and renewals separately.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Config, Env } from '../../src/config.ts';
-import type { Sql } from '../../src/db/client.ts';
+import { retryDeadlock, type Sql } from '../../src/db/client.ts';
 import { dailyTick } from '../../src/jobs/runner.ts';
 import { DisabledTransport } from '../../src/integrations/mail.ts';
 import { StripeClient } from '../../src/integrations/stripe.ts';
@@ -10,12 +10,13 @@ import { listCustomerEntitlements } from '../../src/services/customers.ts';
 import { grantEntitlements, replaceLicense } from '../../src/services/entitlements.ts';
 import * as grants from '../../src/services/grants.ts';
 import * as handover from '../../src/services/handover.ts';
+import { revokeEntitlement, unrevokeEntitlement } from '../../src/services/licensing.ts';
 import { listInvoices } from '../../src/services/invoices.ts';
 import * as accounts from '../../src/services/partner-accounts.ts';
 import * as orders from '../../src/services/partner-orders.ts';
 import { setPartnerRate } from '../../src/services/partner-rates.ts';
 import { requestReturn } from '../../src/services/partner-returns.ts';
-import { decidePartner } from '../../src/services/partners.ts';
+import { decidePartner, updatePartner } from '../../src/services/partners.ts';
 import { partnerCustomer, partnerCustomers } from '../../src/services/workspaces.ts';
 import { freshDatabase } from '../helpers/db.ts';
 import { seedServerProduct, superActor, testConfig } from '../helpers/fixtures.ts';
@@ -191,5 +192,48 @@ describe('pages', () => {
     const csv = await s.request(`/admin/partners/${A}/licences.csv`);
     expect(csv.headers.get('content-type')).toMatch(/text\/csv/);
     expect(await csv.text()).toMatch(new RegExp(`^licence,.*\\r\\n[\\s\\S]*${one},Department of Health,.*MSP A.*MSP B.*`));
+  });
+});
+
+describe('replaced licences, other kinds and closed organisations', () => {
+  const replace = async (l: string) => (await replaceLicense(sql, config, admin, l, { offerSku: 'server', quantity: 1, reason: 'more users' })).licenseId;
+  it('after a replacement is moved away, its supplier can no longer return and end it', async () => {
+    const next = await replace(one);
+    await move('support', B, [next]);
+    await expect(requestReturn(sql, config, stripe, kim, A, orderId, { reason: 'x', removed: true })).rejects.toThrow(/someone else looks after/);
+    expect(await lic(next)).toMatchObject({ status: 'active' });
+  });
+  it('restoring the old licence keeps what the customer decided', async () => {
+    const next = await replace(one);
+    await move('support', B, [next]); await move('renewals', 'direct', [next]);
+    await revokeEntitlement(sql, admin, next, { reason: 'back to the old one' }); await unrevokeEntitlement(sql, admin, one, 'back to the old one');
+    expect(await lic(one)).toMatchObject({ status: 'active', support_by: B, renewal_by: null });
+    expect(await sees(kim, A)).not.toContain(one);
+    // The email and audit name what the customer chose, not the old licence behind it.
+    expect((await lastEmail(sql, config, 'licence_handover'))!.vars.licenceIds).toBe(next);
+  });
+  it('a partner that stops reselling gives its renewals back', async () => {
+    await move('renewals', B, [one]);
+    await accounts.setTerms(sql, admin, B, { termsDays: 0, creditLimit: null });
+    await updatePartner(sql, admin, B, { kind: 'sales' });
+    expect(await lic(one)).toMatchObject({ renewal_by: null });
+    expect((await handover.handoverHistory(sql, hana, health))[0]).toMatchObject({ license_id: one, duty: 'renewals', to_name: 'RePass Cloud' });
+  });
+  it('nothing moves to a partner whose organisation is closed, and customers are not sent there', async () => {
+    await move('support', B, [one]);
+    await sql`UPDATE customers SET status = 'disabled' WHERE id = ${B}`;
+    await expect(move('support', B, [two])).rejects.toThrow(/not active/);
+    expect(await lic(one)).toMatchObject({ support_name: null, support_email: null });
+  });
+  it('two people locking in opposite order both succeed', async () => {
+    let round = 0; const latch = () => { let resolve = () => {}; const promise = new Promise<void>((r) => { resolve = r; }); return { promise, resolve }; }, gate = { a: latch(), b: latch() };
+    const run = (first: string, second: string, mine: 'a' | 'b') => retryDeadlock(() => sql.begin(async (tx) => {
+      await tx`SELECT 1 FROM partners WHERE customer_id = ${first} FOR UPDATE`; round++;
+      gate[mine].resolve(); await gate[mine === 'a' ? 'b' : 'a'].promise;
+      await tx`SELECT 1 FROM partners WHERE customer_id = ${second} FOR UPDATE`;
+      return mine;
+    }));
+    expect(await Promise.all([run(A, B, 'a'), run(B, A, 'b')])).toEqual(['a', 'b']);
+    expect(round).toBe(3);
   });
 });

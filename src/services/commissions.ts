@@ -85,7 +85,11 @@ export async function commissionSummary(sql: Sql, config: Config, actor: Actor, 
   // Made on first use. A clash is so unlikely that a few tries are plenty.
   for (let i = 0; !code && i < 5 && p.kind !== 'reseller' && p.status === 'approved'; i++) {
     try {
-      code = (await sql<{ code: string }[]>`UPDATE partners SET code = coalesce(code, ${newCode()}) WHERE customer_id = ${partnerId} RETURNING code`)[0]!.code;
+      code = await sql.begin(async (tx) => {
+        const [made] = await tx<{ code: string }[]>`UPDATE partners SET code = ${newCode()} WHERE customer_id = ${partnerId} AND code IS NULL RETURNING code`;
+        if (made) await audit(tx, actor, { action: 'partner.code_created', resourceType: 'partner', resourceId: partnerId });
+        return made?.code ?? (await tx<{ code: string }[]>`SELECT code FROM partners WHERE customer_id = ${partnerId}`)[0]!.code;
+      });
     } catch (e) { if (!isUniqueViolation(e)) throw e; }
   }
   return { code, link: code ? new URL(`/r/${code}`, config.publicBaseUrl).href : null, ...await details(sql, partnerId, livemode, now) };

@@ -35,6 +35,7 @@ import { buyerFor, invoiceNumber, issueInvoice, issueRefundRecord, refundDocumen
 import { enqueueJob } from './jobs.ts';
 import { computeExpiry, createEntitlement, loadLicenseContext, revokeInTx, signLicense } from './licensing.ts';
 import { addEntry, deliverPaidOrder } from './partner-orders.ts';
+import { lockPaidOrder, takeBackCredit } from './partner-returns.ts';
 import { purchaseConflict } from './purchase-rules.ts';
 import { linkStripeCustomer } from './stripe-sync.ts';
 
@@ -671,10 +672,16 @@ async function linkOrder(tx: Tx, actor: Actor, rows: PaidLicence[], held?: { id:
 }
 
 async function handleRefund(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, charge: { id?: string }): Promise<string> {
-  const current = await stripe.request<StripeCharge>('GET', `/v1/charges/${charge.id}`);
-  const full = current.refunded || current.amount_refunded >= current.amount;
+  let current = await stripe.request<StripeCharge>('GET', `/v1/charges/${charge.id}`);
   return sql.begin(async (tx) => {
     const { purchaseId, stripeInvoiceId, rows } = await findPayment(tx, stripe, current.payment_intent);
+    const po = await lockPaidOrder(tx, purchaseId);
+    if (purchaseId) {
+      // Read again under the lock: of two refunds handled at once, the last to be stored must be the newest.
+      await tx`SELECT 1 FROM purchases WHERE id = ${purchaseId} FOR UPDATE`;
+      current = await stripe.request<StripeCharge>('GET', `/v1/charges/${charge.id}`);
+    }
+    const full = current.refunded || current.amount_refunded >= current.amount;
     if (!rows.length) {
       // An order that was held, or refunded before we processed it: never deliver it afterwards.
       const chk = await undeliveredOrder(tx, current.payment_intent, stripeInvoiceId, current.metadata?.repass_checkout_id);
@@ -688,11 +695,13 @@ async function handleRefund(sql: Sql, config: Config, stripe: StripeClient, acto
       return `undelivered order ${chk.id} refunded`;
     }
     await linkOrder(tx, actor, rows);
-    // A reseller's own return already ended the licence, wrote the adjustment and settled any credit.
-    const [po] = purchaseId ? await tx<{ id: string; partner_id: string; currency: string; livemode: boolean; total: number; credit: number; returned: boolean }[]>`
-      SELECT o.id, o.partner_id, o.currency, o.livemode, o.total, o.credit, EXISTS (SELECT 1 FROM partner_returns r WHERE r.order_id = o.id AND r.status = 'done') AS returned FROM partner_orders o WHERE o.purchase_id = ${purchaseId}` : [];
-    if (po?.returned) return `already returned by the reseller (${po.id})`;
-    if (purchaseId) await tx`UPDATE purchases SET status = ${full ? 'refunded' : 'partially_refunded'}, amount_refunded = ${current.amount_refunded} WHERE id = ${purchaseId}`;
+    // A reseller's own return already ended the licence, wrote the adjustment and settled the money it knew of.
+    if (po?.returned) {
+      const extra = current.amount_refunded - po.refund;
+      return extra > 0 ? takeBackCredit(tx, config, actor, po, extra, `Refund ${current.id}`) : `already returned by the reseller (${po.id})`;
+    }
+    // A disputed payment stays disputed, whichever event arrives last.
+    if (purchaseId) await tx`UPDATE purchases SET status = CASE WHEN status = 'disputed' THEN status ELSE ${full ? 'refunded' : 'partially_refunded'} END, amount_refunded = ${current.amount_refunded} WHERE id = ${purchaseId}`;
     // Part of a reseller's order may have been paid from its credit, which Stripe knows nothing about.
     const restore = full && po ? po.credit : 0;
     if (restore && !(await tx`SELECT 1 FROM partner_entries WHERE order_id = ${po!.id} AND kind = 'credit_added'`).length) await addEntry(tx, actor, po!, { kind: 'credit_added', amount: restore, reference: `Refund ${current.id}`.slice(0, 200) });
@@ -735,18 +744,22 @@ async function handleDispute(sql: Sql, config: Config, stripe: StripeClient, act
     const held = rows.length ? undefined : await undeliveredOrder(tx, current.payment_intent, stripeInvoiceId);
     if (!rows.length && !held) return 'ignored: not a payment to this server';
     const checkoutId = await linkOrder(tx, actor, rows, held);
+    const po = await lockPaidOrder(tx, purchaseId), settled = ['won', 'warning_closed'].includes(current.status);
     if (type === 'charge.dispute.closed') {
       // Never auto-unrevoke: a won dispute is flagged so support can reverse deliberately.
       for (const r of rows) await tx`UPDATE entitlements SET review_required = true, review_reason = ${`dispute ${current.id} closed: ${current.status}`} WHERE id = ${r.id}`;
       // The money came back to us, so the payment stands again.
-      if (purchaseId && ['won', 'warning_closed'].includes(current.status)) await tx`UPDATE purchases SET status = CASE WHEN amount_refunded > 0 THEN 'partially_refunded' ELSE 'completed' END WHERE id = ${purchaseId} AND status = 'disputed'`;
+      if (purchaseId && settled) await tx`UPDATE purchases SET status = CASE WHEN amount_refunded >= amount_total AND amount_total > 0 THEN 'refunded' WHEN amount_refunded > 0 THEN 'partially_refunded' ELSE 'completed' END WHERE id = ${purchaseId} AND status = 'disputed'`;
       await clearAlerts(tx, actor, current.id, `closed: ${current.status}`);
+      if (po?.returned && current.status === 'lost') return takeBackCredit(tx, config, actor, po, po.total, `Dispute ${current.id}`);
       return `dispute closed (${current.status}); flagged for review`;
     }
+    // Its closing was handled first: opening it again would leave it open for good.
+    if (settled) return `dispute already closed (${current.status})`;
     await raiseAlert(tx, config, actor, { kind: 'dispute_opened', subjectType: 'dispute', subjectId: current.id, checkoutId, livemode: stripe.livemode,
       summary: `A customer disputed a payment (${current.reason.replace(/_/g, ' ')})`, dueAt: fromUnixSeconds(current.evidence_details?.due_by ?? null),
-      action: `Answer dispute ${current.id} in the Stripe dashboard, or accept it. ${held ? `Order ${held.id} was not delivered.` : `Licences affected: ${rows.map((r) => r.license_id).join(', ')}.`}` });
-    if (purchaseId) await tx`UPDATE purchases SET status = 'disputed' WHERE id = ${purchaseId}`;
+      action: `Answer dispute ${current.id} in the Stripe dashboard, or accept it. ${held ? `Order ${held.id} was not delivered.` : `Licences affected: ${rows.map((r) => r.license_id).join(', ')}.`}${po?.returned && po.given ? ` The reseller already returned this order for ${money(po.given, po.currency)} of account credit. If we lose, that credit is taken back.` : ''}` });
+    if (purchaseId) await tx`UPDATE purchases SET status = 'disputed' WHERE id = ${purchaseId} AND status <> 'refunded'`;
     if (held) return `undelivered order ${held.id} disputed: operator alerted`;
     return (await applyPaymentReversal(tx, config, actor, rows, 'dispute', current.id, true)).join('; ');
   });

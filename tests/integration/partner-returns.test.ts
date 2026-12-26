@@ -268,3 +268,73 @@ describe('pages', () => {
     expect((await get(late)).owed).toBe(0);
   });
 });
+
+describe('money that moves twice', () => {
+  const alerts = async (kind: string) => sql<{ action: string }[]>`SELECT action FROM operator_alerts WHERE kind = ${kind} ORDER BY created_at DESC`;
+  /** A late return of a card order, approved: 756.22 or so of credit. */
+  async function lateCard() { const c = await byCard(); await giveBack(c.o, at(8)); await decide(c.o, 'approve'); const given = (await get(c.o)).return!.credit; expect((await account()).credit).toBe(given); return { ...c, given }; }
+  const refunded = (charge: Record<string, unknown>, total: number) => { Object.assign(charge, { amount_refunded: total, refunded: total >= (charge.amount as number) }); return hook('charge.refunded', charge); };
+  const dispute = (charge: Record<string, unknown>, status: string, type: string) => {
+    const d = { id: `dp_${charge.id}`, charge: charge.id, payment_intent: charge.payment_intent, status, reason: 'general', evidence_details: null };
+    fake.disputes.set(d.id, d); return hook(type, d);
+  };
+  it('a card refund on top of credit takes the credit back, once, and tells staff', async () => {
+    const { charge, given } = await lateCard();
+    expect(await refunded(charge, 10000)).toMatch(/credit/);
+    expect((await account()).credit).toBe(given - 10000);
+    await refunded(charge, TOTAL); await hook('charge.refunded', charge);
+    expect((await account()).credit).toBe(0);
+    expect((await alerts('refund_after_return'))[0]!.action).toContain('refunded');
+  });
+  it('credit that was already spent leaves the account below zero, and new credit fills that first', async () => {
+    const { charge, given } = await lateCard();
+    await order(); // spends all of it
+    expect((await account()).credit).toBe(0);
+    await refunded(charge, TOTAL);
+    expect((await account()).credit).toBe(-given);
+    const next = await order({ sku: 'small', unitAmount: 700 }); // never a negative credit on an order
+    expect((await get(next)).credit).toBe(0);
+  });
+  it('a chargeback after a return takes the credit back only when the bank decides against us', async () => {
+    const { charge, given } = await lateCard();
+    await dispute(charge, 'needs_response', 'charge.dispute.created');
+    expect((await account()).credit).toBe(given);
+    expect((await alerts('dispute_opened'))[0]!.action).toMatch(/account credit/);
+    await dispute(charge, 'lost', 'charge.dispute.closed'); await hook('charge.dispute.closed', fake.disputes.get(`dp_${charge.id}`)!);
+    expect((await account()).credit).toBe(0);
+  });
+  it('an ordinary return within 7 days raises nothing', async () => {
+    const before = (await alerts('refund_after_return')).length, { o } = await byCard();
+    await giveBack(o); await jobs();
+    expect(await alerts('refund_after_return')).toHaveLength(before);
+  });
+  it('credit stays in the currency it was given in', async () => {
+    await accounts.setTerms(sql, admin, id, { termsDays: 0, creditLimit: null });
+    const { o } = await byCard();
+    await updatePartner(sql, admin, id, { currency: 'usd' });
+    await giveBack(o, at(8)); await decide(o, 'approve');
+    const a = await account();
+    expect(a).toMatchObject({ currency: 'usd', credit: 0, otherCredit: [{ currency: 'aud', balance: expect.any(Number) }] });
+    const { c } = await signIn(env, sql, config, kim.label, { mfa: true });
+    expect(await (await c.request(`/portal/partner/${id}/orders`)).text()).toMatch(/You also have [\d.,]+ AUD of credit/);
+    await updatePartner(sql, admin, id, { currency: 'aud' }); // back again, to use it
+    expect((await account()).credit).toBe(a.otherCredit[0]!.balance);
+  });
+  it('a payout is recorded once, and can be taken back once', async () => {
+    await credit();
+    const out = () => accounts.payOutCredit(sql, admin, id, { amount: 20000, reference: 'BANK OUT' }, false);
+    expect((await Promise.allSettled([out(), out()])).map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect((await account()).credit).toBe(TOTAL - 20000);
+    const s = await signInStaff(env, sql, config), page = `/admin/partners/${id}`;
+    const e = (await accounts.staffAccount(sql, admin, id, false)).entries.find((x) => x.kind === 'credit_paid')!;
+    expect(await submit(s, page, `/admin/partner-payments/${e.id}/correct`, { partnerId: id, reason: 'Never sent' })).toMatch(/ok=|msg=/);
+    expect((await account()).credit).toBe(TOTAL);
+    await expect(accounts.correctPayment(sql, admin, e.id, 'Again')).rejects.toThrow(/already taken back/);
+    await out(); // the same reference may now be used for the real one
+    expect((await account()).credit).toBe(TOTAL - 20000);
+  });
+  it('the card refund is audited', async () => {
+    const { o } = await byCard(); await giveBack(o); await jobs();
+    expect(await sql`SELECT 1 FROM audit_events WHERE action = 'partner.card_refunded' AND resource_id = ${o}`).toHaveLength(1);
+  });
+});

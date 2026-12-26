@@ -14,7 +14,7 @@ The programme is in the code but switched off in production: `PARTNERS_ENABLED` 
 
 ## 2. Migrate
 
-Migrations 0013 to 0023 only add to the database. A test upgrades a copy of an older database and finds every existing customer, licence, invoice and audit row unchanged, and the same licence files afterwards (`tests/integration/partner-upgrade.test.ts`).
+Migrations 0013 to 0024 only add to the database. A test upgrades a copy of an older database and finds every existing customer, licence, invoice and audit row unchanged, and the same licence files afterwards (`tests/integration/partner-upgrade.test.ts`).
 
 - [ ] Back up the database first ([backup guide](backup-and-provider-migration.md)).
 - [ ] Run the **Deploy** workflow with migrations. It deploys straight after migrating, which matters: from migration 0013 on, the **previous** version cannot register new store customers. Existing customers and licences keep working.

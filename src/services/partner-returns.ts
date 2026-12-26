@@ -3,13 +3,13 @@
 
 import { z } from 'zod';
 import type { Config } from '../config.ts';
-import type { Db, Sql, Tx } from '../db/client.ts';
+import { retryDeadlock, type Db, type Sql, type Tx } from '../db/client.ts';
 import { StripeError, type StripeClient } from '../integrations/stripe.ts';
 import { AppError, conflict, notFound } from '../lib/errors.ts';
 import { newId } from '../lib/ids.ts';
 import { money } from '../lib/money.ts';
 import { BILLING } from './access.ts';
-import { requireHighRisk, type Actor } from './actor.ts';
+import { requireHighRisk, systemActor, type Actor } from './actor.ts';
 import { clearAlerts, raiseAlert } from './alerts.ts';
 import { audit } from './audit.ts';
 import { enqueueEmail } from './email.ts';
@@ -73,7 +73,7 @@ export async function requestReturn(sql: Sql, config: Config, stripe: StripeClie
   if (seen.livemode !== stripe.livemode) throw conflict(`This order cannot be returned here. Contact ${config.supportEmail}.`);
   const inTime = !!seen.delivered_at && now.getTime() <= seen.delivered_at.getTime() + RETURN_DAYS * 86_400_000;
   const cost = !inTime && seen.pi ? await processingCost(stripe, seen.pi, seen.paid) : 0;
-  return sql.begin(async (tx) => {
+  return retryDeadlock(() => sql.begin(async (tx) => {
     const o = await lockOrder(tx, orderId);
     const [open] = await tx<{ status: string }[]>`SELECT status FROM partner_returns WHERE order_id = ${orderId} AND status <> 'declined'`;
     if (open?.status === 'requested') throw conflict('You already asked to return this order. We are checking it.');
@@ -89,14 +89,14 @@ export async function requestReturn(sql: Sql, config: Config, stripe: StripeClie
     else await raiseAlert(tx, config, actor, { kind: 'return_waiting', subjectType: 'partner_return', subjectId: returnId, livemode: o.livemode, summary: 'A reseller asked for a late return',
       action: `Order ${orderId} was delivered more than ${RETURN_DAYS} days ago. Approve or decline the return on the partner's page (${partnerId}).` });
     return { returnId, done: inTime };
-  });
+  }));
 }
 
 /** Staff decide a late return. The amounts are worked out again, because an invoice may have been paid meanwhile. */
 export async function decideReturn(sql: Sql, config: Config, actor: Actor, returnId: string, raw: unknown, now = new Date()): Promise<{ status: 'done' | 'declined' }> {
   requireHighRisk(actor, 'partners:manage');
   const input = DecideInput.parse(raw);
-  return sql.begin(async (tx) => {
+  return retryDeadlock(() => sql.begin(async (tx) => {
     const [w] = await tx<{ order_id: string }[]>`SELECT order_id FROM partner_returns WHERE id = ${returnId}`;
     if (!w) throw notFound('Return');
     const o = await lockOrder(tx, w.order_id);
@@ -115,7 +115,7 @@ export async function decideReturn(sql: Sql, config: Config, actor: Actor, retur
     await clearAlerts(tx, actor, returnId, `return ${input.decision}d`);
     await audit(tx, actor, { action: `partner.return_${status === 'done' ? 'approved' : 'declined'}`, resourceType: 'partner_order', resourceId: o.id, detail: { partnerId: o.partner_id, returnId, note: input.note } });
     return { status };
-  });
+  }));
 }
 
 async function assertReturnable(tx: Tx, config: Config, o: LockedOrder): Promise<void> {
@@ -149,10 +149,37 @@ async function tell(tx: Tx, config: Config, o: LockedOrder, returnId: string, re
     productSummary: o.snapshot.offer.name, organisationName: o.organisation_name, result, outcome, licenceText, reference: o.reference ?? 'none', orderUrl: orderUrl(config, o) } });
 }
 
+export interface ReturnedOrder { id: string; partner_id: string; currency: string; livemode: boolean; total: number; credit: number; returned: boolean; refund: number; given: number }
+/** The reseller's order behind a payment, with its partner locked first, as every change to an account does. */
+export async function lockPaidOrder(tx: Tx, purchaseId: string | null): Promise<ReturnedOrder | null> {
+  if (!purchaseId) return null;
+  const [w] = await tx<{ id: string; partner_id: string }[]>`SELECT id, partner_id FROM partner_orders WHERE purchase_id = ${purchaseId}`;
+  if (!w) return null;
+  await tx`SELECT 1 FROM partners WHERE customer_id = ${w.partner_id} FOR UPDATE`;
+  // given: the credit that came from the card payment, not credit that the order itself had used.
+  const [o] = await tx<ReturnedOrder[]>`
+    SELECT o.id, o.partner_id, o.currency, o.livemode, o.total, o.credit, r.id IS NOT NULL AS returned, coalesce(r.refund, 0)::bigint AS refund, greatest(coalesce(r.credit, 0) - o.credit, 0)::bigint AS given
+    FROM partner_orders o LEFT JOIN partner_returns r ON r.order_id = o.id AND r.status = 'done' WHERE o.id = ${w.id}`;
+  return o!;
+}
+
+/** The card got money back after a return had already given credit for it. Take that much credit back, once, and tell staff. */
+export async function takeBackCredit(tx: Tx, config: Config, actor: Actor, o: ReturnedOrder, extra: number, why: string): Promise<string> {
+  const [t] = await tx<{ taken: number }[]>`SELECT coalesce(sum(amount), 0)::bigint AS taken FROM partner_entries WHERE order_id = ${o.id} AND kind = 'credit_taken'`;
+  const take = Math.min(extra, o.given) - t!.taken;
+  if (take > 0) {
+    await addEntry(tx, actor, o, { kind: 'credit_taken', amount: take, reference: why });
+    await audit(tx, actor, { action: 'partner.credit_taken', resourceType: 'partner_order', resourceId: o.id, detail: { partnerId: o.partner_id, amount: take, currency: o.currency, why } });
+  }
+  await raiseAlert(tx, config, actor, { kind: 'refund_after_return', subjectType: 'partner_order', subjectId: o.id, livemode: o.livemode, summary: 'Money went back to a card after a reseller return',
+    action: `${why}: order ${o.id} had already been returned, and the card payment was then refunded or reversed too. ${money(Math.min(extra, o.given), o.currency)} of account credit was taken back. Check the partner's page (${o.partner_id}), and settle any difference with them.` });
+  return `${money(Math.max(0, take), o.currency)} of credit taken back`;
+}
+
 /** Background job: send the money back to the card. Safe to repeat. */
 export async function refundCard(sql: Sql, stripe: StripeClient, returnId: string): Promise<void> {
-  const [r] = await sql<{ refund: number; pi: string | null; livemode: boolean; refunded_at: Date | null }[]>`
-    SELECT r.refund, p.stripe_payment_intent_id AS pi, o.livemode, r.refunded_at FROM partner_returns r JOIN partner_orders o ON o.id = r.order_id JOIN purchases p ON p.id = o.purchase_id WHERE r.id = ${returnId} AND r.status = 'done'`;
+  const [r] = await sql<{ order_id: string; refund: number; pi: string | null; livemode: boolean; refunded_at: Date | null }[]>`
+    SELECT r.order_id, r.refund, p.stripe_payment_intent_id AS pi, o.livemode, r.refunded_at FROM partner_returns r JOIN partner_orders o ON o.id = r.order_id JOIN purchases p ON p.id = o.purchase_id WHERE r.id = ${returnId} AND r.status = 'done'`;
   if (!r || r.refunded_at || !r.refund) return;
   if (!r.pi || r.livemode !== stripe.livemode) throw new Error(`return ${returnId} cannot be refunded with this Stripe key`);
   try {
@@ -160,7 +187,10 @@ export async function refundCard(sql: Sql, stripe: StripeClient, returnId: strin
   } catch (e) {
     if (!(e instanceof StripeError) || e.code !== 'charge_already_refunded') throw e;
   }
-  await sql`UPDATE partner_returns SET refunded_at = now() WHERE id = ${returnId}`;
+  await sql.begin(async (tx) => {
+    if ((await tx`UPDATE partner_returns SET refunded_at = now() WHERE id = ${returnId} AND refunded_at IS NULL RETURNING id`).length)
+      await audit(tx, systemActor(), { action: 'partner.card_refunded', resourceType: 'partner_order', resourceId: r.order_id, detail: { returnId, amount: r.refund } });
+  });
 }
 
 export interface StaffReturn { id: string; order_id: string; organisation_name: string; product: string; currency: string; status: string; reason: string; refund: number; off: number; credit: number; cost: number; requested_by: string; requested_at: Date }

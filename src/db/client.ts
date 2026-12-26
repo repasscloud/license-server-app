@@ -74,6 +74,13 @@ export function createSql(connectionString: string, opts: { max?: number } = {})
 }
 
 /** True for PostgreSQL unique-violation errors, optionally on a specific constraint. */
+/** Two people locked the same rows in a different order and PostgreSQL stopped one of them. Nothing was stored, so it can run again. */
+export async function retryDeadlock<T>(run: () => Promise<T>, tries = 3): Promise<T> {
+  for (let i = 1; ; i++) {
+    try { return await run(); } catch (e) { if (i >= tries || (e as { code?: string } | null)?.code !== '40P01') throw e; }
+  }
+}
+
 export function isUniqueViolation(e: unknown, constraint?: string): boolean {
   const err = e as { code?: string; constraint_name?: string };
   return err?.code === '23505' && (constraint === undefined || err.constraint_name === constraint);

@@ -106,7 +106,7 @@ async function queueExpiringReminders(d: JobDeps): Promise<number> {
   const rows = await d.sql<{ license_id: string; expires_at: Date; billing_email: string; product: string; slug: string; offline: boolean; customer_id: string; organisation: string; renewal_by: string | null }[]>`
     SELECT l.id AS license_id, e.expires_at, c.billing_email, p.name || ' ' || m.major_version AS product, p.slug, ep.activation_model = 'concurrent_users' AS offline,
       e.customer_id, coalesce(c.organisation_name, c.display_name) AS organisation,
-      (SELECT r.partner_id FROM partner_relationships r JOIN partners x ON x.customer_id = r.partner_id AND x.status = 'approved' WHERE r.partner_id = e.renewal_by AND r.customer_id = e.customer_id AND r.status = 'active') AS renewal_by
+      (SELECT r.partner_id FROM partner_relationships r JOIN partners x ON x.customer_id = r.partner_id AND x.status = 'approved' AND x.kind = 'reseller' WHERE r.partner_id = e.renewal_by AND r.customer_id = e.customer_id AND r.status = 'active') AS renewal_by
     FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id JOIN customers c ON c.id = e.customer_id
     JOIN product_majors m ON m.id = e.product_major_id JOIN products p ON p.id = m.product_id
     JOIN product_edition_policies ep ON ep.id = e.edition_policy_id LEFT JOIN subscriptions s ON s.id = e.subscription_id

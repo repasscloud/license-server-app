@@ -10,7 +10,7 @@ import { audit } from './audit.ts';
 import { enqueueEmail } from './email.ts';
 
 export interface AlertInput {
-  kind: 'order_not_delivered' | 'duplicate_payment' | 'stripe_event_failed' | 'webhooks_not_arriving' | 'dispute_opened' | 'refund_failed' | 'email_not_delivered' | 'email_queue_stalled' | 'job_stopped' | 'return_waiting';
+  kind: 'order_not_delivered' | 'duplicate_payment' | 'stripe_event_failed' | 'webhooks_not_arriving' | 'dispute_opened' | 'refund_failed' | 'email_not_delivered' | 'email_queue_stalled' | 'job_stopped' | 'return_waiting' | 'refund_after_return';
   subjectType: string;
   subjectId: string;
   livemode: boolean;

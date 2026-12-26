@@ -45,6 +45,7 @@ The Stripe webhook signing secret rotates in the Stripe dashboard (roll secret),
 | `webhooks_not_arriving` | A paid order was only found by the reconciliation job. Check the endpoint's URL, events and signing secret in Stripe, then run a backfill. |
 | `dispute_opened` | Answer or accept it in Stripe before the due date. |
 | `refund_failed` | The bank returned a refund. Pay the customer back another way. |
+| `refund_after_return` | A reseller returned an order for credit, and the card payment was then also refunded or reversed. The credit was taken back automatically. Check the partner's page and settle any difference. |
 | `email_not_delivered` | An email about a purchase, licence or subscription failed for good. Retry it on the Email page or contact the customer; they can still sign in and download. |
 | `email_queue_stalled` | Emails have waited over an hour. Check the MailerSend token and quota, and the scheduled job in Cloudflare. |
 | `job_stopped` | A background job gave up. Read its error on the Payments page, fix the cause and retry it. |
@@ -105,6 +106,8 @@ people, so check any sale that still looks like the partner's own before you pay
 - leaves every licence working, and makes us the contact for them;
 - emails the managers of each customer, without your reason;
 - leaves what it owes due. It can still sign in to see and pay that. Record payments as usual.
+
+**First cancel its invoiced orders that have no licence yet.** Once the partnership ends we cannot deliver them, so nobody should pay for them.
 
 To pause a partner instead, use **Suspend**. While it is suspended, its customers see our support address.
 

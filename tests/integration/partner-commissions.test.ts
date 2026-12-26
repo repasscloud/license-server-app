@@ -181,3 +181,27 @@ describe('pages', () => {
     expect((await off.request(`/r/${code}`)).status).toBe(404);
   });
 });
+
+describe('events in the wrong order', () => {
+  const dispute = (pi: string, status: string, type: string) => {
+    const d = { id: `dp_${pi}`, charge: `ch_for_${pi}`, payment_intent: pi, status, reason: 'general', evidence_details: null };
+    fake.disputes.set(d.id, d); return hook(type, d);
+  };
+  const status = async (pi: string) => (await sql<{ status: string }[]>`SELECT status FROM purchases WHERE stripe_payment_intent_id = ${pi}`)[0]!.status;
+  it('a won dispute whose opening arrives last does not cancel the commission', async () => {
+    const pi = await sale(code);
+    await dispute(pi, 'won', 'charge.dispute.closed'); await dispute(pi, 'won', 'charge.dispute.created');
+    expect(await status(pi)).toBe('completed');
+  });
+  it('an old refund event does not bring back a sale lost to a dispute', async () => {
+    const pi = await sale(code);
+    await refund(pi, 11000); await dispute(pi, 'lost', 'charge.dispute.created'); await dispute(pi, 'lost', 'charge.dispute.closed');
+    await refund(pi, 11000);
+    expect(await status(pi)).toBe('disputed');
+  });
+  it('making the code is audited once', async () => {
+    const p = await person(sql, `fresh${++n}@refer.example`), id = await approvedPartner(sql, 'Fresh Referrals', p, 'referral');
+    await commissions.commissionSummary(sql, config, p, id, false); await commissions.commissionSummary(sql, config, p, id, false);
+    expect(await sql`SELECT 1 FROM audit_events WHERE action = 'partner.code_created' AND resource_id = ${id}`).toHaveLength(1);
+  });
+});

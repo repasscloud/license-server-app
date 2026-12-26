@@ -61,7 +61,7 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
   const account = async (c: Ctx, id: string) => {
     const [a, orders] = [await accounts.staffAccount(db(c), c.get('actor'), id, c.get('deps').stripe.livemode), await staffOrders(db(c), c.get('actor'), id)];
     const edit = can(c, 'partners:manage'), csrf = c.get('csrf');
-    const KIND: Record<string, string> = { payment: 'Payment', correction: 'Taken back', cancelled: 'Order cancelled', returned: 'Returned', credit_added: 'Credit added', credit_paid: 'Credit paid out' };
+    const KIND: Record<string, string> = { payment: 'Payment', correction: 'Taken back', cancelled: 'Order cancelled', returned: 'Returned', credit_added: 'Credit added', credit_taken: 'Credit taken back', credit_paid: 'Credit paid out', credit_unpaid: 'Payout taken back' };
     return <>
       <h2>Payment terms</h2><p>{termsText(a)} Owes <strong>{money(a.owed, a.currency)}</strong>{a.overdue ? <>, <strong class="danger-text">{money(a.overdue, a.currency)} overdue</strong></> : null}.</p>
       {edit ? <form class="card" method="post" action={`/admin/partners/${id}/terms`}><Csrf token={csrf} /><div class="row">
@@ -71,7 +71,9 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
       {a.returns.length ? <><h2>Returns to decide</h2>{a.returns.map((r) => <form class="card" method="post" action={`/admin/partner-returns/${r.id}`}><Csrf token={csrf} /><input type="hidden" name="partnerId" value={id} />
         <p><strong>{r.product} for {r.organisation_name}</strong>, asked {fmt(r.requested_at)} by {r.requested_by}</p><p>Reason: {r.reason}</p><p>If you approve: {outcomeText(r, r.currency, true)} The licence ends at once.</p>
         {edit ? <><label for={`no-${r.id}`}>Note (sent to them if you decline)</label><input id={`no-${r.id}`} name="note" required maxlength={500} /><button name="decision" value="approve" type="submit">Approve</button> <button class="secondary" name="decision" value="decline" type="submit">Decline</button></> : null}</form>)}</> : null}
-      {a.credit ? <><h2>Account credit</h2><p>They have <strong>{money(a.credit, a.currency)}</strong> to spend. Their next order uses it first.</p>
+      {a.credit < 0 ? <p>They spent <strong>{money(-a.credit, a.currency)}</strong> of credit that was later taken back. It comes off their next credit.</p> : null}
+      {a.otherCredit.map((o) => <p>They also have <strong>{money(o.balance, o.currency)}</strong> of credit. To pay it out, set their currency back to {o.currency.toUpperCase()} first.</p>)}
+      {a.credit > 0 ? <><h2>Account credit</h2><p>They have <strong>{money(a.credit, a.currency)}</strong> to spend. Their next order uses it first.</p>
         {edit ? <details class="card"><summary>Pay it to their bank instead</summary><form method="post" action={`/admin/partners/${id}/credit-payments`}><Csrf token={csrf} /><div class="row">
           <div><label for="cp">Amount sent, {a.currency.toUpperCase()}</label><input id="cp" name="amount" inputmode="decimal" value={moneyInput(a.credit, a.currency)} required /></div>
           <div><label for="cpr">Bank reference</label><input id="cpr" name="reference" required maxlength={200} /></div></div><p class="muted">Send the money first. This only records it.</p><button type="submit">Record</button></form></details> : null}</> : null}
@@ -83,7 +85,7 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
         {o.state === 'invoiced' && o.owed === o.total - o.credit ? <form method="post" action={`/admin/partner-orders/${o.id}/cancel`}><Csrf token={csrf} /><input type="hidden" name="partnerId" value={id} /><button class="secondary" type="submit">Cancel this order</button></form> : null}</details>) : null}
       {a.entries.length ? <><h2>Payments and credits</h2><div class="table-wrap"><table><thead><tr><th>When</th><th>What</th><th>Amount</th><th>Reference</th><th></th></tr></thead><tbody>
         {a.entries.map((e) => <tr><td class="nowrap">{fmt(e.created_at)}</td><td>{KIND[e.kind] ?? e.kind}{e.product ? <><br /><small class="muted">{e.product}</small></> : null}</td><td class="nowrap">{money(e.amount, e.currency)}</td><td>{e.reference}<br /><small class="muted">{e.created_by}</small></td>
-          <td>{e.kind !== 'payment' ? null : e.corrected ? 'Taken back' : edit ? <details><summary>Take back</summary><form method="post" action={`/admin/partner-payments/${e.id}/correct`}><Csrf token={csrf} /><input type="hidden" name="partnerId" value={id} /><label for={`wh-${e.id}`}>Why</label><input id={`wh-${e.id}`} name="reason" required minlength={3} maxlength={200} /><button class="danger" type="submit">Take back</button></form></details> : null}</td></tr>)}
+          <td>{!['payment', 'credit_paid'].includes(e.kind) ? null : e.corrected ? 'Taken back' : edit ? <details><summary>Take back</summary><form method="post" action={`/admin/partner-payments/${e.id}/correct`}><Csrf token={csrf} /><input type="hidden" name="partnerId" value={id} /><label for={`wh-${e.id}`}>Why</label><input id={`wh-${e.id}`} name="reason" required minlength={3} maxlength={200} /><button class="danger" type="submit">Take back</button></form></details> : null}</td></tr>)}
       </tbody></table></div></> : null}</>;
   };
   /** Referral and sales partners, and anyone that still has commission from before. */
