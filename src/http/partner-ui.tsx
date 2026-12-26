@@ -17,7 +17,7 @@ const deps = (c: Ctx) => c.get('deps');
 const me = (c: Ctx) => c.get('actor');
 const freshMfa = (c: Ctx) => !!me(c).mfaAt && Date.now() - me(c).mfaAt!.getTime() < 14 * 60_000;
 
-for (const path of ['/partner/*', '/access', '/access/*', '/invitations', '/invitations/*'])
+for (const path of ['/partner/*', '/access', '/access/*', '/invitations', '/invitations/*', '/licenses/:id/unit'])
   partnerUi.use(path, async (c, next) => (deps(c).config.partnersEnabled ? next() : c.redirect('/portal', 303)));
 
 partnerUi.use('/partner/*', async (c, next) => {

@@ -72,7 +72,12 @@ describe('from invitation to working together', () => {
     expect(page).not.toMatch(/\/approve"/); // a code first
     expect(await submit(h, '/portal/access', `/portal/access/grants/${id}/approve`, { scope: 'organisation', level: 'view' })).toMatch(/err=.*authenticator/);
     await sql`UPDATE auth_sessions SET mfa_at = now() WHERE realm = 'customer'`;
-    expect(await submit(h, '/portal/access', `/portal/access/grants/${id}/approve`, { scope: 'licence', licenseIds: lic.b, level: 'view', days: '30' })).toMatch(/ok=Access approved/);
+    // Two ticked boxes arrive as the browser sends them: the same field twice.
+    const other = await give(health);
+    const form = new URLSearchParams([['_csrf', await h.csrfFrom('/portal/access')], ['scope', 'licence'], ['licenseIds', lic.b], ['licenseIds', other], ['level', 'view'], ['days', '30']]);
+    const ok = await h.request(`/portal/access/grants/${id}/approve`, { method: 'POST', body: form.toString(), headers: { 'content-type': 'application/x-www-form-urlencoded', origin: h.base } });
+    expect(ok.headers.get('location')).toMatch(/ok=Access%20approved/);
+    expect((await sql`SELECT license_id FROM access_grant_licences WHERE grant_id = ${id}`).map((r) => r.license_id).sort()).toEqual([lic.b, other].sort());
 
     html = await text(c, at);
     expect(html).toContain(lic.b);
@@ -111,5 +116,10 @@ describe('from invitation to working together', () => {
     expect(await text(c, '/portal')).not.toMatch(/Partners and access|\(partner\)/);
     for (const path of [`/portal/partner/${mspA}`, '/portal/access', '/portal/invitations']) expect((await c.request(path)).headers.get('location')).toBe('/portal');
     expect((await c.request(`/portal/partner/${mspA}/invitations`, { method: 'POST', form: { _csrf: await c.csrfFrom('/portal'), email: 'x@y.example', organisationName: 'X' } })).headers.get('location')).toBe('/portal');
+    const [before] = await sql<{ unit_id: string | null }[]>`SELECT e.unit_id FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE l.id = ${lic.direct}`;
+    expect(before!.unit_id).not.toBeNull();
+    const { c: h } = await signIn(off, sql, config, 'head@health.example');
+    await submit(h, '/portal', `/portal/licenses/${lic.direct}/unit`, { unitId: '' });
+    expect((await sql`SELECT e.unit_id FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE l.id = ${lic.direct}`)[0]).toEqual(before);
   });
 });
