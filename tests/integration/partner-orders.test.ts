@@ -227,6 +227,21 @@ describe('when things go wrong', () => {
     await expect(orders.cancelOrder(sql, config, stripe, kim, kimIt, b)).rejects.toThrow(/already paid/);
     expect(await hook('checkout.session.completed', fake.publicSession(await sessionOf(b)))).toMatch(/^fulfilled/);
   });
+  it('cancelling while the payment page is opening does not leave a page that can be paid', async () => {
+    fake.failNext(/POST \/v1\/checkout\/sessions$/, 500, 5);
+    await expect(order({ idempotencyKey: 'opening-key-0001' })).rejects.toThrow(/unavailable/);
+    fake.failures.length = 0;
+    const [o] = await sql<{ id: string; checkout_id: string }[]>`SELECT id, checkout_id FROM partner_orders WHERE idempotency_key = 'opening-key-0001'`;
+    let cancelling!: Promise<unknown>;
+    await sql.begin(async (tx) => {
+      await tx`SELECT 1 FROM checkouts WHERE id = ${o!.checkout_id} FOR UPDATE`;
+      cancelling = orders.cancelOrder(sql, config, stripe, kim, kimIt, o!.id).catch((e: Error) => e);
+      for (let i = 0; i < 100 && !(await sql`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).length; i++) await new Promise((r) => setTimeout(r, 20));
+      await tx`UPDATE checkouts SET status = 'open', stripe_checkout_session_id = 'cs_test_opening', stripe_checkout_url = 'https://checkout.stripe.com/c/opening' WHERE id = ${o!.checkout_id}`;
+    });
+    expect(String(await cancelling)).toMatch(/just opened/);
+    expect((await get(o!.id)).state).toBe('to_pay');
+  });
   it('a refund made in Stripe revokes the licence, credits the reseller and tells the customer', async () => {
     const { orderId } = await order();
     await pay(orderId);

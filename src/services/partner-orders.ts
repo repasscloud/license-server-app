@@ -153,7 +153,10 @@ export async function cancelOrder(sql: Sql, config: Config, stripe: StripeClient
   }
   await sql.begin(async (tx) => {
     // The checkout first, as when a payment is delivered.
-    await tx`UPDATE checkouts SET status = 'expired' WHERE id = ${o.checkout_id} AND status IN ('creating', 'open', 'failed')`;
+    const [k] = await tx<{ session: string | null; status: string }[]>`SELECT stripe_checkout_session_id AS session, status FROM checkouts WHERE id = ${o.checkout_id} FOR UPDATE`;
+    if (k!.session !== o.session) throw conflict('The payment page for this order was just opened. Reload the page, then cancel again.');
+    if (!['creating', 'open', 'failed', 'expired'].includes(k!.status)) throw conflict('This order can no longer be cancelled');
+    await tx`UPDATE checkouts SET status = 'expired' WHERE id = ${o.checkout_id}`;
     const r = await tx`UPDATE partner_orders SET status = 'cancelled' WHERE id = ${orderId} AND status = 'awaiting_payment' RETURNING id`;
     if (!r.length) throw conflict('This order can no longer be cancelled');
     await audit(tx, actor, { action: 'partner.order_cancelled', resourceType: 'partner_order', resourceId: orderId, detail: { partnerId } });
