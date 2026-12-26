@@ -319,15 +319,18 @@ export async function tellDelivered(tx: Tx, config: Config, o: OrderRow, licence
 // ---------------------------------------------------------------------------------------------
 
 export type OrderState = 'to_pay' | 'invoiced' | 'paying' | 'checking' | 'not_paid' | 'delivered' | 'refunded' | 'part_refunded' | 'disputed' | 'cancelled';
-export interface OrderReturn { id: string; status: 'requested' | 'done' | 'declined'; reason: string; refund: number; off: number; credit: number; cost: number; note: string | null }
+export interface OrderReturn { id: string; status: 'customer' | 'requested' | 'done' | 'declined'; reason: string; refund: number; off: number; credit: number; cost: number; note: string | null }
 export interface OrderView {
   id: string; customer_id: string; organisation_name: string; product: string; sku: string; reference: string | null; quantity: number; currency: string; list_unit_amount: number; rate_bps: number; unit_amount: number; subtotal: number; tax: number; tax_label: string | null; total: number;
-  created_at: Date; delivered_at: Date | null; placed_by: string; state: OrderState; pay_url: string | null; invoice_id: string | null; invoice_no: number | null; payment: 'card' | 'terms'; due_at: Date | null; owed: number; overdue: boolean; credit: number; return: OrderReturn | null; livemode: boolean; licence_ids: string[];
+  created_at: Date; delivered_at: Date | null; placed_by: string; state: OrderState; pay_url: string | null; invoice_id: string | null; invoice_no: number | null; payment: 'card' | 'terms'; due_at: Date | null; owed: number; overdue: boolean; credit: number; return: OrderReturn | null; /** The customer must agree to a return. */ moved: boolean; livemode: boolean; licence_ids: string[];
 }
+
+/** Someone else looks after, or renews, a licence of the order `o`. */
+export const movedAway = (db: Db) => db`EXISTS (SELECT 1 FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id WHERE pl.purchase_id = o.purchase_id AND (e.support_by IS DISTINCT FROM o.partner_id OR e.renewal_by <> o.partner_id))`;
 
 const orderRows = (db: Db, partnerId: string, orderId: string | null, unpaidOnly = false) => db<OrderView[]>`
   SELECT o.id, o.customer_id, o.organisation_name, o.snapshot->'offer'->>'name' AS product, o.snapshot->'offer'->>'sku' AS sku, o.reference, o.quantity, o.currency, o.list_unit_amount, o.rate_bps, o.unit_amount, o.subtotal, o.tax, o.snapshot->'price'->>'taxLabel' AS tax_label, o.total,
-    o.created_at, o.delivered_at, o.livemode, o.payment, o.due_at, o.credit,
+    o.created_at, o.delivered_at, o.livemode, o.payment, o.due_at, o.credit, ${movedAway(db)} AS moved,
     (SELECT jsonb_build_object('id', r.id, 'status', r.status, 'reason', r.reason, 'refund', r.refund, 'off', r.off, 'credit', r.credit, 'cost', r.cost, 'note', r.note) FROM partner_returns r WHERE r.order_id = o.id ORDER BY r.requested_at DESC, r.status = 'declined' LIMIT 1) AS return,
      coalesce(b.owed, 0)::bigint AS owed, coalesce(b.owed > 0 AND o.due_at < now(), false) AS overdue, u.email AS placed_by, CASE WHEN k.status = 'open' AND o.status = 'awaiting_payment' THEN k.stripe_checkout_url END AS pay_url, i.id AS invoice_id, i.number AS invoice_no,
     CASE WHEN p.status = 'refunded' OR k.refunded_at IS NOT NULL THEN 'refunded' WHEN p.status = 'partially_refunded' THEN 'part_refunded' WHEN p.status = 'disputed' THEN 'disputed' WHEN o.status = 'delivered' THEN 'delivered' WHEN o.status = 'cancelled' THEN 'cancelled' WHEN o.payment = 'terms' THEN 'invoiced'

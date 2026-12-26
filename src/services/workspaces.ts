@@ -1,5 +1,6 @@
 // What each side of the portal lists. Every query here checks who is asking first.
 
+import { returnsToAnswer, type ReturnToAnswer } from './partner-returns.ts';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/client.ts';
 import { handoverHistory, type HandoverRow } from './handover.ts';
@@ -65,6 +66,7 @@ export interface AccessOverview {
   grants: { id: string; partner_name: string; status: string; requested_scope: string; requested_level: string; reason: string; asked_by: string; scope: string | null; level: string | null; unit_name: string | null; licences: number; expires_at: Date | null; created_at: Date }[];
   licences: { license_id: string; label: string; support: string; renewals: string }[];
   history: HandoverRow[];
+  returns: ReturnToAnswer[];
 }
 
 /** Who can reach this organisation's licences. For the people who manage it. */
@@ -84,5 +86,5 @@ export async function accessOverview(db: Db, actor: Actor, customerId: string): 
     WHERE g.customer_id = ${customerId} AND (g.status = 'requested' OR (g.status = 'active' AND (g.expires_at IS NULL OR g.expires_at > now()))) ORDER BY g.created_at`;
   const licences = (await listCustomerEntitlements(db, customerId)).filter((l) => l.status === 'active').map((l) => ({ license_id: l.license_id, label: `${l.product_name} ${l.major_version} ${l.edition_name}`,
     support: l.support_name ?? 'RePass Cloud', renewals: l.renewal_name ?? 'RePass Cloud' }));
-  return { customerId, name: c!.name, units: [...units], partners: [...partners], grants: [...grants], licences, history: await handoverHistory(db, actor, customerId) };
+  return { customerId, name: c!.name, units: [...units], partners: [...partners], grants: [...grants], licences, history: await handoverHistory(db, actor, customerId), returns: await returnsToAnswer(db, customerId) };
 }

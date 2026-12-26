@@ -13,7 +13,7 @@ import { invoiceNumber } from '../services/invoices.ts';
 import * as orgs from '../services/organisations.ts';
 import { partnerPrices } from '../services/partner-rates.ts';
 import { accountSummary } from '../services/partner-accounts.ts';
-import { requestReturn } from '../services/partner-returns.ts';
+import { answerReturn, requestReturn } from '../services/partner-returns.ts';
 import * as orders from '../services/partner-orders.ts';
 import * as partners from '../services/partners.ts';
 import * as ws from '../services/workspaces.ts';
@@ -123,7 +123,7 @@ partnerUi.post('/partner/:pid/orders/:oid/cancel', guarded(async (c) => {
 partnerUi.post('/partner/:pid/orders/:oid/return', guarded(async (c, f) => {
   const { sql, config, stripe } = deps(c);
   const r = await requestReturn(sql, config, stripe, me(c), c.req.param('pid')!, c.req.param('oid')!, { reason: f.reason ?? '', removed: f.removed === 'on' });
-  return back(c, r.done ? 'Return accepted.' : 'Return logged. We will email you when we have checked it.', 'ok', `${base(c)}/orders/${c.req.param('oid')}`);
+  return back(c, r.done ? 'Return accepted.' : r.waitsFor === 'customer' ? 'We asked the customer to agree. We will email you when they answer.' : 'Return logged. We will email you when we have checked it.', 'ok', `${base(c)}/orders/${c.req.param('oid')}`);
 }, (c) => `${base(c)}/orders/${c.req.param('oid')}`));
 
 partnerUi.post('/partner/:pid/invitations', guarded(async (c, f) => {
@@ -163,6 +163,10 @@ partnerUi.post('/access/:cid/supplied/:rel', guarded(async (c, f) => {
 partnerUi.post('/access/:cid/move', guarded(async (c, f) => {
   const r = await moveDuty(deps(c).sql, deps(c).config, me(c), c.req.param('cid')!, { duty: f.duty, to: f.to ?? '', licenseIds: (f.licenseIds ?? '').split(',').filter(Boolean), reason: f.reason ?? '' });
   return back(c, `Changed for ${r.moved === 1 ? 'one licence' : `${r.moved} licences`}. We emailed everyone involved.`, 'ok', toAccess);
+}, () => toAccess));
+partnerUi.post('/access/:cid/returns/:id', guarded(async (c, f) => {
+  const r = await answerReturn(deps(c).sql, deps(c).config, me(c), c.req.param('cid')!, c.req.param('id')!, { decision: f.decision, removed: f.removed === 'on' });
+  return back(c, r.status === 'done' ? 'Thank you. The licence has ended.' : r.status === 'requested' ? 'Thank you. We check the return next, and email you if the licence ends.' : 'Declined. Your licence keeps working.', 'ok', toAccess);
 }, () => toAccess));
 partnerUi.post('/access/:cid/end/:rel', guarded(async (c, f) => {
   await endRelationship(deps(c).sql, deps(c).config, me(c), { relationshipId: c.req.param('rel')!, customerId: c.req.param('cid')! }, f.reason ?? '');

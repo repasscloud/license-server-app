@@ -5,7 +5,7 @@ import { longDate } from '../lib/dates.ts';
 import { money } from '../lib/money.ts';
 import type { PartnerKind } from '../services/access.ts';
 import type { accountSummary } from '../services/partner-accounts.ts';
-import { outcomeText, RETURN_DAYS } from '../services/partner-returns.ts';
+import { ANSWER_DAYS, outcomeText, RETURN_DAYS } from '../services/partner-returns.ts';
 import type { OrderState, OrderView } from '../services/partner-orders.ts';
 import { percent, type PartnerPrice } from '../services/partner-rates.ts';
 import { Csrf } from './layout.tsx';
@@ -53,12 +53,13 @@ export const NewOrderPage = ({ base, customers, chosen, currency, prices, accoun
 const ReturnForm = ({ base, o, csrf }: { base: string; o: OrderView; csrf: string }) => {
   const until = new Date(o.delivered_at!.getTime() + RETURN_DAYS * 86_400_000), late = until.getTime() < Date.now();
   return <details class="card"><summary>Return this order</summary>
-    {o.return?.status === 'declined' ? <p>We declined your last request: {o.return.note}</p> : null}
+    {o.return?.status === 'declined' ? <p>Your last request was declined: {o.return.note}</p> : null}
     <p>{late ? `This order is more than ${RETURN_DAYS} days old, so we check the return first. If we accept it, what you paid becomes account credit${o.payment === 'card' ? ', less the card processing cost' : ''}. Anything unpaid is no longer owed.`
       : `Until ${longDate(until)} you get everything back: ${o.payment === 'card' ? 'to your card' : 'it comes off what you owe, and anything you already paid becomes credit'}.`} The licence for {o.organisation_name} ends.</p>
+    {o.moved ? <p><strong>{o.organisation_name} moved this licence, so it must agree first.</strong> We ask it now, and it reads your reason. If it declines or does not answer within {ANSWER_DAYS} days, the licence stays and nothing is refunded.</p> : null}
     <form method="post" action={`${base}/orders/${o.id}/return`}><Csrf token={csrf} /><label for="why">Why is it returned?</label><input id="why" name="reason" required maxlength={500} />
-      <p><label><input type="checkbox" name="removed" required /> <span>The licence file and activation key are removed from every computer and server. We cannot switch off an offline licence from here.</span></label></p>
-      <button class="danger" type="submit">{late ? 'Ask to return it' : 'Return it now'}</button></form></details>;
+      {o.moved ? null : <p><label><input type="checkbox" name="removed" required /> <span>The licence file and activation key are removed from every computer and server. We cannot switch off an offline licence from here.</span></label></p>}
+      <button class="danger" type="submit">{o.moved ? 'Ask the customer' : late ? 'Ask to return it' : 'Return it now'}</button></form></details>;
 };
 
 export const OrderPage = ({ base, o, invoiceNo, csrf, supportEmail }: { base: string; o: OrderView; invoiceNo: string | null; csrf: string; supportEmail: string }) => <>
@@ -74,7 +75,8 @@ export const OrderPage = ({ base, o, invoiceNo, csrf, supportEmail }: { base: st
     {o.state === 'to_pay' || o.state === 'not_paid' || (o.state === 'invoiced' && o.owed === o.total - o.credit) ? <form class="inline" method="post" action={`${base}/orders/${o.id}/cancel`}><Csrf token={csrf} /><button class="secondary" type="submit">Cancel order</button></form> : null}
     {o.return?.status === 'done' ? <p>Returned. {outcomeText(o.return, o.currency)}</p> : null}
   </section>
-  {o.return?.status === 'requested' ? <section class="card"><h2>Return</h2><p>You asked to return this order. We are checking it and will email you. If we accept: {outcomeText(o.return, o.currency)}</p></section>
+  {o.return?.status === 'customer' ? <section class="card"><h2>Return</h2><p>Waiting for the customer. {o.organisation_name} moved this licence, so it must agree within {ANSWER_DAYS} days. We will email you.</p></section>
+    : o.return?.status === 'requested' ? <section class="card"><h2>Return</h2><p>You asked to return this order. We are checking it and will email you. If we accept: {outcomeText(o.return, o.currency)}</p></section>
     : o.state === 'delivered' ? <ReturnForm base={base} o={o} csrf={csrf} /> : null}
   <section class="card"><h2>Details</h2><div class="table-wrap"><table><tbody>
     <tr><th>Published price</th><td>{money(o.list_unit_amount, o.currency)}</td></tr><tr><th>Your discount</th><td>{percent(o.rate_bps)}</td></tr><tr><th>Your price</th><td>{money(o.unit_amount, o.currency)}{o.quantity > 1 ? ` × ${o.quantity}` : ''}</td></tr>

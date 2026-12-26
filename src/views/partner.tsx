@@ -87,6 +87,14 @@ export const AccessPage = ({ views, csrf, fresh }: { views: AccessOverview[]; cs
         <button type="submit">Approve</button></form>
         : <p><a class="button" href="/portal/mfa?next=%2Fportal%2Faccess">Enter your authenticator code to approve</a></p>}
       <Post action={`/portal/access/grants/${g.id}/reject`} csrf={csrf} label="Decline" /></article>)}
+    {v.returns.map((r) => <article class="card" aria-labelledby={`r-${r.id}`}>
+      <h3 id={`r-${r.id}`}>{r.partner_name} asks to return a licence</h3>
+      <p>{r.product}, licence {r.licence_ids.map((l) => <code>{l} </code>)}</p><p>Reason: {r.reason}</p>
+      <p><strong>If you agree, this licence ends.</strong> If you decline, or do not answer by {longDate(new Date(r.asked_at.getTime() + 14 * 86_400_000))}, it keeps working. Any refund is between {r.partner_name} and RePass Cloud.</p>
+      {fresh ? <form method="post" action={`/portal/access/${v.customerId}/returns/${r.id}`}><Csrf token={csrf} /><input type="hidden" name="decision" value="approve" />
+        <p><label><input type="checkbox" name="removed" required /> <span>The licence file and activation key are removed from every computer and server.</span></label></p><button class="danger" type="submit">Agree and end the licence</button></form>
+        : <p><a class="button" href="/portal/mfa?next=%2Fportal%2Faccess">Enter your authenticator code to agree</a></p>}
+      <form method="post" action={`/portal/access/${v.customerId}/returns/${r.id}`}><Csrf token={csrf} /><input type="hidden" name="decision" value="decline" /><button class="secondary" type="submit">Decline and keep the licence</button></form></article>)}
     {v.partners.length ? <div class="card"><h3>Your partners</h3><div class="table-wrap"><table><thead><tr><th>Partner</th><th>Supplied</th><th>Looks after</th><th>With the licences they look after, they can</th></tr></thead><tbody>
       {v.partners.map((p) => <tr><td>{p.name}{p.support_email ? <><br /><a href={`mailto:${p.support_email}`}>{p.support_email}</a></> : null}</td><td>{p.licences}</td><td>{p.supports}</td>
         <td><form method="post" action={`/portal/access/${v.customerId}/supplied/${p.id}`}><Csrf token={csrf} /><Levels id={`sa-${p.id}`} name="level" value={p.supplied_access} none label={`What ${p.name} can do`} /> <button class="secondary" type="submit">Save</button></form></td></tr>)}

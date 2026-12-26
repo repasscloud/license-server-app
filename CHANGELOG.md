@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-The partner programme. Adds database migrations 0013 to 0026. Switched off in production; see
+The partner programme. Adds database migrations 0013 to 0027. Switched off in production; see
 [the launch guide](docs/runbooks/partner-launch.md) before turning it on.
 
 ### Added
@@ -21,6 +21,7 @@ The partner programme. Adds database migrations 0013 to 0026. Switched off in pr
   and every step of the credit is in the audit history.
 - Every renewal pays commission to the partner that manages the licence at that time, at its own rate. The earlier partner keeps what it
   earned. Customers can hand a whole licence, support and renewals, to a new partner in one step.
+- A seller can ask to return a licence that its customer has since moved. The customer must agree first, and the current partner is told.
 - Commission for referral and sales partners through a link or code, counted 7 days after payment and reduced by any refund.
 - Customers see who supplied each licence, group licences by region, and decide what each partner may see or do, for how long.
   They can move support or renewals to another partner, or stop working with one, without losing a licence.

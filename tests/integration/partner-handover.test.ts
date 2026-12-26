@@ -15,7 +15,7 @@ import { listInvoices } from '../../src/services/invoices.ts';
 import * as accounts from '../../src/services/partner-accounts.ts';
 import * as orders from '../../src/services/partner-orders.ts';
 import { setPartnerRate } from '../../src/services/partner-rates.ts';
-import { requestReturn } from '../../src/services/partner-returns.ts';
+import { answerReturn, decideReturn, lapseReturns, requestReturn } from '../../src/services/partner-returns.ts';
 import { decidePartner, updatePartner } from '../../src/services/partners.ts';
 import { partnerCustomer, partnerCustomers } from '../../src/services/workspaces.ts';
 import { freshDatabase } from '../helpers/db.ts';
@@ -111,9 +111,108 @@ describe('moving a duty', () => {
     const { licenseId } = await replaceLicense(sql, config, admin, one, { offerSku: 'server', quantity: 1, reason: 'more users' });
     expect(await lic(licenseId)).toMatchObject({ supplied_by: A, support_by: B, renewal_by: null });
   });
-  it('once support has moved, the first reseller cannot return the order by itself', async () => {
+});
+
+const askReturn = (now = new Date()) => requestReturn(sql, config, stripe, kim, A, orderId, { reason: 'Does not suit them' }, now);
+const answer = async (decision: 'approve' | 'decline', who = hana, now = new Date(), removed = true) => {
+  const [r] = await sql<{ id: string }[]>`SELECT id FROM partner_returns WHERE order_id = ${orderId} ORDER BY requested_at DESC, id DESC LIMIT 1`;
+  return answerReturn(sql, config, who, health, r!.id, { decision, removed }, now);
+};
+describe('returning a licence that moved', () => {
+  const order = () => orders.getOrder(sql, config, kim, A, orderId);
+  const owes = async (who: Actor, p: string) => (await accounts.accountSummary(sql, config, who, p, false)).owed;
+  const day = (n: number) => new Date(Date.now() + n * 86_400_000);
+  const told = async () => (await sql`SELECT 1 FROM email_outbox WHERE template_key = 'return_of_moved_licence'`).length;
+
+  it('the customer agrees: the seller is settled, the licence ends, the current partner is told', async () => {
+    await move('both', B, [one]);
+    const before = await told();
+    expect(await askReturn()).toMatchObject({ done: false, waitsFor: 'customer' });
+    expect(await order()).toMatchObject({ state: 'delivered', return: { status: 'customer' } });
+    expect(await lic(one)).toMatchObject({ status: 'active' });
+    expect(await owes(kim, A)).toBe(154000);
+    const mail = await lastEmail(sql, config, 'return_approval');
+    expect(mail).toMatchObject({ to: hana.label, vars: { licenceIds: one, reason: 'Does not suit them' } });
+    expect(JSON.stringify(mail)).not.toMatch(/770|AUD/); // never the reseller's price
+    expect(await told()).toBe(before + 1);
+    expect(await lastEmail(sql, config, 'return_of_moved_licence')).toMatchObject({ to: bo.label });
+    expect(JSON.stringify(await lastEmail(sql, config, 'return_of_moved_licence'))).not.toMatch(/MSP A|770/);
+    await expect(askReturn()).rejects.toThrow(/customer has not answered/);
+    await expect(answer('approve', bo)).rejects.toThrow(/not found/i);
+    await expect(answer('approve', kim)).rejects.toThrow(/not found/i);
+    await expect(answer('approve', { ...hana, mfaAt: null })).rejects.toThrow(/authenticator/);
+    await expect(answer('approve', hana, new Date(), false)).rejects.toThrow(/removed/);
+    const both = await Promise.allSettled([answer('approve'), answer('approve')]);
+    expect(both.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(await lic(one)).toMatchObject({ status: 'revoked' }); expect(await lic(two)).toMatchObject({ status: 'active' });
+    expect(await owes(kim, A)).toBe(77000); expect(await owes(bo, B)).toBe(0);
+    expect(await told()).toBe(before + 2);
+    const trail = (await sql<{ action: string }[]>`SELECT action FROM audit_events WHERE resource_id = ${orderId} AND action LIKE 'partner.return_%' ORDER BY id`).map((r) => r.action);
+    expect(trail).toEqual(['partner.return_requested', 'partner.return_customer_asked', 'partner.return_customer_approved', 'partner.return_approved']);
+  });
+  it('the customer declines, or does not answer: nothing changes, and the seller may ask again', async () => {
     await move('support', B, [one]);
-    await expect(requestReturn(sql, config, stripe, kim, A, orderId, { reason: 'Left', removed: true })).rejects.toThrow(/someone else looks after/);
+    await askReturn();
+    await answer('decline', { ...hana, mfaAt: null });
+    expect(await order()).toMatchObject({ return: { status: 'declined' } });
+    await askReturn();
+    await expect(answer('approve', hana, day(15))).rejects.toThrow(/14 days/);
+    expect(await lapseReturns(sql, config, day(13))).toBe(0);
+    expect(await lapseReturns(sql, config, day(15))).toBe(1);
+    expect(await order()).toMatchObject({ return: { status: 'declined', note: expect.stringContaining('did not answer') } });
+    expect(await lic(one)).toMatchObject({ status: 'active' }); expect(await owes(kim, A)).toBe(154000);
+    expect((await sql`SELECT 1 FROM audit_events WHERE action = 'partner.return_lapsed' AND resource_id = ${orderId}`)).toHaveLength(1);
+    expect(await askReturn()).toMatchObject({ waitsFor: 'customer' });
+  });
+  it('after 7 days the customer agrees first, then staff decide as usual', async () => {
+    await move('both', B, [one]);
+    expect(await askReturn(day(8))).toMatchObject({ waitsFor: 'customer' });
+    const id = (await order()).return!.id;
+    await expect(decideReturn(sql, config, admin, id, { decision: 'approve', note: 'OK' })).rejects.toThrow(/customer/);
+    await answer('approve', hana, day(9));
+    expect(await order()).toMatchObject({ return: { status: 'requested' } });
+    expect(await lic(one)).toMatchObject({ status: 'active' });
+    expect(await decideReturn(sql, config, admin, id, { decision: 'approve', note: 'OK' }, day(9))).toEqual({ status: 'done' });
+    expect(await lic(one)).toMatchObject({ status: 'revoked' });
+  });
+  it('a late return that was already waiting for staff goes to the customer once the licence moves', async () => {
+    await requestReturn(sql, config, stripe, kim, A, orderId, { reason: 'x', removed: true }, day(8));
+    await move('both', B, [one]);
+    const id = (await order()).return!.id;
+    expect(await decideReturn(sql, config, admin, id, { decision: 'approve', note: 'OK' })).toEqual({ status: 'customer' });
+    expect(await lic(one)).toMatchObject({ status: 'active' });
+    await answer('approve');
+    expect(await decideReturn(sql, config, admin, id, { decision: 'approve', note: 'OK' })).toEqual({ status: 'done' });
+  });
+  it('a seller whose customer left can still ask; without a move it must confirm the files are gone', async () => {
+    await expect(askReturn()).rejects.toThrow(/removed/);
+    const [r] = await sql<{ id: string }[]>`SELECT id FROM partner_relationships WHERE partner_id = ${A} AND customer_id = ${health}`;
+    await handover.endRelationship(sql, config, hana, { relationshipId: r!.id, customerId: health }, 'Moving on');
+    expect(await askReturn()).toMatchObject({ waitsFor: 'customer' });
+    await answer('approve');
+    expect(await owes(kim, A)).toBe(77000);
+  });
+  it('no return once the term has ended, and never of the next term that another partner sold', async () => {
+    await move('both', B, [one]);
+    const next = (await buy(bo, B)).licence;
+    await askReturn();
+    await answer('approve');
+    expect(await lic(next)).toMatchObject({ status: 'active', supplied_by: B });
+    await expect(requestReturn(sql, config, stripe, kim, A, (await sql<{ id: string }[]>`SELECT id FROM partner_orders WHERE partner_id = ${B}`)[0]!.id, { reason: 'x', removed: true })).rejects.toThrow(/not found/i);
+    const other = await buy(kim, A);
+    await sql`UPDATE entitlements SET term_type = 'fixed_term', starts_at = now() - interval '2 days', expires_at = now() - interval '1 day' WHERE id = (SELECT entitlement_id FROM licenses WHERE id = ${other.licence})`;
+    await expect(requestReturn(sql, config, stripe, kim, A, other.orderId, { reason: 'x', removed: true })).rejects.toThrow(/term has ended/);
+  });
+  it('through the pages', async () => {
+    await move('both', B, [one]);
+    const { c: k } = await signIn(env, sql, config, kim.label, { mfa: true }), { c: h } = await signIn(env, sql, config, hana.label, { mfa: true }), page = `/portal/partner/${A}/orders/${orderId}`;
+    expect(await submit(k, page, `${page}/return`, { reason: 'Wrong size' })).toMatch(/customer/i);
+    expect(await (await k.request(page)).text()).toContain('Waiting for the customer');
+    const html = await (await h.request('/portal/access')).text();
+    expect(html).toContain('Wrong size'); expect(html).not.toContain('770.00');
+    const id = (await order()).return!.id;
+    expect(await submit(h, '/portal/access', `/portal/access/${health}/returns/${id}`, { decision: 'approve', removed: 'on' })).toMatch(/licence has ended/i);
+    expect(await lic(one)).toMatchObject({ status: 'revoked' });
   });
 });
 
@@ -198,11 +297,13 @@ describe('pages', () => {
 
 describe('replaced licences, other kinds and closed organisations', () => {
   const replace = async (l: string) => (await replaceLicense(sql, config, admin, l, { offerSku: 'server', quantity: 1, reason: 'more users' })).licenseId;
-  it('after a replacement is moved away, its supplier can no longer return and end it', async () => {
+  it('after a replacement is moved away, its supplier cannot end it without the customer', async () => {
     const next = await replace(one);
     await move('support', B, [next]);
-    await expect(requestReturn(sql, config, stripe, kim, A, orderId, { reason: 'x', removed: true })).rejects.toThrow(/someone else looks after/);
+    expect(await askReturn()).toMatchObject({ done: false, waitsFor: 'customer' });
     expect(await lic(next)).toMatchObject({ status: 'active' });
+    await answer('approve');
+    expect(await lic(next)).toMatchObject({ status: 'revoked' });
   });
   it('restoring the old licence keeps what the customer decided', async () => {
     const next = await replace(one);

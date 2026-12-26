@@ -13,7 +13,7 @@ import { processStripeEvent, stripeActor, reconcileCheckouts, reconcileSubscript
 import { dispatchEmails, enqueueEmail } from '../services/email.ts';
 import { emailManagers } from '../services/grants.ts';
 import { claimJobs, completeJob, failJob, type Job } from '../services/jobs.ts';
-import { refundCard } from '../services/partner-returns.ts';
+import { lapseReturns, refundCard } from '../services/partner-returns.ts';
 import { purgeRateLimitBuckets } from '../services/rate-limit.ts';
 import { syncOffer } from '../services/stripe-sync.ts';
 
@@ -86,6 +86,7 @@ export async function dailyTick(d: JobDeps): Promise<Record<string, unknown>> {
     out.subscriptions = (await reconcileSubscriptions(d.sql, d.config, d.stripe, 3)).length;
   }
   out.expiringReminders = await queueExpiringReminders(d);
+  out.lapsedReturns = await lapseReturns(d.sql, d.config);
   out.rateBuckets = await purgeRateLimitBuckets(d.sql);
   const challenges = await d.sql`DELETE FROM auth_challenges WHERE expires_at < now() - interval '7 days'`;
   const sessions = await d.sql`DELETE FROM auth_sessions WHERE expires_at < now() - interval '30 days'`;

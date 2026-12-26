@@ -47,6 +47,9 @@ const POSTS: Record<string, Rightful> = {
   '/access/:cid/supplied/:rel': { who: 'hana', form: () => ({ level: 'view' }) },
   '/access/:cid/move': { who: 'hana', form: () => ({ duty: 'support', to: 'direct', licenseIds: `${id.server},${id.device}`, ...reason }) },
   '/access/:cid/end/:rel': { who: 'hana', form: () => reason },
+  '/access/:cid/returns/:id': { who: 'hana', ids: { ':id': () => 'prr_waiting' }, form: () => ({ decision: 'approve', removed: 'on' }), first: (db) => db`
+    INSERT INTO partner_returns (id, order_id, partner_id, status, reason, refund, off, credit, cost, requested_by, in_time, customer_asked_at)
+    VALUES ('prr_waiting', ${id.order!}, ${id.A!}, 'customer', 'Too big', 0, 77000, 0, 0, 'kim', true, now())` },
   '/access/grants/:id/approve': { who: 'hana', form: () => ({ scope: 'organisation', level: 'manage', days: '30' }) },
   '/access/grants/:id/reject': { who: 'hana' },
   '/access/grants/:id/revoke': { who: 'hana', ids: { ':id': () => id.active! } },
