@@ -47,12 +47,14 @@ export async function referralFor(db: Db, config: Config, actor: Actor, raw: str
 /** A purchase this long before or after a licence of the same product ends renews it. The partner agreements say the same. */
 export const RENEWAL_DAYS = 90;
 
-/** The partner that manages the renewal of what this customer is buying again, or null. */
-export async function renewedFrom(tx: Tx, customerId: string, productIds: string[], now: Date): Promise<string | null> {
-  const [e] = await tx<{ renewal_by: string }[]>`
+/** The partner that manages the renewal of what this customer is buying again. Null when there is nothing to renew, or its latest
+ * licence renews with us. Licences bought in the other Stripe mode do not count: a rehearsal must not decide a real sale. */
+export async function renewedFrom(tx: Tx, customerId: string, productIds: string[], livemode: boolean, now: Date): Promise<string | null> {
+  const [e] = await tx<{ renewal_by: string | null }[]>`
     SELECT e.renewal_by FROM entitlements e JOIN product_majors m ON m.id = e.product_major_id
-    WHERE e.customer_id = ${customerId} AND e.renewal_by IS NOT NULL AND e.status = 'active' AND m.product_id IN (SELECT jsonb_array_elements_text(${tx.json(productIds)}::jsonb))
-      AND e.expires_at BETWEEN ${new Date(now.getTime() - RENEWAL_DAYS * 86_400_000)} AND ${new Date(now.getTime() + RENEWAL_DAYS * 86_400_000)} ORDER BY e.expires_at DESC, e.id LIMIT 1`;
+    LEFT JOIN purchase_lines pl ON pl.id = e.purchase_line_id LEFT JOIN purchases p ON p.id = pl.purchase_id LEFT JOIN checkouts k ON k.id = p.checkout_id LEFT JOIN partner_orders o ON o.purchase_id = p.id
+    WHERE e.customer_id = ${customerId} AND coalesce(o.livemode, k.livemode, ${livemode}) = ${livemode} AND e.status = 'active' AND m.product_id IN (SELECT jsonb_array_elements_text(${tx.json(productIds)}::jsonb))
+      AND e.expires_at BETWEEN ${new Date(now.getTime() - RENEWAL_DAYS * 86_400_000)} AND ${new Date(now.getTime() + RENEWAL_DAYS * 86_400_000)} ORDER BY e.expires_at DESC, e.created_at DESC, e.id LIMIT 1`;
   return e?.renewal_by ?? null;
 }
 

@@ -271,7 +271,7 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
 
     // A code on the order decides. Without one, buying the same product again renews the licence, for the partner that manages it.
     const productIds = [...new Set(chk.snapshot.components.map((c) => c.policy.product.id))];
-    const manager = chk.snapshot.referral ? null : await renewedFrom(tx, customerId, productIds, now);
+    const manager = chk.snapshot.referral ? null : await renewedFrom(tx, customerId, productIds, livemode, now);
     const seller = chk.snapshot.referral ?? (manager ? await renewalReferral(tx, actor, manager, customerId, chk.snapshot.offer.id) : null);
     if (seller) await recordCommission(tx, actor, seller, { purchaseId, renewal: !!manager, livemode, currency: chk.currency, total: session.amount_total ?? chk.expected_subtotal, tax: session.total_details?.amount_tax ?? 0 }, now);
 
@@ -299,7 +299,9 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
       const [major] = await tx<{ install_instructions: string }[]>`SELECT install_instructions FROM product_majors WHERE id = ${policy.major.id}`;
       items.push({ policy, licenseId: ent.licenseId, activationKey: ent.activationKey, expiresAt: computeExpiry(policy, now, periodEnd), installInstructions: major!.install_instructions });
     }
-    if (seller) await tx`UPDATE entitlements SET renewal_by = ${seller.partnerId} WHERE purchase_line_id = ${lineId}`;
+    // Whoever managed the renewals keeps them, also when it could not earn on this one.
+    const renewals = seller?.partnerId ?? manager;
+    if (renewals) await tx`UPDATE entitlements SET renewal_by = ${renewals} WHERE purchase_line_id = ${lineId}`;
     await tx`UPDATE checkouts SET status = 'completed', completed_at = now(), failure_reason = NULL, customer_id = ${customerId} WHERE id = ${checkoutId}`;
     await clearAlerts(tx, actor, checkoutId, 'delivered');
     await audit(tx, actor, { action: 'purchase.completed', resourceType: 'purchase', resourceId: purchaseId, detail: { checkoutId, customerId, amountTotal: session.amount_total, currency: chk.currency, licenseIds: items.map((i) => i.licenseId) } });
