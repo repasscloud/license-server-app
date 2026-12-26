@@ -28,8 +28,8 @@ let kim: Actor, bo: Actor, hana: Actor, A: string, B: string, health: string, n 
 let one: string, two: string, direct: string, orderId: string;
 const admin = superActor(), PRICE = 70000;
 
-const buy = async (who: Actor, partner: string, customer = health) => {
-  const r = await orders.placeOrder(sql, config, stripe, who, partner, { customerId: customer, sku: 'server', unitAmount: PRICE, quantity: 1, payment: 'terms', idempotencyKey: `handover-order-${++n}` });
+const buy = async (who: Actor, partner: string, customer = health, sku = 'server') => {
+  const r = await orders.placeOrder(sql, config, stripe, who, partner, { customerId: customer, sku, unitAmount: PRICE, quantity: 1, payment: 'terms', idempotencyKey: `handover-order-${++n}` });
   return { ...r, licence: (await orders.getOrder(sql, config, who, partner, r.orderId)).licence_ids[0]! };
 };
 const list = () => listCustomerEntitlements(sql, health);
@@ -45,6 +45,7 @@ beforeAll(async () => {
   stripe = new StripeClient({ secretKey: 'sk_test_none', apiVersion: 'v', baseUrl: 'http://127.0.0.1:1' });
   const cu = await seedServerProduct(sql, config, admin);
   await pricedOffer(sql, admin, 'server', [{ editionPolicyId: cu.editions.business, termType: 'perpetual', concurrentUsersPerUnit: 25 }], 100000);
+  await pricedOffer(sql, admin, 'yearly', [{ editionPolicyId: cu.editions.business, termType: 'fixed_term', termInterval: 'year', termIntervalCount: 1, concurrentUsersPerUnit: 25 }], 100000);
   await setPartnerRate(sql, admin, { kind: 'reseller', productId: cu.productId, percent: 30 });
   kim = await person(sql, 'kim@a.example'); bo = await person(sql, 'bo@b.example');
 });
@@ -199,8 +200,8 @@ describe('returning a licence that moved', () => {
     await answer('approve');
     expect(await lic(next)).toMatchObject({ status: 'active', supplied_by: B });
     await expect(requestReturn(sql, config, stripe, kim, A, (await sql<{ id: string }[]>`SELECT id FROM partner_orders WHERE partner_id = ${B}`)[0]!.id, { reason: 'x', removed: true })).rejects.toThrow(/not found/i);
-    const other = await buy(kim, A);
-    await sql`UPDATE entitlements SET term_type = 'fixed_term', starts_at = now() - interval '2 days', expires_at = now() - interval '1 day' WHERE id = (SELECT entitlement_id FROM licenses WHERE id = ${other.licence})`;
+    const other = await buy(kim, A, health, 'yearly');
+    await sql`UPDATE entitlements SET expires_at = now() - interval '1 day' WHERE id = (SELECT entitlement_id FROM licenses WHERE id = ${other.licence})`;
     await expect(requestReturn(sql, config, stripe, kim, A, other.orderId, { reason: 'x', removed: true })).rejects.toThrow(/term has ended/);
   });
   it('through the pages', async () => {
