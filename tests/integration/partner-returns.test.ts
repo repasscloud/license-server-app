@@ -393,6 +393,15 @@ describe('money that moves twice', () => {
     const p = await credit().then(() => sql<{ id: string }[]>`SELECT purchase_id AS id FROM partner_orders WHERE partner_id = ${id} AND purchase_id IS NOT NULL ORDER BY created_at DESC LIMIT 1`);
     await expect(sql`UPDATE partner_orders SET status = 'delivered', delivered_at = now(), purchase_id = ${p[0]!.id} WHERE id = ${o}`).rejects.toThrow(/not fully paid/);
   });
+  it('a payment held because it does not match the order cannot be completed this way', async () => {
+    await credit(); await accounts.payOutCredit(sql, admin, id, { amount: TOTAL - 5000, reference: `KEEP 50 ${++n}` }, false);
+    const o = await order({ payment: 'card' }), s = await sessionOf(o);
+    fake.sessions.get(s)!.status = 'expired'; await hook('checkout.session.expired', fake.publicSession(s));
+    fake.completeSession(s, { email: kim.label }); fake.sessions.get(s)!.currency = 'usd';
+    expect(await hook('checkout.session.completed', fake.publicSession(s))).toMatch(/currency differs/);
+    expect(await orders.heldOrders(sql, admin, id, false)).toEqual([]);
+    await expect(collect(o)).rejects.toThrow(/not waiting/);
+  });
   it('staff complete a held order on the partner page', async () => {
     const { o } = await lateHeld(), s = await signInStaff(env, sql, config), page = `/admin/partners/${id}`;
     expect(await (await s.request(page)).text()).toContain('Payments on hold');
