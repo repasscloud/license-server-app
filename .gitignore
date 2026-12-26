@@ -36,3 +36,5 @@ worker-configuration.d.ts
 x*.txt
 # Written by stripe_products.py before each apply
 stripe-catalogue/*.bak
+# Notes files
+*.note
