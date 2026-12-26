@@ -151,12 +151,15 @@ export async function createEntitlement(tx: Tx, config: Config, actor: Actor, e:
   const snapshotId = newId('eps');
   await tx`INSERT INTO entitlement_policy_snapshots (id, snapshot, reason, created_by) VALUES (${snapshotId}, ${tx.json(policy as never)}, ${e.snapshotReason}, ${actor.label})`;
   const entitlementId = newId('ent');
+  // Only resellers renew. One that stopped reselling after the order was placed still supplied and supports it.
+  const [seller] = e.suppliedBy ? await tx<{ kind: string }[]>`SELECT kind FROM partners WHERE customer_id = ${e.suppliedBy} FOR SHARE` : [];
+  const renewalBy = seller?.kind === 'reseller' ? e.suppliedBy! : null;
   await tx`
     INSERT INTO entitlements (id, customer_id, product_major_id, edition_policy_id, purchase_line_id, component_id, subscription_id, policy_snapshot_id,
-                              term_type, starts_at, expires_at, seats, transfer_allowance, organisation_name, customer_name, replaces_license_id, supplied_by, unit_id)
+                              term_type, starts_at, expires_at, seats, transfer_allowance, organisation_name, customer_name, replaces_license_id, supplied_by, support_by, renewal_by, unit_id)
     VALUES (${entitlementId}, ${e.customerId}, ${policy.major.id}, ${policy.edition.policyId}, ${e.purchaseLineId ?? null}, ${e.componentId ?? null},
             ${e.subscriptionId ?? null}, ${snapshotId}, ${policy.term.type}, ${e.startsAt}, ${expiresAt}, ${policy.seats}, ${policy.transferAllowance},
-            ${names.organisationName}, ${names.customerName}, ${e.replacesLicenseId ?? null}, ${e.suppliedBy ?? null}, ${e.unitId ?? null})`;
+            ${names.organisationName}, ${names.customerName}, ${e.replacesLicenseId ?? null}, ${e.suppliedBy ?? null}, ${e.suppliedBy ?? null}, ${renewalBy}, ${e.unitId ?? null})`;
   const licenseId = newId('lic');
   await tx`INSERT INTO licenses (id, entitlement_id) VALUES (${licenseId}, ${entitlementId})`;
   const ak = protocolOf(policy).activation ? await storeNewActivationKey(tx, config, licenseId, actor.label) : null;
@@ -335,13 +338,13 @@ async function lockLicense(tx: Tx, licenseId: string): Promise<LicenseContext> {
   return ctx;
 }
 
-export async function revokeEntitlement(sql: Sql, actor: Actor, licenseId: string, input: { reason: string; source?: 'admin' | 'stripe_refund' | 'stripe_dispute' | 'system'; sourceRef?: string | null }) {
+export async function revokeEntitlement(sql: Sql, actor: Actor, licenseId: string, input: { reason: string; source?: 'admin' | 'stripe_refund' | 'stripe_dispute' | 'system' | 'partner_return'; sourceRef?: string | null }) {
   if (actor.type !== 'stripe' && actor.type !== 'system') requireHighRisk(actor, 'entitlements:revoke');
   if (!input.reason?.trim()) throw invalid('A revocation reason is required');
   return sql.begin(async (tx) => revokeInTx(tx, actor, licenseId, input));
 }
 
-export async function revokeInTx(tx: Tx, actor: Actor, licenseId: string, input: { reason: string; source?: 'admin' | 'stripe_refund' | 'stripe_dispute' | 'system'; sourceRef?: string | null }) {
+export async function revokeInTx(tx: Tx, actor: Actor, licenseId: string, input: { reason: string; source?: 'admin' | 'stripe_refund' | 'stripe_dispute' | 'system' | 'partner_return'; sourceRef?: string | null }) {
   const ctx = await lockLicense(tx, licenseId);
   const source = input.source ?? 'admin';
   const inserted = await tx`INSERT INTO revocations (entitlement_id, action, reason, source, source_ref, actor)
@@ -362,6 +365,20 @@ async function replacementChain(tx: Tx, licenseId: string) {
       SELECT * FROM links WHERE license_id = ${licenseId}
       UNION SELECT k.* FROM chain c JOIN links k ON k.replaces_license_id = c.license_id OR k.license_id = c.replaces_license_id)
     SELECT entitlement_id, license_id, status FROM chain`;
+}
+
+/** Lock licences with everything that replaced them or that they replaced. Waiting for a lock can reveal a newer one, so look until nothing is new. */
+export async function lockReplacementChains(tx: Tx, licenseIds: string[]): Promise<{ entitlement_id: string; license_id: string }[]> {
+  for (let known = -1; ;) {
+    const rows = await tx<{ entitlement_id: string; license_id: string }[]>`
+      WITH RECURSIVE links AS (SELECT l.id AS license_id, e.id AS entitlement_id, e.replaces_license_id FROM licenses l JOIN entitlements e ON e.id = l.entitlement_id),
+        chain AS (SELECT * FROM links WHERE license_id IN (SELECT jsonb_array_elements_text(${tx.json(licenseIds)}::jsonb))
+          UNION SELECT k.* FROM chain c JOIN links k ON k.replaces_license_id = c.license_id OR k.license_id = c.replaces_license_id)
+      SELECT entitlement_id, license_id FROM chain`;
+    if (rows.length === known) return [...rows];
+    known = rows.length;
+    await tx`SELECT id FROM entitlements WHERE id IN (SELECT jsonb_array_elements_text(${tx.json(rows.map((r) => r.entitlement_id))}::jsonb)) ORDER BY id FOR UPDATE`;
+  }
 }
 
 export async function unrevokeEntitlement(sql: Sql, actor: Actor, licenseId: string, reason: string) {

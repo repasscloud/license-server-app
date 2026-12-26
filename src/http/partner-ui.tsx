@@ -4,11 +4,16 @@
 
 import { Hono } from 'hono';
 import { newId } from '../lib/ids.ts';
+import { commissionSummary } from '../services/commissions.ts';
+import { CommissionCard, CommissionsPage } from '../views/commissions.tsx';
+import { endRelationship, moveDuty } from '../services/handover.ts';
 import { requirePartnersEnabled } from '../services/access.ts';
 import * as grants from '../services/grants.ts';
 import { invoiceNumber } from '../services/invoices.ts';
 import * as orgs from '../services/organisations.ts';
 import { partnerPrices } from '../services/partner-rates.ts';
+import { accountSummary } from '../services/partner-accounts.ts';
+import { requestReturn } from '../services/partner-returns.ts';
 import * as orders from '../services/partner-orders.ts';
 import * as partners from '../services/partners.ts';
 import * as ws from '../services/workspaces.ts';
@@ -32,13 +37,20 @@ partnerUi.use('/partner/*', async (c, next) => {
 });
 
 const home = () => '/portal';
+/** What a partner earned stays payable after it stops, so it stays visible. */
+const oldCommission = async (c: Ctx, pid: string, a: { status: string; role: string }) => {
+  if (!['suspended', 'terminated'].includes(a.status) || a.role === 'member') return null;
+  const s = await commissionSummary(deps(c).sql, deps(c).config, me(c), pid, deps(c).stripe.livemode);
+  return s.totals.length ? <CommissionCard s={s} supportEmail={deps(c).config.supportEmail} /> : null;
+};
 // Nothing in the workspace opens until the partner is active and has accepted the current agreement.
 partnerUi.use('/partner/:pid/*', async (c, next) => {
   const pid = c.req.param('pid')!;
   const here = `/portal/partner/${pid}`;
   let a;
   try { a = await partners.partnerAgreement(deps(c).sql, deps(c).config, me(c), pid); } catch { return next(); } // reported as "not found" by the page itself
-  if (a.status !== 'approved') return page(c, a.name, <PartnerStatusPage name={a.name} status={a.status} supportEmail={deps(c).config.supportEmail} />);
+  if (a.status !== 'approved') return page(c, a.name, <><PartnerStatusPage name={a.name} status={a.status} supportEmail={deps(c).config.supportEmail}
+    account={['suspended', 'terminated'].includes(a.status) && a.role !== 'member' ? await accountSummary(deps(c).sql, deps(c).config, me(c), pid, deps(c).stripe.livemode) : null} />{await oldCommission(c, pid, a)}</>);
   if (!a.upToDate && new URL(c.req.url).pathname !== `${here}/agreement`) return c.redirect(`${here}/agreement`, 303);
   return next();
 });
@@ -81,17 +93,23 @@ partnerUi.get('/partner/:pid/prices', guarded(async (c) => {
   return page(c, 'Your prices', <PricesPage partnerId={pid} {...await partnerPrices(deps(c).sql, deps(c).config, me(c), pid)} />);
 }, home));
 
+partnerUi.get('/partner/:pid/commissions', guarded(async (c) => {
+  const { sql, config, stripe } = deps(c), pid = c.req.param('pid')!;
+  const w = await ws.openPartnerWorkspace(sql, config, me(c), pid);
+  return page(c, 'Commission', <CommissionsPage base={`/portal/partner/${pid}`} name={w.name} s={await commissionSummary(sql, config, me(c), pid, stripe.livemode)} supportEmail={config.supportEmail} />);
+}, (c) => `/portal/partner/${c.req.param('pid')}`));
+
 // --- Orders ------------------------------------------------------------------------------------
 const base = (c: Ctx) => `/portal/partner/${c.req.param('pid')}`;
-partnerUi.get('/partner/:pid/orders', guarded(async (c) => page(c, 'Orders', <OrdersPage base={base(c)} orders={await orders.listOrders(deps(c).sql, deps(c).config, me(c), c.req.param('pid')!)} />), base));
+partnerUi.get('/partner/:pid/orders', guarded(async (c) => page(c, 'Orders', <OrdersPage base={base(c)} orders={await orders.listOrders(deps(c).sql, deps(c).config, me(c), c.req.param('pid')!)} account={await accountSummary(deps(c).sql, deps(c).config, me(c), c.req.param('pid')!, deps(c).stripe.livemode)} />), base));
 partnerUi.get('/partner/:pid/orders/new', guarded(async (c) => {
   const { sql, config } = deps(c), pid = c.req.param('pid')!;
   const { customers } = await ws.partnerCustomers(sql, config, me(c), pid);
-  return page(c, 'New order', <NewOrderPage base={base(c)} customers={customers} chosen={c.req.query('customer') ?? ''} {...await partnerPrices(sql, config, me(c), pid)} idempotencyKey={newId('req')} csrf={c.get('csrf')} />);
+  return page(c, 'New order', <NewOrderPage base={base(c)} customers={customers} chosen={c.req.query('customer') ?? ''} {...await partnerPrices(sql, config, me(c), pid)} account={await accountSummary(sql, config, me(c), pid, deps(c).stripe.livemode)} idempotencyKey={newId('req')} csrf={c.get('csrf')} />);
 }, base));
 partnerUi.post('/partner/:pid/orders', guarded(async (c, f) => {
   const [sku, unitAmount] = (f.offer ?? '').split('|');
-  const r = await orders.placeOrder(deps(c).sql, deps(c).config, deps(c).stripe, me(c), c.req.param('pid')!, { customerId: f.customerId, sku, unitAmount, quantity: f.quantity, reference: f.reference, idempotencyKey: f.idempotencyKey });
+  const r = await orders.placeOrder(deps(c).sql, deps(c).config, deps(c).stripe, me(c), c.req.param('pid')!, { customerId: f.customerId, sku, unitAmount, quantity: f.quantity, reference: f.reference, payment: f.payment || 'card', idempotencyKey: f.idempotencyKey });
   return c.redirect(r.payUrl ?? `${base(c)}/orders/${r.orderId}`, 303);
 }, (c) => `${base(c)}/orders/new`));
 partnerUi.get('/partner/:pid/orders/:oid', guarded(async (c) => {
@@ -101,6 +119,11 @@ partnerUi.get('/partner/:pid/orders/:oid', guarded(async (c) => {
 partnerUi.post('/partner/:pid/orders/:oid/cancel', guarded(async (c) => {
   await orders.cancelOrder(deps(c).sql, deps(c).config, deps(c).stripe, me(c), c.req.param('pid')!, c.req.param('oid')!);
   return back(c, 'Order cancelled.', 'ok', `${base(c)}/orders/${c.req.param('oid')}`);
+}, (c) => `${base(c)}/orders/${c.req.param('oid')}`));
+partnerUi.post('/partner/:pid/orders/:oid/return', guarded(async (c, f) => {
+  const { sql, config, stripe } = deps(c);
+  const r = await requestReturn(sql, config, stripe, me(c), c.req.param('pid')!, c.req.param('oid')!, { reason: f.reason ?? '', removed: f.removed === 'on' });
+  return back(c, r.done ? 'Return accepted.' : 'Return logged. We will email you when we have checked it.', 'ok', `${base(c)}/orders/${c.req.param('oid')}`);
 }, (c) => `${base(c)}/orders/${c.req.param('oid')}`));
 
 partnerUi.post('/partner/:pid/invitations', guarded(async (c, f) => {
@@ -137,6 +160,20 @@ partnerUi.post('/access/:cid/supplied/:rel', guarded(async (c, f) => {
   await grants.setSuppliedAccess(deps(c).sql, me(c), c.req.param('cid')!, c.req.param('rel')!, f.level ?? '');
   return back(c, 'Saved.', 'ok', toAccess);
 }, () => toAccess));
+partnerUi.post('/access/:cid/move', guarded(async (c, f) => {
+  const r = await moveDuty(deps(c).sql, deps(c).config, me(c), c.req.param('cid')!, { duty: f.duty, to: f.to ?? '', licenseIds: (f.licenseIds ?? '').split(',').filter(Boolean), reason: f.reason ?? '' });
+  return back(c, `Changed for ${r.moved === 1 ? 'one licence' : `${r.moved} licences`}. We emailed everyone involved.`, 'ok', toAccess);
+}, () => toAccess));
+partnerUi.post('/access/:cid/end/:rel', guarded(async (c, f) => {
+  await endRelationship(deps(c).sql, deps(c).config, me(c), { relationshipId: c.req.param('rel')!, customerId: c.req.param('cid')! }, f.reason ?? '');
+  return back(c, 'You no longer work together. Your licences keep working.', 'ok', toAccess);
+}, () => toAccess));
+partnerUi.post('/partner/:pid/customers/:cid/end', guarded(async (c, f) => {
+  const { sql, config } = deps(c);
+  const d = await ws.partnerCustomer(sql, config, me(c), c.req.param('pid')!, c.req.param('cid')!);
+  await endRelationship(sql, config, me(c), { relationshipId: d.relationship_id, partnerId: c.req.param('pid')! }, f.reason ?? '');
+  return back(c, `You no longer work with ${d.name}.`, 'ok', `/portal/partner/${c.req.param('pid')}`);
+}));
 partnerUi.post('/access/grants/:id/approve', guarded(async (c, f) => {
   const scope = f.scope;
   await grants.approveAccess(deps(c).sql, deps(c).config, me(c), c.req.param('id')!, {

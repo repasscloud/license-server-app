@@ -3,7 +3,7 @@
 
 import { z } from 'zod';
 import type { Config } from '../config.ts';
-import type { Db, Sql, Tx } from '../db/client.ts';
+import { retryDeadlock, type Db, type Sql, type Tx } from '../db/client.ts';
 import { longDate } from '../lib/dates.ts';
 import { AppError, conflict, notFound } from '../lib/errors.ts';
 import { newId } from '../lib/ids.ts';
@@ -71,7 +71,7 @@ async function tellBoth(tx: Tx, config: Config, g: Grant, change: string): Promi
 
 export async function approveAccess(sql: Sql, config: Config, actor: Actor, grantId: string, raw: unknown): Promise<void> {
   requirePartnersEnabled(config);
-  await sql.begin(async (tx) => {
+  await retryDeadlock(() => sql.begin(async (tx) => {
     const g = await customersGrant(tx, actor, grantId);
     requireFreshMfa(actor);
     if (g.status !== 'requested') throw conflict(`This request was already ${g.status === 'active' ? 'approved' : g.status}`);
@@ -92,7 +92,7 @@ export async function approveAccess(sql: Sql, config: Config, actor: Actor, gran
     await audit(tx, actor, { action: 'access.approved', resourceType: 'customer', resourceId: g.customer_id, detail: { grantId, partnerId: g.partner_id, ...input, expiresAt } });
     const where = { organisation: 'the whole organisation', unit: 'one region', licence: 'the licences you chose' }[input.scope];
     await tellBoth(tx, config, g, `approved to ${LEVEL_TEXT[input.level]}, for ${where}${expiresAt ? `, until ${longDate(expiresAt)}` : ''}`);
-  });
+  }));
 }
 
 export async function rejectAccess(sql: Sql, config: Config, actor: Actor, grantId: string): Promise<void> {

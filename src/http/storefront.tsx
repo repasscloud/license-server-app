@@ -1,4 +1,6 @@
 /** @jsxImportSource hono/jsx */
+import { getCookie, setCookie } from 'hono/cookie';
+import { partnerByCode } from '../services/commissions.ts';
 import { Hono } from 'hono';
 import { listPublicCatalogue, STORE_CURRENCIES } from '../services/catalogue.ts';
 import { Catalogue, Home, ProductDetail, Problem, storeEntries, type StoreEntry } from '../views/storefront.tsx';
@@ -40,6 +42,21 @@ storefront.get('/', async c => c.html(<Layout title="Software and licences" real
 storefront.get('/store', async c => c.html(<Layout title="Software" realm="public" indexable description="Compare RePass Cloud software editions and prices, and buy a licence." canonical={canonical(c, '/store')}>
   <Catalogue entries={await catalogue(c)} currency={currencyFor(c)} currencies={[...STORE_CURRENCIES]} open={isOpen(c, await signedInEmail(c))} />
 </Layout>));
+/** A partner's link. The code is only filled in on the order form, where the buyer sees it and can remove it. */
+const refCookie = (c: Ctx) => `${c.get('deps').config.secureCookies ? '__Host-' : ''}rp_ref`;
+storefront.get('/r/:code', async (c, next) => {
+  const { sql, config } = c.get('deps');
+  if (!config.partnersEnabled) return next();
+  const p = await partnerByCode(sql, config, c.req.param('code'));
+  if (p) setCookie(c, refCookie(c), p.code, { httpOnly: true, secure: config.secureCookies, sameSite: 'Lax', path: '/', maxAge: 30 * 86_400 });
+  c.header('Cache-Control', 'no-store');
+  return c.redirect('/store', 303);
+});
+const partnerCode = async (c: Ctx): Promise<string | null> => {
+  const { sql, config } = c.get('deps'), raw = getCookie(c, refCookie(c));
+  if (!config.partnersEnabled) return null;
+  return raw ? (await partnerByCode(sql, config, raw))?.code ?? '' : '';
+};
 const product = async (c: Ctx) => {
   const path = new URL(c.req.url).pathname;
   const entry = (await catalogue(c)).find(e => e.href === path);
@@ -49,7 +66,7 @@ const product = async (c: Ctx) => {
   const email = await signedInEmail(c);
   return c.html(<Layout title={entry.name} realm="public" indexable description={entry.description || selected.description} canonical={canonical(c, entry.href)} image={entry.imageUrl ? new URL(entry.imageUrl, c.get('deps').config.publicBaseUrl).href : undefined}>
     <ProductDetail entry={entry} selected={selected} quantity={clampQuantity({ min: selected.minQuantity, max: selected.maxQuantity }, c.req.query('quantity'))} currency={currencyFor(c)} currencies={[...STORE_CURRENCIES]}
-      csrf={c.get('csrf')} email={email} country={geoCountry(c)} open={isOpen(c, email)} missing={!!sku && !entry.offers.some((o) => o.sku === sku)} />
+      csrf={c.get('csrf')} email={email} partnerCode={await partnerCode(c)} country={geoCountry(c)} open={isOpen(c, email)} missing={!!sku && !entry.offers.some((o) => o.sku === sku)} />
   </Layout>);
 };
 storefront.get('/store/products/:slug', product);

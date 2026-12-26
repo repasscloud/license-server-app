@@ -18,6 +18,7 @@ import { loadPolicyRows, needsOrganisation as requiresOrganisation, resolvePurch
 import { normaliseEmail, resolveStoreCustomer } from './customers.ts';
 import { assertIssuable, protocolOf } from './licensing.ts';
 import { usableSigningKeyIds } from './signing-keys.ts';
+import { referralFor, type Referral } from './commissions.ts';
 import { hadBefore, purchaseConflict } from './purchase-rules.ts';
 import { ensureStripeCustomer, ensureStripeProduct, ensureStripeTaxRate } from './stripe-sync.ts';
 
@@ -34,6 +35,8 @@ export const CreateCheckoutInput = z.object({
   businessName: z.string().trim().max(200).optional().transform((v) => v || undefined),
   country: z.string().trim().optional().transform((v) => (v ? v.toUpperCase() : undefined)).refine((v) => v === undefined || isCountryCode(v), 'Choose a valid country'),
   businessIdentifier: z.string().trim().max(64).optional().transform((v) => v || undefined),
+  /** Code of the referral or sales partner that brought the buyer. */
+  partnerCode: z.string().trim().max(40).optional().transform((v) => v || undefined),
 }).strict();
 
 export interface CheckoutSnapshot {
@@ -51,6 +54,8 @@ export interface CheckoutSnapshot {
   trialUsed?: boolean;
   /** Set when a reseller orders for a customer: the payer is then the reseller (partner-orders.ts). */
   partnerOrder?: { id: string };
+  /** The referral or sales partner that earns commission on this order, with its rate at this moment (commissions.ts). */
+  referral?: Referral;
   components: Array<{ componentId: string; policy: ReturnType<typeof computeEffectivePolicy> }>;
 }
 
@@ -121,6 +126,8 @@ export async function createCheckout(sql: Sql, config: Config, stripe: StripeCli
     assertIssuable(policy, cust, needsOrganisation ? input.businessName! : null, now);
     components.push({ componentId: c.componentId, policy });
   }
+  // Before any earlier order is closed, so a mistyped code changes nothing.
+  const referral = input.partnerCode && config.partnersEnabled && price.unit_amount > 0 ? await referralFor(sql, config, actor, input.partnerCode, { offerId: offer.id, customerId, email: input.email }) : null;
   await closeEarlierCheckouts(sql, stripe, actor, customerId, components, ctx);
   const snapshot: CheckoutSnapshot = {
     version: 1,
@@ -130,6 +137,7 @@ export async function createCheckout(sql: Sql, config: Config, stripe: StripeCli
     quantity: input.quantity,
     organisationName: needsOrganisation ? input.businessName! : null,
     ...(components.some((c) => c.policy.term.trialDays) && await hadBefore(sql, customerId, stripe.livemode, order, now) ? { trialUsed: true } : {}),
+    ...(referral ? { referral } : {}),
     components,
   };
   const id = newId('chk');

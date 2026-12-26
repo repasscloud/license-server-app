@@ -59,7 +59,7 @@ export const Layout: FC<{ title: string; controls?: Child; indexable?: boolean; 
 export const Csrf: FC<{ token: string }> = ({ token }) => <input type="hidden" name="_csrf" value={token} />;
 
 export const Badge: FC<{ v: string }> = ({ v }) => {
-  const ok = ['active', 'synced', 'published', 'completed', 'processed', 'sent', 'delivered', 'done', 'shipped', 'success', 'applied', 'created'];
+  const ok = ['active', 'synced', 'published', 'completed', 'processed', 'sent', 'delivered', 'done', 'shipped', 'success', 'applied', 'created', 'approved'];
   const bad = ['revoked', 'failed', 'dead', 'compromised', 'drifted', 'disabled', 'denied', 'failure', 'bounced', 'expired', 'error'];
   return <span class={`badge ${ok.includes(v) ? 'ok' : bad.includes(v) ? 'bad' : 'warn'}`}>{v.replace(/_/g, ' ')}</span>;
 };

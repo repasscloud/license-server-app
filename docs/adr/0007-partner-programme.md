@@ -40,6 +40,17 @@ cost a customer a licence.
    two tabs cannot mix up customers. Partners never see another supplier's name. Customers never see partner prices.
    An emailed invitation link is not carried through sign-in: `/portal/invitations` lists what was sent to the verified address.
 7. **Production keeps the programme off** until the owner sets `PARTNERS_ENABLED` to `"true"`. The tables are inert without it.
+8. **What a reseller owes is worked out, never stored.** Each invoiced order has a total, and `partner_entries` is an append-only list of
+   payments, corrections and cancellations against it. The view `partner_order_balances` adds them up. Orders on account lock the partner's row first,
+   so two orders at once cannot pass the credit limit.
+9. **Who supplied a licence is history; who looks after it can change.** `entitlements.supplied_by` never changes. `support_by` and
+   `renewal_by` start with the supplier and move by two separate customer decisions, each recorded in `licence_handovers`. A
+   partner reaches the licences it supports now, plus any the customer granted. Ending a relationship hands both duties to
+   RePass Cloud and revokes grants, but never touches a licence, an order or what is owed.
+10. **Commission is read from the payment, never stored as a balance.** A code on the order freezes the partner and its rate in the
+   checkout. When the order is paid, `partner_commissions` records it once. The view `partner_commission_values` works out what it
+   is worth now, so a refund or dispute counts however late it comes. `commission_payments` is an append-only list of what staff paid.
+   Only the first payment of an order earns commission: renewals, and orders that start with a free trial, earn none.
 
 ## Consequences
 

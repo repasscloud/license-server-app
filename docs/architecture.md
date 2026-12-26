@@ -45,6 +45,8 @@ See the ADRs. In short:
 | Sellable catalogue | `offers` (single/bundle), `offer_entitlement_components`, `price_versions` (immutable amounts), `stripe_product_mappings`, `stripe_price_mappings` (unused since prices became database-only), `catalogue_imports` (CSV import previews and results) |
 | Parties | `customers` (individual/organisation), `portal_users`, `customer_members` (owner/admin/billing/member) |
 | Partners | `partners`, `partner_relationships`, `partner_invitations` (hashed one-time links), `organisation_units` (regions); `entitlements.supplied_by` is permanent ([ADR-0007](adr/0007-partner-programme.md)) |
+| Partner access and duties | `access_grants`, `access_grant_licences`, `licence_handovers` (append-only); the view `partner_licence_access` is the only definition of what a partner can reach |
+| Partner money | `partner_rates`, `partner_orders`, `partner_returns`, `partner_entries`, `partner_commissions`, `commission_payments` (append-only lists); what is owed, credit and commission are views, never stored totals |
 | Administration | `admin_users` (encrypted TOTP), `roles`, `role_permissions`, `admin_user_roles`, `service_accounts`, `admin_api_tokens` (HMAC digests) |
 | Human auth | `auth_challenges` (hashed one-time links), `auth_sessions` (hashed tokens, realm, MFA state) |
 | Commerce | `checkouts` (immutable snapshot), `purchases`, `purchase_lines`, `subscriptions`, `invoices` |
@@ -62,6 +64,8 @@ Invariants live in the database: unique and partial-unique indexes (one live act
 **Purchase.** `/checkout` (sku, currency, quantity, email, idempotency key) → resolve an active DB price → store a checkout with an immutable snapshot of the quantity-adjusted effective policies → the offer's Stripe Product (linked, or created once at this first checkout under a row lock) → Stripe Checkout Session with the DB price inline (`price_data`) → redirect. Returning to the success URL only shows status. A verified `checkout.session.completed` webhook is stored in `stripe_events` together with a job. The job re-fetches the session from Stripe, matches it against the snapshot (price, quantity, currency, subtotal), and then, in one transaction, creates the customer, purchase, lines, subscription, entitlements, licences and activation keys, signs the licences, and queues the confirmation email. `purchases.checkout_id UNIQUE` makes this exactly-once.
 
 **Renewal.** A verified `invoice.paid` webhook → upsert `invoices` → `extension_applied_at` guard → `expires_at = max(current, period_end + grace)` (monotonic) → the next `/renew` or portal download re-signs the *same* licence ID.
+
+**Reseller order.** The portal checks the partner, its agreement, its rate and that the customer accepted it → by card: the same Stripe Checkout as the store, with the reseller as payer; on account: the partner's row is locked and the limit checked → one transaction creates the purchase, the licence for the customer and the reseller's invoice.
 
 **Machine activation (Business).** Look up the activation key by HMAC → `SELECT … FOR UPDATE` on the licence and entitlement → same device: reuse the activation and rotate its secret hash; otherwise check seats, then the transfer rule (a released seat reused within 365 days counts against the allowance, net of grants and since the last reset) → insert the activation → sign the licence and certificate with every eligible key **inside the same transaction**. If signing fails (for example, no eligible key), the seat is rolled back.
 

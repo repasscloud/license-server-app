@@ -1,5 +1,6 @@
 // Shared set-up for the partner tests: people, organisations and approved partners.
 import type { Config, Env } from '../../src/config.ts';
+import { base32Decode, currentStep, totpAt } from '../../src/auth/totp.ts';
 import { decodeUtf8 } from '../../src/lib/encoding.ts';
 import { appDataAad, openCompact } from '../../src/crypto/aead.ts';
 import { toBytes, type Sql } from '../../src/db/client.ts';
@@ -47,7 +48,7 @@ export const tokenIn = (url: string) => new URL(url).searchParams.get('token')!;
 export async function supply(sql: Sql, licenseId: string, partnerId: string): Promise<void> {
   await sql.begin(async (tx) => {
     await tx`ALTER TABLE entitlements DISABLE TRIGGER entitlements_supplier_immutable`;
-    await tx`UPDATE entitlements SET supplied_by = ${partnerId} WHERE id = (SELECT entitlement_id FROM licenses WHERE id = ${licenseId})`;
+    await tx`UPDATE entitlements SET supplied_by = ${partnerId}, support_by = ${partnerId}, renewal_by = ${partnerId} WHERE id = (SELECT entitlement_id FROM licenses WHERE id = ${licenseId})`;
     await tx`ALTER TABLE entitlements ENABLE TRIGGER entitlements_supplier_immutable`;
   });
 }
@@ -79,4 +80,17 @@ export async function pricedOffer(sql: Sql, actor: Actor, sku: string, component
 /** The customer accepted this partner. */
 export async function relate(sql: Sql, partnerId: string, customerId: string): Promise<void> {
   await sql`INSERT INTO partner_relationships (id, partner_id, customer_id) VALUES (${newId('prl')}, ${partnerId}, ${customerId})`;
+}
+/** Staff signed in to the admin pages, with a code just entered. */
+export async function signInStaff(env: Env, sql: Sql, config: Config): Promise<Client> {
+  const id = newId('adm'), email = `${id.toLowerCase()}@example.test`; // each call enrols its own authenticator
+  await sql`INSERT INTO admin_users (id, email, display_name) VALUES (${id}, ${email}, 'Root')`;
+  await sql`INSERT INTO admin_user_roles (admin_user_id, role_id) VALUES (${id}, 'superadmin')`;
+  const c = new Client(env);
+  await c.request('/admin/login', { method: 'POST', form: { _csrf: await c.csrfFrom('/admin/login'), email } });
+  const link = new URL((await lastEmail(sql, config, 'admin_login'))!.vars.loginUrl!);
+  await c.request('/admin/auth/verify', { method: 'POST', form: { _csrf: await c.csrfFrom(link.pathname + link.search), token: link.searchParams.get('token')! } });
+  const secret = /Setup key: <code class="secret">([A-Z2-7]+)<\/code>/.exec(await (await c.request('/admin/mfa')).text())![1]!;
+  await c.request('/admin/mfa', { method: 'POST', form: { _csrf: await c.csrfFrom('/admin/mfa'), code: await totpAt(base32Decode(secret), currentStep()) } });
+  return c;
 }

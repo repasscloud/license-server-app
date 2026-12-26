@@ -11,6 +11,7 @@ import { audit } from './audit.ts';
 import { normaliseEmail } from './customers.ts';
 import { enqueueEmail } from './email.ts';
 import { emailManagers } from './grants.ts';
+import { endAllRelationships, returnRenewals } from './handover.ts';
 import { createOrganisationIn } from './organisations.ts';
 
 const kind = z.enum(['referral', 'sales', 'reseller']);
@@ -52,20 +53,22 @@ export async function applyAsPartner(sql: Sql, config: Config, actor: Actor, org
 // ---------------------------------------------------------------------------------------------
 
 type Status = 'applied' | 'approved' | 'rejected' | 'suspended' | 'terminated';
-const MOVES: Record<string, { from: Status[]; to: Status; said: string; next: string; careful: boolean }> = {
+const MOVES: Record<string, { from: Status[]; to: Status; said: string; next: string; careful: boolean; final?: boolean }> = {
   approve: { from: ['applied'], to: 'approved', said: 'approved', next: 'Sign in, set up your authenticator app and accept the partner agreement to start.', careful: true },
   reject: { from: ['applied'], to: 'rejected', said: 'not approved', next: 'You can apply again when your situation changes.', careful: false },
   suspend: { from: ['approved'], to: 'suspended', said: 'suspended', next: 'You cannot use the partner workspace for now. Your customers\' licences keep working.', careful: false },
+  terminate: { from: ['approved', 'suspended'], to: 'terminated', said: 'ended', next: 'Your customers\' licences keep working, and we look after them now. You can still see and pay what you owe.', careful: false, final: true },
   reinstate: { from: ['suspended'], to: 'approved', said: 'active again', next: 'You can use the partner workspace again.', careful: true },
 };
-export const DecisionInput = z.object({ decision: z.enum(['approve', 'reject', 'suspend', 'reinstate']), reason: z.string().trim().min(3).max(500) }).strict();
+export const DecisionInput = z.object({ decision: z.enum(['approve', 'reject', 'suspend', 'reinstate', 'terminate']), reason: z.string().trim().min(3).max(500) }).strict();
 
 export async function decidePartner(sql: Sql, config: Config, actor: Actor, partnerId: string, raw: unknown): Promise<{ partnerId: string; status: Status }> {
   requirePermission(actor, 'partners:manage');
   const input = DecisionInput.parse(raw);
   const move = MOVES[input.decision]!;
   // Letting someone in needs a fresh code. Stopping someone must never be slowed down.
-  if (move.careful) requireHighRisk(actor, 'partners:manage');
+  // Neither must a partnership end by accident.
+  if (move.careful || move.final) requireHighRisk(actor, 'partners:manage');
   return sql.begin(async (tx) => {
     const [p] = await tx<{ status: Status; kind: PartnerKind }[]>`SELECT status, kind FROM partners WHERE customer_id = ${partnerId} FOR UPDATE`;
     if (!p) throw notFound('Partner');
@@ -73,6 +76,7 @@ export async function decidePartner(sql: Sql, config: Config, actor: Actor, part
     if (move.careful && !(await tx<{ id: string | null }[]>`SELECT current_partner_agreement(${p.kind}) AS id`)[0]!.id) throw conflict(`Publish the ${KIND_TEXT[p.kind]} agreement first`);
     await tx`UPDATE partners SET status = ${move.to}, decision_reason = ${input.reason}, decided_at = now() WHERE customer_id = ${partnerId}`;
     await audit(tx, actor, { action: `partner.${input.decision}`, resourceType: 'partner', resourceId: partnerId, detail: { from: p.status, to: move.to, reason: input.reason } });
+    if (move.final) await endAllRelationships(tx, config, actor, partnerId, input.reason);
     await emailManagers(tx, config, partnerId, `partner_decision:${partnerId}:${newId('req')}`, 'partner_decision', { organisationName: await nameOf(tx, partnerId), kindText: KIND_TEXT[p.kind], decision: move.said, nextStep: move.next });
     return { partnerId, status: move.to };
   });
@@ -84,18 +88,28 @@ export async function updatePartner(sql: Sql, actor: Actor, partnerId: string, r
   requireHighRisk(actor, 'partners:manage');
   const input = PartnerUpdate.parse(raw);
   return sql.begin(async (tx) => {
-    const [p] = await tx<{ kind: string; support_email: string | null; currency: string }[]>`SELECT kind, support_email, currency FROM partners WHERE customer_id = ${partnerId} FOR UPDATE`;
+    const [p] = await tx<{ kind: string; support_email: string | null; currency: string; terms_days: number }[]>`SELECT kind, support_email, currency, terms_days FROM partners WHERE customer_id = ${partnerId} FOR UPDATE`;
     if (!p) throw notFound('Partner');
+    // Limits and invoices are amounts in the old currency, and only resellers have them.
+    const change = (input.currency ?? p.currency) !== p.currency || (p.kind === 'reseller' && (input.kind ?? p.kind) !== 'reseller'); // going back to reselling is always possible
+    if (change && (await tx`SELECT 1 FROM partner_returns WHERE partner_id = ${partnerId} AND status = 'requested'`).length) throw conflict('Decide the return that this partner is waiting for first');
+    if (change && (p.terms_days > 0 || (await tx`SELECT 1 FROM partner_order_balances WHERE partner_id = ${partnerId} AND owed > 0`).length || (await tx`SELECT 1 FROM partner_credit WHERE partner_id = ${partnerId} AND currency = ${p.currency} AND balance <> 0`).length)) throw conflict('Set this partner back to paying with each order, settle its invoices and pay out its credit before you change its kind or currency');
     await tx`UPDATE partners SET kind = ${input.kind ?? p.kind}, support_email = ${input.supportEmail ?? p.support_email}, currency = ${input.currency ?? p.currency} WHERE customer_id = ${partnerId}`;
+    if ((input.kind ?? p.kind) !== 'reseller') await returnRenewals(tx, actor, partnerId);
     await audit(tx, actor, { action: 'partner.updated', resourceType: 'partner', resourceId: partnerId, detail: { kindFrom: p.kind, kindTo: input.kind ?? p.kind, currencyFrom: p.currency, currencyTo: input.currency ?? p.currency, supportEmailChanged: !!input.supportEmail && input.supportEmail !== p.support_email } });
     return { partnerId, kind: input.kind ?? p.kind, supportEmail: input.supportEmail ?? p.support_email, currency: input.currency ?? p.currency };
   });
 }
 
-export async function listPartners(db: Db, actor: Actor) {
+export async function listPartners(db: Db, actor: Actor, livemode: boolean) {
   requirePermission(actor, 'partners:read');
-  return [...await db<{ customer_id: string; name: string; kind: PartnerKind; status: Status; created_at: Date; customers: number; accepted: boolean }[]>`
-    SELECT p.customer_id, coalesce(c.organisation_name, c.display_name) AS name, p.kind, p.status, p.created_at,
+  return [...await db<{ customer_id: string; name: string; kind: PartnerKind; status: Status; created_at: Date; customers: number; accepted: boolean; currency: string; owed: number; overdue: number; commission: { currency: string; owed: number }[] }[]>`
+    SELECT p.customer_id, coalesce(c.organisation_name, c.display_name) AS name, p.kind, p.status, p.created_at, p.currency,
+      (SELECT coalesce(sum(owed), 0)::bigint FROM partner_order_balances WHERE partner_id = p.customer_id AND livemode = ${livemode}) AS owed,
+      (SELECT coalesce(sum(owed), 0)::bigint FROM partner_order_balances WHERE partner_id = p.customer_id AND livemode = ${livemode} AND due_at < now()) AS overdue,
+      (SELECT coalesce(jsonb_agg(jsonb_build_object('currency', y.currency, 'owed', y.owed) ORDER BY y.currency), '[]') FROM (SELECT currency, sum(amount)::bigint AS owed FROM (
+        SELECT currency, amount FROM partner_commission_values WHERE partner_id = p.customer_id AND livemode = ${livemode} AND earned_at <= now()
+        UNION ALL SELECT currency, -amount FROM commission_payments WHERE partner_id = p.customer_id AND livemode = ${livemode}) z GROUP BY currency HAVING sum(amount) > 0) y) AS commission,
       (SELECT count(*)::int FROM partner_relationships r WHERE r.partner_id = p.customer_id AND r.status = 'active') AS customers,
       EXISTS (SELECT 1 FROM partner_agreement_acceptances x WHERE x.partner_id = p.customer_id AND x.agreement_id = current_partner_agreement(p.kind)) AS accepted
     FROM partners p JOIN customers c ON c.id = p.customer_id ORDER BY p.status = 'applied' DESC, lower(coalesce(c.organisation_name, c.display_name))`];

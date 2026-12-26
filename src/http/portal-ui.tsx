@@ -139,8 +139,8 @@ portalUi.get('/', async (c) => {
     const invoices = billing ? await listInvoices(sql, m.customer_id) : [];
     // Working licences first; replaced and revoked ones stay findable below them.
     const rank = (e: PortalLicence) => (e.status !== 'active' ? 2 : e.expires_at && new Date(e.expires_at) < new Date() ? 1 : 0);
-    // Grouped by who supplied them: that is who to ask for help.
-    const suppliers = [...new Map(ents.map((e) => [e.supplied_by, { id: e.supplied_by, name: e.supplier_name, email: (e.supplied_by && e.supplier_support_email) || config.supportEmail }])).values()].sort((x, y) => Number(!!x.id) - Number(!!y.id) || (x.name ?? '').localeCompare(y.name ?? ''));
+    // Grouped by who supplied them. Who to ask for help can differ for each licence.
+    const suppliers = [...new Map(ents.map((e) => [e.supplied_by, { id: e.supplied_by, name: e.supplier_name}])).values()].sort((x, y) => Number(!!x.id) - Number(!!y.id) || (x.name ?? '').localeCompare(y.name ?? ''));
     const units = config.partnersEnabled ? await listUnits(sql, m.customer_id) : [];
     sections.push(
       <section class="account">
@@ -148,8 +148,7 @@ portalUi.get('/', async (c) => {
           {m.stripe_customer_id && billing ? <BillingAction customerId={m.customer_id} csrf={csrf} /> : null}</div>
         {ents.length === 0 ? <p>No licences yet. <a href="/store">Browse software</a>.</p> : null}
         {suppliers.map((s) => <>{suppliers.length > 1 || s.id ? <h3 class="supplier">{s.id ? `Supplied by ${s.name}` : 'Bought directly from RePass Cloud'}</h3> : null}
-          {s.id ? <p class="muted">For help with these licences, email <a href={`mailto:${s.email}`}>{s.email}</a>.</p> : null}
-          {ents.filter((e) => e.supplied_by === s.id).sort((x, y) => rank(x) - rank(y)).map((e) => <LicenceCard e={e} devices={devices.filter((d) => d.license_id === e.license_id)} transfer={transfer[e.license_id]} can={{ download: true, release: manage, keys: manage }} csrf={csrf} supportEmail={s.email} units={manage ? units : undefined} />)}</>)}
+          {ents.filter((e) => e.supplied_by === s.id).sort((x, y) => rank(x) - rank(y)).map((e) => <LicenceCard e={e} devices={devices.filter((d) => d.license_id === e.license_id)} transfer={transfer[e.license_id]} can={{ download: true, release: manage, keys: manage }} csrf={csrf} supportEmail={e.support_email ?? config.supportEmail} care={suppliers.some((x) => x.id) || !!e.support_by ? { support: e.support_name ?? 'RePass Cloud', email: e.support_email ?? config.supportEmail, renewals: e.renewal_name ?? 'RePass Cloud' } : undefined} units={manage ? units : undefined} />)}</>)}
         <Invoices rows={invoices.map((i) => ({ id: i.id, kind: i.kind, issued_at: i.issued_at, total: money(i.total, i.currency), label: invoiceNumber(config, i.number, i.livemode) }))} />
         {manage ? <People customerId={m.customer_id} members={members} me={c.get('actor').id} csrf={csrf} /> : null}
       </section>,
@@ -242,7 +241,7 @@ storeUi.post('/checkout', async (c) => {
     const me = session ? (await sql<{ email: string }[]>`SELECT email FROM portal_users WHERE id = ${session.subjectId} AND status = 'active'`)[0]?.email : undefined;
     const r = await createCheckout(sql, config, stripe, { type: 'customer', id: null, label: 'storefront', requestId: c.get('requestId'), ipHash: c.get('ipHash') },
       { sku: f.sku, currency: f.currency, quantity: Number(f.quantity || 1), email: me ?? f.email, idempotencyKey: f.idempotencyKey,
-        name: f.name || undefined, businessName: f.businessName, country: f.country, businessIdentifier: f.businessIdentifier },
+        name: f.name || undefined, businessName: f.businessName, country: f.country, businessIdentifier: f.businessIdentifier, partnerCode: f.partnerCode },
       { portalUserId: me ? session!.subjectId : null, buyerHash: await buyerHash(c) });
     if (r.url) return c.redirect(r.url, 303);
     return c.redirect(`/checkout/${r.id}/return`, 303);

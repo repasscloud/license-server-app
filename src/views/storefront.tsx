@@ -67,7 +67,7 @@ export function totals(v: OfferView, currency: string, quantity: number) {
   return { unit: price(p.net, currency), net: price(net, currency), taxLabel: p.tax, tax: p.bps ? price(tax, currency) : '', total: v.free ? 'Free' : price(net + tax, currency) };
 }
 
-export const ProductDetail = ({ entry, selected, quantity, currency, currencies, csrf, email, country, open, missing }: { entry: StoreEntry; selected: StoreOffer; quantity: number; currency: string; currencies: string[]; csrf: string; email: string | null; country: string; open: boolean; missing: boolean }) => {
+export const ProductDetail = ({ entry, selected, quantity, currency, currencies, csrf, email, partnerCode, country, open, missing }: { entry: StoreEntry; selected: StoreOffer; quantity: number; currency: string; currencies: string[]; csrf: string; email: string | null; partnerCode: string | null; country: string; open: boolean; missing: boolean }) => {
   const views = offerViews(entry.offers), v = views.find((x) => x.sku === selected.sku)!, bundle = isBundle(selected);
   const majors = [...new Set(views.map((x) => x.major))].sort((a, b) => b - a);
   const editions = [...new Map(views.map((x) => [x.editionId, x])).values()];
@@ -112,6 +112,7 @@ export const ProductDetail = ({ entry, selected, quantity, currency, currencies,
             <label for="country">Country</label><select id="country" name="country" required autocomplete="country"><option value="">Choose a country</option>{COUNTRIES.map((c) => <option value={c.code} selected={c.code === country}>{c.name}</option>)}</select>
             <label for="business-id">Business number <span class="muted">(optional)</span></label><input id="business-id" name="businessIdentifier" maxlength={64} aria-describedby="business-id-hint" /><p class="hint" id="business-id-hint">Such as an ABN, VAT number or EIN.</p>
           </fieldset>
+          {partnerCode === null ? null : <><label for="partner-code">Partner code <span class="muted">(optional)</span></label><input id="partner-code" name="partnerCode" maxlength={40} autocomplete="off" value={partnerCode} aria-describedby="partner-code-hint" /><p class="hint" id="partner-code-hint">If a partner told you about us. They earn a commission, and your price stays the same.</p></>}
           <button class="buy-button" type="submit" data-out="cta" disabled={!open}>{v.cta}</button>
           <p class="hint">Payment is taken by Stripe. See our <a href="https://repasscloud.com/legal/terms-of-service/">terms</a> and <a href="https://repasscloud.com/legal/refund-policy/">refund policy</a>, or <a href={SUPPORT_URL}>ask a question</a>.</p>
         </form></section>

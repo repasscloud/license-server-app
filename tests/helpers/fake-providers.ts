@@ -215,6 +215,19 @@ export class FakeStripe {
       s.status = 'expired';
       return this.publicSession(m[1]!);
     }
+    if (method === 'POST' && path === '/v1/refunds') {
+      const ch = this.charges.get(`ch_for_${p.payment_intent}`);
+      if (!ch) return null;
+      ch.amount_refunded += Number(p.amount ?? ch.amount - ch.amount_refunded);
+      ch.refunded = ch.amount_refunded >= ch.amount;
+      const r = { id: sid('re'), object: 'refund', status: 'succeeded', payment_intent: p.payment_intent, amount: Number(p.amount), metadata: p.metadata ?? {} };
+      this.refunds.set(r.id, r);
+      return r;
+    }
+    if (method === 'GET' && (m = path.match(/^\/v1\/payment_intents\/([^/]+)$/))) {
+      const ch = this.charges.get(`ch_for_${m[1]}`);
+      return ch ? { id: m[1], latest_charge: { ...ch, balance_transaction: { amount: ch.amount, fee: Math.round(ch.amount * 0.0175) + 30 } } } : null;
+    }
     if (method === 'GET' && (m = path.match(/^\/v1\/refunds\/([^/]+)$/))) return this.refunds.get(m[1]!) ?? null;
     if (method === 'GET' && (m = path.match(/^\/v1\/checkout\/sessions\/([^/]+)$/))) {
       const s = this.sessions.get(m[1]!);
