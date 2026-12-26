@@ -169,14 +169,19 @@ export async function activate(sql: Sql, config: Config, actor: Actor, body: Act
         await tx`UPDATE activations SET client_secret_hash = ${secretHash}, last_validated_at = ${now} WHERE id = ${activationId}`;
         await audit(tx, actor, { action: 'activation.reused', resourceType: 'activation', resourceId: activationId, detail: { licenseId } });
       } else {
-        const [counts] = await tx<{ active: number; fresh_used: number }[]>`
+        // fresh_used counts devices, by how each first arrived, so a device that comes back is counted once.
+        const [counts] = await tx<{ active: number; known: boolean; fresh_used: number }[]>`
           SELECT count(*) FILTER (WHERE status = 'active')::int AS active,
-                 count(*) FILTER (WHERE NOT counted_as_transfer)::int AS fresh_used
+                 coalesce(bool_or(device_id = ${body.deviceId}), false) AS known,
+                 (SELECT count(*) FROM (SELECT DISTINCT ON (device_id) counted_as_transfer FROM activations
+                    WHERE license_id = ${licenseId} ORDER BY device_id, activated_at, id) first
+                  WHERE NOT first.counted_as_transfer)::int AS fresh_used
           FROM activations WHERE license_id = ${licenseId}`;
         const seats = ctx.seats ?? 0;
         if (counts!.active >= seats) throw new MachineError('seat_limit');
-        // Filling a never-used seat is free; re-using a released seat is a transfer (brief §6.2).
-        const isTransfer = counts!.fresh_used >= seats;
+        // Filling a never-used seat is free, and so is a device that used this licence before. A new device on a
+        // released seat is a transfer (brief §6.2).
+        const isTransfer = !counts!.known && counts!.fresh_used >= seats;
         if (isTransfer) {
           const t = await transferStatus(tx, licenseId, now);
           if (t.remaining <= 0) throw new MachineError('transfer_limit');

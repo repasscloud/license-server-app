@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Activating a device again after releasing it no longer uses a transfer. Only a device that is new to the licence does.
+
 ## [1.0.0-rc.3] - 2026-12-26
 
 The partner programme and saved cards. Adds database migrations 0013 to 0027. Switched off in production; see
