@@ -80,7 +80,7 @@ export function capacityText(c: Capacity | null, quantity: number): string {
 
 export interface OfferView {
   sku: string; major: number; editionId: string; edition: string; title: string; description: string;
-  term: string; termKey: string; renewal: string; delivery: string; capacity: Capacity | null;
+  term: string; termKey: string; /** The term as a choice in the list, told apart from the others beside it. */ option: string; renewal: string; delivery: string; capacity: Capacity | null;
   includes: string[]; min: number; max: number; org: boolean; free: boolean; cta: string;
   /** Per currency: net unit amount, tax rate in basis points, tax wording. */
   prices: Record<string, { net: number; bps: number; tax: string; label: string }>;
@@ -92,7 +92,7 @@ export function offerView(o: StoreOffer): OfferView {
   return {
     sku: o.sku, major: c.major, editionId: c.editionId, edition: c.edition,
     title: bundle ? o.name : `${c.name} ${c.major} ${c.edition}`, description: o.description,
-    term: licenceLabel(o), termKey: licenceKey(o), renewal: renewal(o), delivery: delivery(o), capacity: bundle ? null : capacity(c),
+    term: licenceLabel(o), option: licenceLabel(o), termKey: licenceKey(o), renewal: renewal(o), delivery: delivery(o), capacity: bundle ? null : capacity(c),
     includes: bundle ? o.components.map((x) => [`${x.name} ${x.major} ${x.edition}`, [capacityText(capacity(x), 1), termText(x).toLowerCase()].filter(Boolean).join(', ')].filter(Boolean).join(': ')) : [],
     min: o.minQuantity, max: o.maxQuantity, org: o.needsOrganisation, free,
     every: every(o),
@@ -102,6 +102,16 @@ export function offerView(o: StoreOffer): OfferView {
       label: p.taxLabel ?? '', tax: p.unitAmount === 0 ? 'None' : p.taxRateBps ? `${p.taxLabel} ${p.taxRateBps / 100}%` : o.automaticTax ? 'Worked out at payment' : 'None added',
     }])),
   };
+}
+
+/** Offers sold side by side. Those with the same term also say what they allow, or failing that their name. */
+export function offerViews(offers: StoreOffer[]): OfferView[] {
+  const views = offers.map(offerView);
+  const twins = (v: OfferView) => views.filter((x) => x.major === v.major && x.editionId === v.editionId && x.option === v.option).length > 1;
+  for (const detail of [(v: OfferView) => capacityText(v.capacity, v.min), (v: OfferView) => offers.find((o) => o.sku === v.sku)!.name]) {
+    for (const v of views.filter(twins)) v.option = [v.term, detail(v)].filter(Boolean).join(' · ');
+  }
+  return views;
 }
 
 const compareBy = (currency: string) => (a: StoreOffer, b: StoreOffer) => amount(a, currency) - amount(b, currency);

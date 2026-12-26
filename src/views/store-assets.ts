@@ -53,7 +53,7 @@ export const STORE_JS = `
       }
       const terms = choices.filter(o => o.editionId === edition), select = field('sku');
       const chosen = terms.find(o => o.sku === select.value) || terms.find(o => o.termKey === current.termKey) || terms[0];
-      if ([...select.options].map(o => o.value).join() !== terms.map(o => o.sku).join()) select.replaceChildren(...terms.map(o => new Option(o.term, o.sku)));
+      if ([...select.options].map(o => o.value).join() !== terms.map(o => o.sku).join()) select.replaceChildren(...terms.map(o => new Option(o.option, o.sku)));
       select.value = chosen.sku; form.querySelector('[data-field=term]').hidden = terms.length < 2;
       const box = field('quantity'); box.min = chosen.min; box.max = chosen.max; form.querySelector('[data-field=quantity]').hidden = chosen.min === chosen.max;
       const quantity = Math.min(chosen.max, Math.max(chosen.min, Math.trunc(Number(box.value)) || chosen.min));
@@ -84,6 +84,7 @@ export const STORE_JS = `
         const gross = o => o.prices[currency].net + tax(o.prices[currency].net, o.prices[currency].bps);
         const paid = mine.filter(o => !o.free).sort((a, b) => gross(a) - gross(b));
         el.textContent = paid.length ? (paid.length > 1 ? 'From ' : '') + price(gross(paid[0]), currency) + (paid[0].prices[currency].bps ? ' incl. ' + paid[0].prices[currency].label : '') + paid[0].every : 'Free';
+        document.querySelector('[data-edition-name="' + el.dataset.editionPrice + '"]').textContent = mine[0].edition;
         document.querySelector('[data-edition-note="' + el.dataset.editionPrice + '"]').textContent = [allows(mine[0].capacity, mine[0].min), mine[0].term].filter(Boolean).join(' · ');
       }
     };

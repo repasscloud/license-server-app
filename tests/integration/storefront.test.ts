@@ -149,3 +149,9 @@ it('takes a buyer back to exactly what they chose', async () => {
   }
   expect((await client.request('/checkout/chk_none/return')).status).toBe(404);
 });
+it('shows the edition name set on the product, not the generic one', async () => {
+  await sql`UPDATE product_edition_policies SET display_name = 'Community Plus' WHERE id = ${policyId}`;
+  expect((await catalogue.listPublicCatalogue(sql, new Date()))[0]!.components[0]).toMatchObject({ edition: 'Community Plus', editionId: 'community' });
+  const page = await (await client.request('/store/products/curated')).text();
+  expect(page).toMatch(/data-edition-name="community"[^>]*>Community Plus</);
+});

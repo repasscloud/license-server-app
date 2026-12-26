@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { capacityText, clampQuantity, fromPrice, licenceLabel, licenceKey, offerView, price, selectStoreOffer } from '../../src/views/store-offer.ts';
+import { capacityText, clampQuantity, fromPrice, licenceLabel, licenceKey, offerView, offerViews, price, selectStoreOffer } from '../../src/views/store-offer.ts';
 import type { StoreOffer } from '../../src/services/catalogue.ts';
 const offer = (billing: string, termType: string, recurringInterval: string | null): StoreOffer => ({ sku: 'long-name', name: 'CurseDelete 2 Business Edition (annual subscription, no device limit)', description: '', billing, kind: 'single', products: '', minQuantity: 1, maxQuantity: 1, needsOrganisation: false, automaticTax: false, components: [{ slug: 'cd', name: 'CurseDelete', description: '', imageUrl: null, major: 2, edition: 'Business', editionId: 'business', termType, termInterval: null, termIntervalCount: null, concurrentUsers: null, quantityScales: false, seatsPerUnit: null, trialDays: null, keyByEmail: true }], prices: [{ currency: 'aud', unitAmount: billing === 'free' ? 0 : 7900, recurringInterval, recurringIntervalCount: recurringInterval ? 1 : null, taxRateBps: null, taxLabel: null }] });
 it('derives concise licence labels from billing and term data, not the long offer name', () => {
@@ -65,4 +65,13 @@ it('says when each licence in a mixed bundle ends, and how the key really arrive
   const yearly = offer('recurring', 'subscription', 'year');
   expect(offerView({ ...yearly, kind: 'bundle', components: [yearly.components[0]!, { ...c, name: 'Tool', major: 1, edition: 'Pro' }] }).renewal).toBe('Renews every year until you cancel. Tool 1 Pro: never expires.');
   expect(offerView({ ...base, components: [{ ...c, keyByEmail: false }] }).delivery).toBe('Activation key in the customer portal');
+});
+it('tells apart choices with the same term: by what they allow, then by name', () => {
+  const base = offer('recurring', 'subscription', 'year'), c = base.components[0]!;
+  const seats = (sku: string, n: number | null, name = sku) => ({ ...base, sku, name, components: [{ ...c, seatsPerUnit: n }] });
+  expect(offerViews([seats('a', 5), seats('b', 25), { ...offer('recurring', 'subscription', 'month'), sku: 'm' }]).map((v) => v.option))
+    .toEqual(['Annual subscription · 5 devices', 'Annual subscription · 25 devices', 'Monthly subscription']);
+  expect(offerViews([seats('a', 5, 'Standard'), seats('b', 5, 'With support')]).map((v) => v.option)).toEqual(['Annual subscription · Standard', 'Annual subscription · With support']);
+  // The summary keeps the plain term, and other versions and editions are not compared.
+  expect(offerViews([seats('a', 5), { ...seats('b', 25), components: [{ ...c, major: 9, seatsPerUnit: 25 }] }]).map((v) => [v.term, v.option])).toEqual(Array(2).fill(['Annual subscription', 'Annual subscription']));
 });

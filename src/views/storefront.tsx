@@ -5,7 +5,7 @@ import { COUNTRIES } from '../lib/countries.ts';
 import { newId } from '../lib/ids.ts';
 import type { StoreOffer } from '../services/catalogue.ts';
 import { Csrf } from './layout.tsx';
-import { byPrice, capacityText, fromPrice, isBundle, isFree, offerView, price, taxOn, type OfferView } from './store-offer.ts';
+import { byPrice, capacityText, fromPrice, isBundle, isFree, offerView, offerViews, price, taxOn, type OfferView } from './store-offer.ts';
 
 export const SUPPORT_URL = 'https://repasscloud.com/contact/';
 
@@ -68,7 +68,7 @@ export function totals(v: OfferView, currency: string, quantity: number) {
 }
 
 export const ProductDetail = ({ entry, selected, quantity, currency, currencies, csrf, email, country, open, missing }: { entry: StoreEntry; selected: StoreOffer; quantity: number; currency: string; currencies: string[]; csrf: string; email: string | null; country: string; open: boolean; missing: boolean }) => {
-  const views = entry.offers.map(offerView), v = views.find((x) => x.sku === selected.sku)!, bundle = isBundle(selected);
+  const views = offerViews(entry.offers), v = views.find((x) => x.sku === selected.sku)!, bundle = isBundle(selected);
   const majors = [...new Set(views.map((x) => x.major))].sort((a, b) => b - a);
   const editions = [...new Map(views.map((x) => [x.editionId, x])).values()];
   const terms = views.filter((x) => x.major === v.major && x.editionId === v.editionId);
@@ -85,10 +85,10 @@ export const ProductDetail = ({ entry, selected, quantity, currency, currencies,
           <fieldset class="editions"><legend>Edition</legend>{editions.map((x) => {
             const mine = views.filter((o) => o.major === v.major && o.editionId === x.editionId), first = mine[0];
             return <label class="edition" hidden={!first}><input type="radio" name="edition" value={x.editionId} checked={x.editionId === v.editionId} disabled={!first} />
-              <span class="edition-name">{x.edition}</span><span class="edition-price" data-edition-price={x.editionId}>{first ? fromPrice(mine, currency) : ''}</span><span class="edition-note" data-edition-note={x.editionId}>{first ? [capacityText(first.capacity, first.min), first.term].filter(Boolean).join(' · ') : ''}</span></label>;
+              <span class="edition-name" data-edition-name={x.editionId}>{(first ?? x).edition}</span><span class="edition-price" data-edition-price={x.editionId}>{first ? fromPrice(mine, currency) : ''}</span><span class="edition-note" data-edition-note={x.editionId}>{first ? [capacityText(first.capacity, first.min), first.term].filter(Boolean).join(' · ') : ''}</span></label>;
           })}</fieldset></>}
         <div class="field-row">
-          <div class="field" data-field="term" hidden={terms.length < 2}><label for="term">Licence term</label><select id="term" name="sku">{terms.map((x) => <option value={x.sku} selected={x.sku === v.sku}>{x.term}</option>)}</select></div>
+          <div class="field" data-field="term" hidden={terms.length < 2}><label for="term">Licence term</label><select id="term" name="sku">{terms.map((x) => <option value={x.sku} selected={x.sku === v.sku}>{x.option}</option>)}</select></div>
           <div class="field" data-field="quantity" hidden={v.min === v.max}><label for="quantity">Quantity</label><input id="quantity" name="quantity" type="number" inputmode="numeric" min={v.min} max={v.max} value={String(quantity)} required /></div>
           <div class="field"><label for="currency">Currency</label><select id="currency" name="currency"><CurrencyOptions currencies={currencies} currency={currency} /></select></div>
         </div>
