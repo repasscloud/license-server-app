@@ -7,8 +7,8 @@ import { longDate } from '../lib/dates.ts';
 import { KIND_TEXT, type PartnerKind } from '../services/access.ts';
 import { listProducts } from '../services/catalogue.ts';
 import { listRates, percent, RATE_RANGE, setPartnerRate } from '../services/partner-rates.ts';
-import { staffOrders } from '../services/partner-orders.ts';
 import { decideReturn, outcomeText } from '../services/partner-returns.ts';
+import { staffOrders, staffUnpaidOrders } from '../services/partner-orders.ts';
 import * as accounts from '../services/partner-accounts.ts';
 import { invoiceNumber } from '../services/invoices.ts';
 import { invalid } from '../lib/errors.ts';
@@ -72,7 +72,7 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
           <div><label for="cp">Amount sent, {a.currency.toUpperCase()}</label><input id="cp" name="amount" inputmode="decimal" value={moneyInput(a.credit, a.currency)} required /></div>
           <div><label for="cpr">Bank reference</label><input id="cpr" name="reference" required maxlength={200} /></div></div><p class="muted">Send the money first. This only records it.</p><button type="submit">Record</button></form></details> : null}</> : null}
       <h2>Orders</h2><OrderTable orders={orders} />
-      {edit ? orders.filter((o) => o.owed > 0).map((o) => <details class="card"><summary>Invoice {o.invoice_no === null ? '' : invoiceNumber(c.get('deps').config, o.invoice_no, o.livemode)} for {o.organisation_name}: {money(o.owed, o.currency)} owed, due {longDate(o.due_at!)}</summary>
+      {edit ? (await staffUnpaidOrders(db(c), c.get('actor'), id)).map((o) => <details class="card"><summary>Invoice {o.invoice_no === null ? '' : invoiceNumber(c.get('deps').config, o.invoice_no, o.livemode)} for {o.organisation_name}: {money(o.owed, o.currency)} owed, due {longDate(o.due_at!)}</summary>
         <form method="post" action={`/admin/partner-orders/${o.id}/payments`}><Csrf token={csrf} /><input type="hidden" name="partnerId" value={id} /><input type="hidden" name="currency" value={o.currency} /><div class="row">
           <div><label for={`am-${o.id}`}>Amount received, {o.currency.toUpperCase()}</label><input id={`am-${o.id}`} name="amount" inputmode="decimal" value={moneyInput(o.owed, o.currency)} required /></div>
           <div><label for={`re-${o.id}`}>Bank reference</label><input id={`re-${o.id}`} name="reference" required maxlength={200} /></div></div><button type="submit">Record payment</button></form>

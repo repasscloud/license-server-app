@@ -83,10 +83,11 @@ export async function relate(sql: Sql, partnerId: string, customerId: string): P
 }
 /** Staff signed in to the admin pages, with a code just entered. */
 export async function signInStaff(env: Env, sql: Sql, config: Config): Promise<Client> {
-  await sql`INSERT INTO admin_users (id, email, display_name) VALUES ('adm_root', 'root@example.test', 'Root') ON CONFLICT DO NOTHING`;
-  await sql`INSERT INTO admin_user_roles (admin_user_id, role_id) VALUES ('adm_root', 'superadmin') ON CONFLICT DO NOTHING`;
+  const id = newId('adm'), email = `${id.toLowerCase()}@example.test`; // each call enrols its own authenticator
+  await sql`INSERT INTO admin_users (id, email, display_name) VALUES (${id}, ${email}, 'Root')`;
+  await sql`INSERT INTO admin_user_roles (admin_user_id, role_id) VALUES (${id}, 'superadmin')`;
   const c = new Client(env);
-  await c.request('/admin/login', { method: 'POST', form: { _csrf: await c.csrfFrom('/admin/login'), email: 'root@example.test' } });
+  await c.request('/admin/login', { method: 'POST', form: { _csrf: await c.csrfFrom('/admin/login'), email } });
   const link = new URL((await lastEmail(sql, config, 'admin_login'))!.vars.loginUrl!);
   await c.request('/admin/auth/verify', { method: 'POST', form: { _csrf: await c.csrfFrom(link.pathname + link.search), token: link.searchParams.get('token')! } });
   const secret = /Setup key: <code class="secret">([A-Z2-7]+)<\/code>/.exec(await (await c.request('/admin/mfa')).text())![1]!;
