@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-The partner programme. Adds database migrations 0013 to 0027. Switched off in production; see
+## [1.0.0-rc.3] - 2026-12-26
+
+The partner programme and saved cards. Adds database migrations 0013 to 0027. Switched off in production; see
 [the launch guide](docs/runbooks/partner-launch.md) before turning it on.
 
 ### Added
@@ -27,6 +29,12 @@ The partner programme. Adds database migrations 0013 to 0027. Switched off in pr
   They can move support or renewals to another partner, or stop working with one, without losing a licence.
 - Authenticator codes in the customer portal: required for partners and for giving access, optional for everyone else.
 - One person can now manage several organisations.
+- Signed-in buyers can save a card on Stripe's page, reuse it and remove it. Guests are never offered a saved card.
+  **The Stripe key now needs read access to Payment Methods**; without it, buyers must sign in before they can order.
+
+### Changed
+
+- The footer shows Stripe's official badge, in a colour that suits the theme.
 
 ### Fixed
 
@@ -36,7 +44,7 @@ The partner programme. Adds database migrations 0013 to 0027. Switched off in pr
 ## [1.0.0-rc.2] - 2026-12-26
 
 Second release candidate: offline server licences, a new store, portal and admin, and Stripe made safe for real sales. Adds
-database migrations 0009 to 0012. Not yet deployed: production still runs 1.0.0-rc.1. Upgrade
+database migrations 0009 to 0012. Deployed on 2026-12-26. Upgrade
 with [the go-live checklist](docs/runbooks/go-live.md).
 
 ### Added
