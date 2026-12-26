@@ -34,7 +34,7 @@ async function verifiedPerson(tx: Tx, actor: Actor): Promise<{ id: string; email
   return u;
 }
 
-async function createInTx(tx: Tx, actor: Actor, raw: unknown): Promise<string> {
+export async function createOrganisationIn(tx: Tx, actor: Actor, raw: unknown): Promise<string> {
   const input = OrganisationInput.parse(raw);
   const me = await verifiedPerson(tx, actor);
   // One person at a time, so two requests cannot both become the store's default organisation.
@@ -46,7 +46,7 @@ async function createInTx(tx: Tx, actor: Actor, raw: unknown): Promise<string> {
 }
 
 export async function createOrganisation(sql: Sql, actor: Actor, raw: unknown): Promise<{ customerId: string }> {
-  return sql.begin(async (tx) => ({ customerId: await createInTx(tx, actor, raw) }));
+  return sql.begin(async (tx) => ({ customerId: await createOrganisationIn(tx, actor, raw) }));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -173,7 +173,7 @@ export async function acceptInvitation(sql: Sql, config: Config, actor: Actor, r
       await requireMembership(tx, actor, customerId, MANAGERS);
       const [c] = await tx<{ kind: string; name: string }[]>`SELECT kind, coalesce(organisation_name, display_name) AS name FROM customers WHERE id = ${customerId} FOR UPDATE`;
       if (c!.kind !== 'organisation' || customerId === i.partner_id) throw notFound('Organisation');
-    } else customerId = await createInTx(tx, actor, choice.create);
+    } else customerId = await createOrganisationIn(tx, actor, choice.create);
     const relationshipId = newId('prl');
     await tx`INSERT INTO partner_relationships (id, partner_id, customer_id, accepted_by) VALUES (${relationshipId}, ${i.partner_id}, ${customerId}, ${actor.id})
              ON CONFLICT (partner_id, customer_id) WHERE status = 'active' DO NOTHING`;

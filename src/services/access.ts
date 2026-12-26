@@ -7,6 +7,8 @@ import { AppError, forbidden, notFound } from '../lib/errors.ts';
 import type { Actor } from './actor.ts';
 
 export type Role = 'owner' | 'admin' | 'billing' | 'member';
+export type PartnerKind = 'referral' | 'sales' | 'reseller';
+export const KIND_TEXT: Record<PartnerKind, string> = { referral: 'Referral Partner', sales: 'Authorised Sales Partner', reseller: 'Authorised Reseller' };
 export const MANAGERS: readonly Role[] = ['owner', 'admin'];
 export const BILLING: readonly Role[] = ['owner', 'admin', 'billing'];
 
@@ -33,13 +35,16 @@ export async function requireMembership(db: Db, actor: Actor, customerId: string
   return m.role;
 }
 
-/** As requireMembership, for an organisation that is an approved partner. */
-export async function requirePartner(db: Db, actor: Actor, partnerId: string, roles: readonly Role[]): Promise<{ kind: 'referral' | 'sales' | 'reseller'; name: string }> {
+/** As requireMembership, for an approved partner that accepted the current agreement. */
+export async function requirePartner(db: Db, actor: Actor, partnerId: string, roles: readonly Role[]): Promise<{ kind: PartnerKind; name: string }> {
   await requireMembership(db, actor, partnerId, roles);
-  const [p] = await db<{ kind: 'referral' | 'sales' | 'reseller'; status: string; name: string }[]>`
-    SELECT p.kind, p.status, coalesce(c.organisation_name, c.display_name) AS name FROM partners p JOIN customers c ON c.id = p.customer_id WHERE p.customer_id = ${partnerId}`;
+  const [p] = await db<{ kind: PartnerKind; status: string; name: string; accepted: boolean }[]>`
+    SELECT p.kind, p.status, coalesce(c.organisation_name, c.display_name) AS name,
+      EXISTS (SELECT 1 FROM partner_agreement_acceptances x WHERE x.partner_id = p.customer_id AND x.agreement_id = current_partner_agreement(p.kind)) AS accepted
+    FROM partners p JOIN customers c ON c.id = p.customer_id WHERE p.customer_id = ${partnerId}`;
   if (!p) throw notFound('Partner');
   if (p.status !== 'approved') throw new AppError('forbidden', 'Your partner account is not active.');
+  if (!p.accepted) throw new AppError('forbidden', 'Accept the current partner agreement first.');
   return p;
 }
 

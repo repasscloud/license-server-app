@@ -29,7 +29,7 @@ export function requirePermission(actor: Actor, permission: string): void {
   }
 }
 
-export const HIGH_RISK_PERMISSIONS = new Set(['signing_keys:manage', 'admins:manage', 'tokens:manage', 'entitlements:revoke']);
+export const HIGH_RISK_PERMISSIONS = new Set(['signing_keys:manage', 'admins:manage', 'tokens:manage', 'entitlements:revoke', 'partners:manage']);
 const STEP_UP_WINDOW_MS = 15 * 60 * 1000;
 
 /**

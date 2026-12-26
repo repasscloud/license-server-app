@@ -28,6 +28,8 @@ export async function organisation(sql: Sql, name: string, owner: Actor, opts: {
 export async function approvedPartner(sql: Sql, name: string, owner: Actor, kind: 'referral' | 'sales' | 'reseller' = 'reseller'): Promise<string> {
   const id = await organisation(sql, name, owner);
   await sql`INSERT INTO partners (customer_id, kind, status) VALUES (${id}, ${kind}, 'approved')`;
+  await sql`UPDATE partner_agreements SET status = 'published', published_at = now() WHERE kind = ${kind} AND status = 'draft' AND version = 1`;
+  await sql`INSERT INTO partner_agreement_acceptances (partner_id, agreement_id, accepted_by, accepted_email, accepted_name) VALUES (${id}, current_partner_agreement(${kind}), ${owner.id}, ${owner.label}, 'Test Owner')`;
   return id;
 }
 
