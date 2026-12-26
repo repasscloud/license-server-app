@@ -3,13 +3,17 @@
 // The workspace is in the address (/portal/partner/:id) and is checked on every request.
 
 import { Hono } from 'hono';
+import { newId } from '../lib/ids.ts';
 import { requirePartnersEnabled } from '../services/access.ts';
 import * as grants from '../services/grants.ts';
+import { invoiceNumber } from '../services/invoices.ts';
 import * as orgs from '../services/organisations.ts';
 import { partnerPrices } from '../services/partner-rates.ts';
+import * as orders from '../services/partner-orders.ts';
 import * as partners from '../services/partners.ts';
 import * as ws from '../services/workspaces.ts';
 import { AccessPage, AgreementPage, ApplyPage, InvitationsPage, PartnerStatusPage, PricesPage, PartnerCustomerPage, PartnerHome } from '../views/partner.tsx';
+import { NewOrderPage, OrderPage, OrdersPage } from '../views/partner-orders.tsx';
 import type { AppEnv, Ctx } from './context.ts';
 import { back, guarded, mfaUrl, page } from './portal-page.tsx';
 import { strOrNull } from './session.ts';
@@ -76,6 +80,28 @@ partnerUi.get('/partner/:pid/prices', guarded(async (c) => {
   const pid = c.req.param('pid')!;
   return page(c, 'Your prices', <PricesPage partnerId={pid} {...await partnerPrices(deps(c).sql, deps(c).config, me(c), pid)} />);
 }, home));
+
+// --- Orders ------------------------------------------------------------------------------------
+const base = (c: Ctx) => `/portal/partner/${c.req.param('pid')}`;
+partnerUi.get('/partner/:pid/orders', guarded(async (c) => page(c, 'Orders', <OrdersPage base={base(c)} orders={await orders.listOrders(deps(c).sql, deps(c).config, me(c), c.req.param('pid')!)} />), base));
+partnerUi.get('/partner/:pid/orders/new', guarded(async (c) => {
+  const { sql, config } = deps(c), pid = c.req.param('pid')!;
+  const { customers } = await ws.partnerCustomers(sql, config, me(c), pid);
+  return page(c, 'New order', <NewOrderPage base={base(c)} customers={customers} chosen={c.req.query('customer') ?? ''} {...await partnerPrices(sql, config, me(c), pid)} idempotencyKey={newId('req')} csrf={c.get('csrf')} />);
+}, base));
+partnerUi.post('/partner/:pid/orders', guarded(async (c, f) => {
+  const [sku, unitAmount] = (f.offer ?? '').split('|');
+  const r = await orders.placeOrder(deps(c).sql, deps(c).config, deps(c).stripe, me(c), c.req.param('pid')!, { customerId: f.customerId, sku, unitAmount, quantity: f.quantity, reference: f.reference, idempotencyKey: f.idempotencyKey });
+  return c.redirect(r.payUrl ?? `${base(c)}/orders/${r.orderId}`, 303);
+}, (c) => `${base(c)}/orders/new`));
+partnerUi.get('/partner/:pid/orders/:oid', guarded(async (c) => {
+  const o = await orders.getOrder(deps(c).sql, deps(c).config, me(c), c.req.param('pid')!, c.req.param('oid')!);
+  return page(c, `Order for ${o.organisation_name}`, <OrderPage base={base(c)} o={o} invoiceNo={o.invoice_no === null ? null : invoiceNumber(deps(c).config, o.invoice_no, o.livemode)} csrf={c.get('csrf')} supportEmail={deps(c).config.supportEmail} />);
+}, (c) => `${base(c)}/orders`));
+partnerUi.post('/partner/:pid/orders/:oid/cancel', guarded(async (c) => {
+  await orders.cancelOrder(deps(c).sql, deps(c).config, deps(c).stripe, me(c), c.req.param('pid')!, c.req.param('oid')!);
+  return back(c, 'Order cancelled.', 'ok', `${base(c)}/orders/${c.req.param('oid')}`);
+}, (c) => `${base(c)}/orders/${c.req.param('oid')}`));
 
 partnerUi.post('/partner/:pid/invitations', guarded(async (c, f) => {
   await orgs.inviteCustomer(deps(c).sql, deps(c).config, me(c), c.req.param('pid')!, { email: f.email ?? '', organisationName: f.organisationName ?? '' });

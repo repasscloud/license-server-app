@@ -33,6 +33,7 @@ import { enqueueEmail, escapeHtml } from './email.ts';
 import { buyerFor, invoiceNumber, issueInvoice, issueRefundRecord, refundDocumentName, sellerFor, type InvoiceAddress } from './invoices.ts';
 import { enqueueJob } from './jobs.ts';
 import { computeExpiry, createEntitlement, loadLicenseContext, revokeInTx, signLicense } from './licensing.ts';
+import { deliverPaidOrder } from './partner-orders.ts';
 import { purchaseConflict } from './purchase-rules.ts';
 import { linkStripeCustomer } from './stripe-sync.ts';
 
@@ -236,6 +237,15 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
       });
     }
     if (stripeCustomerId) await linkStripeCustomer(tx, customerId, livemode, stripeCustomerId);
+    if (chk.snapshot.partnerOrder) {
+      const refused = await deliverPaidOrder(tx, config, actor, chk.snapshot.partnerOrder.id, {
+        checkoutId, paymentIntentId: idOf(session.payment_intent), reference: idOf(session.payment_intent) ?? session.id, total: session.amount_total, tax: session.total_details?.amount_tax ?? 0, address: details.address ?? null,
+      }, now);
+      if (refused) return holdOrder(tx, config, actor, chk, session, livemode, 'order_not_delivered', refused);
+      await tx`UPDATE checkouts SET status = 'completed', completed_at = now(), failure_reason = NULL WHERE id = ${checkoutId}`;
+      await clearAlerts(tx, actor, checkoutId, 'delivered');
+      return `fulfilled partner order ${chk.snapshot.partnerOrder.id}`;
+    }
     // Two checkouts can still be paid at once. One customer row lock, one licence: the second is held.
     await tx`SELECT 1 FROM customers WHERE id = ${customerId} FOR UPDATE`;
     const already = await purchaseConflict(tx, customerId, livemode, chk.snapshot, now);
@@ -613,8 +623,9 @@ async function applyPaymentReversal(tx: Tx, config: Config, actor: Actor, rows: 
     if (action === 'revoke') {
       const res = await revokeInTx(tx, actor, r.license_id, { reason: `${kind} ${ref}`, source: kind === 'refund' ? 'stripe_refund' : 'stripe_dispute', sourceRef: ref });
       out.push(`${r.license_id}: ${res.changed ? 'revoked' : 'already revoked'}`);
-      if (res.changed && tellCustomer) {
-        const [c] = await tx<{ billing_email: string }[]>`SELECT c.billing_email FROM entitlements e JOIN customers c ON c.id = e.customer_id WHERE e.id = ${r.id}`;
+      const [c] = await tx<{ billing_email: string; supplied: boolean }[]>`SELECT c.billing_email, e.supplied_by IS NOT NULL AS supplied FROM entitlements e JOIN customers c ON c.id = e.customer_id WHERE e.id = ${r.id}`;
+      // Whoever paid gets the refund email. The customer of a reseller is someone else, so it is told here.
+      if (res.changed && (tellCustomer || c!.supplied)) {
         await enqueueEmail(tx, config, { businessKey: `revoked:${r.license_id}:${ref}`, templateKey: 'entitlement_revoked', category: 'security', to: c!.billing_email, vars: { licenseId: r.license_id, reason: kind === 'refund' ? 'refunded' : 'payment disputed' } });
       }
     } else if (action === 'review') {

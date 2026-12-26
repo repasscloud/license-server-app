@@ -20,6 +20,7 @@ import { listCheckouts } from '../services/checkout.ts';
 import { getOrder, listOrders } from '../services/orders.ts';
 import { resetPortalTotp } from '../services/human-auth.ts';
 import { listRates, setPartnerRate } from '../services/partner-rates.ts';
+import { staffOrders } from '../services/partner-orders.ts';
 import * as partners from '../services/partners.ts';
 import * as customers from '../services/customers.ts';
 import * as email from '../services/email.ts';
@@ -194,6 +195,7 @@ adminApi.get('/partners', async (c) => c.json({ data: await partners.listPartner
 adminApi.get('/partner-rates', async (c) => c.json({ data: await listRates(c.get('deps').sql, actor(c), c.req.query('partnerId') ?? null) }));
 adminApi.put('/partner-rates', mutation(200, (c, b) => setPartnerRate(c.get('deps').sql, actor(c), b)));
 adminApi.get('/partners/:id', async (c) => c.json(await partners.getPartner(c.get('deps').sql, actor(c), c.req.param('id'))));
+adminApi.get('/partners/:id/orders', async (c) => c.json({ data: await staffOrders(c.get('deps').sql, actor(c), c.req.param('id')) }));
 adminApi.patch('/partners/:id', mutation(200, (c, b) => partners.updatePartner(c.get('deps').sql, actor(c), c.req.param('id')!, b)));
 adminApi.post('/partners/:id/decision', mutation(200, (c, b) => partners.decidePartner(c.get('deps').sql, c.get('deps').config, actor(c), c.req.param('id')!, b)));
 adminApi.get('/partner-agreements', async (c) => c.json({ data: await partners.listAgreements(c.get('deps').sql, actor(c)) }));

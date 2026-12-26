@@ -49,6 +49,8 @@ export interface CheckoutSnapshot {
   organisationName?: string | null;
   /** The buyer already had this edition, so a subscription starts without its free trial days. */
   trialUsed?: boolean;
+  /** Set when a reseller orders for a customer: the payer is then the reseller (partner-orders.ts). */
+  partnerOrder?: { id: string };
   components: Array<{ componentId: string; policy: ReturnType<typeof computeEffectivePolicy> }>;
 }
 
@@ -153,7 +155,7 @@ async function closeEarlierCheckouts(sql: Sql, stripe: StripeClient, actor: Acto
   const wanted = new Set(components.map((c) => key(c.policy)));
   const rows = await sql<{ id: string; status: string; stripe_checkout_session_id: string; snapshot: CheckoutSnapshot; buyer_hash: string | null }[]>`
     SELECT id, status, stripe_checkout_session_id, snapshot, buyer_hash FROM checkouts
-    WHERE customer_id = ${customerId} AND livemode = ${stripe.livemode} AND status IN ('open', 'awaiting_payment', 'needs_review') AND stripe_checkout_session_id IS NOT NULL
+    WHERE customer_id = ${customerId} AND livemode = ${stripe.livemode} AND status IN ('open', 'awaiting_payment', 'needs_review') AND stripe_checkout_session_id IS NOT NULL AND snapshot->'partnerOrder' IS NULL
     ORDER BY created_at DESC LIMIT 20`;
   for (const r of rows.filter((x) => x.snapshot.components.some((c) => wanted.has(key(c.policy))))) {
     const mine = !!ctx.portalUserId || (!!ctx.buyerHash && ctx.buyerHash === r.buyer_hash);
@@ -181,13 +183,15 @@ async function closeEarlierCheckouts(sql: Sql, stripe: StripeClient, actor: Acto
   }
 }
 
-async function startStripeSession(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, checkoutId: string, now: Date): Promise<CheckoutView> {
+/** Open the Stripe page for a stored checkout. Its caller decided who may pay what. */
+export async function startStripeSession(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, checkoutId: string, now: Date): Promise<CheckoutView> {
   const [c] = await sql<{ id: string; status: string; stripe_checkout_url: string | null; quantity: number; currency: string; expected_subtotal: number; snapshot: CheckoutSnapshot; email: string; mode: string; customer_id: string | null; expires_at: Date }[]>`
     SELECT * FROM checkouts WHERE id = ${checkoutId}`;
   if (!c) throw notFound('Checkout');
   const [offer] = await sql<{ allow_promotion_codes: boolean; automatic_tax: boolean; billing_address_collection: string; tax_id_collection: boolean }[]>`
     SELECT allow_promotion_codes, automatic_tax, billing_address_collection, tax_id_collection FROM offers WHERE id = ${c.snapshot.offer.id}`;
   const base = config.publicBaseUrl;
+  const partnerPage = c.snapshot.partnerOrder ? new URL(`/portal/partner/${c.customer_id}/orders/${c.snapshot.partnerOrder.id}`, base).href : null;
   const trialDays = c.snapshot.trialUsed ? 0 : Math.max(0, ...c.snapshot.components.map((x) => x.policy.term.trialDays ?? 0));
   // Our flat tax (if any) is attached to the line item as a Stripe Tax Rate: exclusive, so the
   // customer pays price + tax (e.g. 100 + 10% GST = 110), computed from database values.
@@ -218,22 +222,22 @@ async function startStripeSession(sql: Sql, config: Config, stripe: StripeClient
       quantity: c.quantity,
       ...(taxRateId ? { tax_rates: [taxRateId] } : {}),
     }],
-    success_url: `${new URL(`/checkout/${c.id}/return`, base)}?session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: new URL(`/checkout/${c.id}/cancelled`, base).toString(),
+    success_url: partnerPage ?? `${new URL(`/checkout/${c.id}/return`, base)}?session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: partnerPage ?? new URL(`/checkout/${c.id}/cancelled`, base).toString(),
     metadata: { repass_checkout_id: c.id },
     // Tells this server's sessions apart in a Stripe account shared with other projects.
     integration_identifier: 'repass_licences_kqzvhmtw',
     billing_address_collection: offer!.billing_address_collection,
     expires_at: Math.floor(Math.min(c.expires_at.getTime(), now.getTime() + 23.5 * 3600_000) / 1000),
   };
-  if (offer!.allow_promotion_codes) params.allow_promotion_codes = true;
+  if (offer!.allow_promotion_codes && !partnerPage) params.allow_promotion_codes = true;
   if (offer!.automatic_tax) params.automatic_tax = { enabled: true };
-  if (offer!.tax_id_collection) params.tax_id_collection = { enabled: true };
+  if (offer!.tax_id_collection && !partnerPage) params.tax_id_collection = { enabled: true };
   // Checkout always opens on the customer's single Stripe customer: the (lowercase) email is
   // already filled in and cannot be changed, and Stripe never creates another customer.
   if (!stripeCustomerId) throw new AppError('precondition_failed', 'Checkout requires a customer');
   params.customer = stripeCustomerId;
-  if (offer!.automatic_tax || offer!.tax_id_collection) params.customer_update = { address: 'auto', name: 'auto' };
+  if (offer!.automatic_tax || params.tax_id_collection) params.customer_update = { address: 'auto', name: 'auto' };
   if (c.mode === 'subscription') {
     params.subscription_data = { metadata: { repass_checkout_id: c.id }, ...(trialDays ? { trial_period_days: trialDays } : {}) };
   } else {

@@ -25,8 +25,9 @@ const Post = ({ action, csrf, label, danger }: { action: string; csrf: string; l
 type Lists = Awaited<ReturnType<typeof partnerCustomers>>;
 export const PartnerHome = ({ w, customers, invitations, csrf }: { w: { id: string; name: string; kind: PartnerKind; role: string }; csrf: string } & Lists) => {
   const manage = w.role === 'owner' || w.role === 'admin';
+  const orders = w.kind === 'reseller' && w.role !== 'member';
   return <>
-    <div class="page-head"><div><h1>{w.name}</h1><p class="muted">{KIND_TEXT[w.kind]} · <a href={`/portal/partner/${w.id}/prices`}>{w.kind === 'reseller' ? 'Your prices' : 'Your commission'}</a> · <a href={`/portal/partner/${w.id}/agreement`}>Agreement</a></p></div></div>
+    <div class="page-head"><div><h1>{w.name}</h1><p class="muted">{KIND_TEXT[w.kind]} · {orders ? <><a href={`/portal/partner/${w.id}/orders`}>Orders</a> · </> : null}<a href={`/portal/partner/${w.id}/prices`}>{w.kind === 'reseller' ? 'Your prices' : 'Your commission'}</a> · <a href={`/portal/partner/${w.id}/agreement`}>Agreement</a></p></div>{orders && customers.length ? <a class="button" href={`/portal/partner/${w.id}/orders/new`}>New order</a> : null}</div>
     <section class="card"><h2>Customers</h2>
       {customers.length ? <div class="table-wrap"><table><thead><tr><th>Customer</th><th>Licences you can see</th><th>Since</th></tr></thead><tbody>
         {customers.map((c) => <tr><td><a href={`/portal/partner/${w.id}/customers/${c.customer_id}`}>{c.name}</a>{c.waiting ? <span class="muted"> · request waiting</span> : null}</td><td>{c.licences}</td><td class="nowrap">{longDate(c.since)}</td></tr>)}
@@ -47,7 +48,7 @@ export const PartnerCustomerPage = ({ d, customerId, devices, csrf, supportEmail
   const manage = d.workspace.role === 'owner' || d.workspace.role === 'admin';
   return <>
     <p><a href={base}>← {d.workspace.name}</a></p>
-    <div class="page-head"><div><h1>{d.name}</h1><p class="muted">Your customer since {longDate(d.since)}</p></div></div>
+    <div class="page-head"><div><h1>{d.name}</h1><p class="muted">Your customer since {longDate(d.since)}</p></div>{d.workspace.kind === 'reseller' && d.workspace.role !== 'member' ? <a class="button" href={`${base}/orders/new?customer=${customerId}`}>Order a licence</a> : null}</div>
     {d.licences.length ? d.licences.map((e) => <LicenceCard e={e} devices={devices.filter((x) => x.license_id === e.license_id)} can={{ download: e.access >= 2, release: e.access >= 2, keys: e.access >= 3 }} csrf={csrf} supportEmail={supportEmail}
       supplier={e.suppliedByUs ? 'You' : 'Not you: the customer gave you access'} />) : <p>There are no licences here that you can see.</p>}
     <section class="card"><h2>Ask for more access</h2>

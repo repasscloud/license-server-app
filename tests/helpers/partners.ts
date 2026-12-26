@@ -76,3 +76,7 @@ export async function pricedOffer(sql: Sql, actor: Actor, sku: string, component
   await catalogue.setOfferStatus(sql, actor, id, 'active', false);
   return id;
 }
+/** The customer accepted this partner. */
+export async function relate(sql: Sql, partnerId: string, customerId: string): Promise<void> {
+  await sql`INSERT INTO partner_relationships (id, partner_id, customer_id) VALUES (${newId('prl')}, ${partnerId}, ${customerId})`;
+}
