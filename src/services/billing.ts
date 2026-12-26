@@ -23,6 +23,7 @@ import { newId } from '../lib/ids.ts';
 import { money } from '../lib/money.ts';
 import { longDate } from '../lib/dates.ts';
 import { fromUnixSeconds } from '../lib/time.ts';
+import { BILLING, requireMembership } from './access.ts';
 import { requirePermission, type Actor } from './actor.ts';
 import { clearAlerts, raiseAlert } from './alerts.ts';
 import { audit } from './audit.ts';
@@ -811,7 +812,8 @@ export async function listStripeEvents(db: Db, opts: { status?: string; type?: s
 }
 
 /** Customer Portal session for self-service billing (payment methods, cancel, invoices). */
-export async function createBillingPortalSession(sql: Sql, config: Config, stripe: StripeClient, customerId: string): Promise<string> {
+export async function createBillingPortalSession(sql: Sql, config: Config, stripe: StripeClient, actor: Actor, customerId: string): Promise<string> {
+  await requireMembership(sql, actor, customerId, BILLING);
   const [c] = await sql<{ stripe_customer_id: string }[]>`SELECT stripe_customer_id FROM stripe_customers WHERE customer_id = ${customerId} AND livemode = ${stripe.livemode}`;
   if (!c?.stripe_customer_id) throw new AppError('precondition_failed', 'No billing account exists for this customer yet');
   try {

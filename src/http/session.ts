@@ -53,11 +53,13 @@ export interface RealmSession extends SessionInfo {
   token: string;
 }
 
-export async function loadSession(c: Ctx, realm: Realm): Promise<RealmSession | null> {
+/** The current session. A customer who still owes an authenticator code is not signed in, unless `pending` is asked for. */
+export async function loadSession(c: Ctx, realm: Realm, opts: { pending?: boolean } = {}): Promise<RealmSession | null> {
   const token = getCookie(c, cookieName(c, realm));
   if (!token) return null;
   const s = await getSession(c.get('deps').sql, c.get('deps').config, realm, token);
-  return s ? { ...s, token } : null;
+  if (!s || (realm === 'customer' && s.state !== 'active' && !opts.pending)) return null;
+  return { ...s, token };
 }
 
 /** For POSTs in a cookie realm: same-origin + session-bound CSRF token. */

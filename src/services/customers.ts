@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { Db, Sql, Tx } from '../db/client.ts';
 import { AppError, conflict, notFound } from '../lib/errors.ts';
 import { newId } from '../lib/ids.ts';
+import { MANAGERS, requireMembership } from './access.ts';
 import { requirePermission, type Actor } from './actor.ts';
 import { audit } from './audit.ts';
 import { enqueueEmail } from './email.ts';
@@ -134,6 +135,7 @@ export async function ensurePortalUser(db: Db, rawEmail: string): Promise<string
 export async function addMember(sql: Sql, actor: Actor, customerId: string, rawEmail: string, role: 'admin' | 'billing' | 'member', config?: Config) {
   if (actor.type !== 'customer') requirePermission(actor, 'customers:write');
   return sql.begin(async (tx) => {
+    if (actor.type === 'customer') await requireMembership(tx, actor, customerId, MANAGERS);
     const [c] = await tx<{ display_name: string; organisation_name: string | null }[]>`SELECT display_name, organisation_name FROM customers WHERE id = ${customerId}`;
     if (!c) throw notFound('Customer');
     const userId = await ensurePortalUser(tx, rawEmail);
@@ -151,6 +153,7 @@ export async function addMember(sql: Sql, actor: Actor, customerId: string, rawE
 export async function removeMember(sql: Sql, actor: Actor, customerId: string, portalUserId: string) {
   if (actor.type !== 'customer') requirePermission(actor, 'customers:write');
   return sql.begin(async (tx) => {
+    if (actor.type === 'customer') await requireMembership(tx, actor, customerId, MANAGERS);
     const owners = await tx<{ portal_user_id: string }[]>`SELECT portal_user_id FROM customer_members WHERE customer_id = ${customerId} AND role = 'owner' FOR UPDATE`;
     if (owners.length === 1 && owners[0]!.portal_user_id === portalUserId) throw conflict('Cannot remove the last owner');
     await tx`DELETE FROM customer_members WHERE customer_id = ${customerId} AND portal_user_id = ${portalUserId}`;

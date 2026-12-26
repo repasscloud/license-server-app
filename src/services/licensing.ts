@@ -16,6 +16,7 @@ import { longDate } from '../lib/dates.ts';
 import { AppError, conflict, invalid, notFound } from '../lib/errors.ts';
 import { newId, randomBytes } from '../lib/ids.ts';
 import { addInterval } from '../lib/time.ts';
+import { actingFor, licenceAccessFor, type LicenceAccess } from './access.ts';
 import { requireHighRisk, requirePermission, type Actor } from './actor.ts';
 import { audit } from './audit.ts';
 import { enqueueEmail } from './email.ts';
@@ -460,14 +461,15 @@ export async function notifyLicenceUpdated(tx: Tx, config: Config, ctx: LicenseC
 export async function rotateActivationKey(sql: Sql, config: Config, actor: Actor, licenseId: string): Promise<{ licenseId: string; activationKey: string; keyHint: string }> {
   if (actor.type !== 'customer') requirePermission(actor, 'licenses:issue');
   return sql.begin(async (tx) => {
+    const via = await licenceAccessFor(tx, actor, licenseId, 'keys');
     const ctx = await lockLicense(tx, licenseId);
     if (!protocolOf(ctx.policy).activation) throw conflict('This licence works offline and has no activation key');
     await tx`UPDATE activation_keys SET status = 'rotated', rotated_at = now(), reveal_ciphertext = NULL WHERE license_id = ${licenseId} AND status = 'active'`;
     const ak = await storeNewActivationKey(tx, config, licenseId, actor.label);
     // The new key is returned now; the reveal slot is cleared so it is shown exactly once.
     await tx`UPDATE activation_keys SET reveal_ciphertext = NULL, reveal_expires_at = NULL WHERE id = ${ak.id}`;
-    await audit(tx, actor, { action: 'activation_key.rotated', resourceType: 'license', resourceId: licenseId, detail: { keyHint: ak.key.slice(-5) } });
-    await notifyOwner(tx, config, licenseId, 'activation_key_rotated', `key_rotated:${ak.id}`, { rotatedBy: actor.type === 'customer' ? 'a member of your organisation' : 'RePassCloud support' });
+    await audit(tx, actor, { action: 'activation_key.rotated', resourceType: 'license', resourceId: licenseId, detail: { keyHint: ak.key.slice(-5), ...actingFor(via) } });
+    await notifyOwner(tx, config, licenseId, 'activation_key_rotated', `key_rotated:${ak.id}`, { rotatedBy: byWhom(actor, via) });
     return { licenseId, activationKey: ak.key, keyHint: ak.key.slice(-5) };
   });
 }
@@ -475,35 +477,39 @@ export async function rotateActivationKey(sql: Sql, config: Config, actor: Actor
 /** One-time reveal of an unrevealed activation key to its owner (ADR-0001 §5). */
 export async function revealActivationKey(sql: Sql, config: Config, actor: Actor, licenseId: string): Promise<string | null> {
   return sql.begin(async (tx) => {
+    const via = await licenceAccessFor(tx, actor, licenseId, 'keys');
     const [row] = await tx<{ id: string; reveal_ciphertext: Uint8Array | null; reveal_key_version: number | null; reveal_expires_at: Date | null }[]>`
       SELECT id, reveal_ciphertext, reveal_key_version, reveal_expires_at FROM activation_keys WHERE license_id = ${licenseId} AND status = 'active' FOR UPDATE`;
     if (!row?.reveal_ciphertext || !row.reveal_key_version || (row.reveal_expires_at && row.reveal_expires_at < new Date())) return null;
     const plain = await openCompact(config.appDataKeys, toBytes(row.reveal_ciphertext), row.reveal_key_version, appDataAad('activation-key-reveal', row.id));
     await tx`UPDATE activation_keys SET reveal_ciphertext = NULL, reveal_expires_at = NULL WHERE id = ${row.id}`;
-    await audit(tx, actor, { action: 'activation_key.revealed', resourceType: 'license', resourceId: licenseId });
+    await audit(tx, actor, { action: 'activation_key.revealed', resourceType: 'license', resourceId: licenseId, detail: { ...actingFor(via) } });
     return decodeUtf8(plain);
   });
 }
 
-/** Release a device seat from the portal or by support. Counts toward transfers when replaced. */
+const byWhom = (actor: Actor, via: LicenceAccess | null) => (actor.type !== 'customer' ? 'RePassCloud support' : via?.partner ? `your partner ${via.partner.name}` : 'a member of your organisation');
+
 /** Security notification to the customer's billing contact about a licence. */
 async function notifyOwner(tx: Tx, config: Config, licenseId: string, templateKey: string, businessKey: string, vars: Record<string, string>) {
   const [c] = await tx<{ billing_email: string }[]>`SELECT c.billing_email FROM licenses l JOIN entitlements e ON e.id = l.entitlement_id JOIN customers c ON c.id = e.customer_id WHERE l.id = ${licenseId}`;
   if (c) await enqueueEmail(tx, config, { businessKey, templateKey, category: 'security', to: c.billing_email, vars: { licenseId, ...vars } });
 }
 
+/** Release a device seat from the portal or by support. Counts toward transfers when replaced. */
 export async function releaseActivation(sql: Sql, actor: Actor, activationId: string, by: 'portal' | 'support', config?: Config) {
   if (by === 'support') requirePermission(actor, 'activations:release');
   return sql.begin(async (tx) => {
     const [a] = await tx<{ license_id: string; status: string }[]>`SELECT license_id, status FROM activations WHERE id = ${activationId}`;
     if (!a) throw notFound('Activation');
+    const via = await licenceAccessFor(tx, actor, a.license_id, 'release');
     await lockLicense(tx, a.license_id);
     if (a.status !== 'active') return { activationId, status: 'inactive', changed: false, licenseId: a.license_id };
     await tx`UPDATE activations SET status = 'inactive', deactivated_at = now(), deactivated_by = ${by} WHERE id = ${activationId}`;
-    await audit(tx, actor, { action: 'activation.released', resourceType: 'activation', resourceId: activationId, detail: { licenseId: a.license_id, by } });
+    await audit(tx, actor, { action: 'activation.released', resourceType: 'activation', resourceId: activationId, detail: { licenseId: a.license_id, by, ...actingFor(via) } });
     if (config) {
       const [d] = await tx<{ device_id: string }[]>`SELECT device_id FROM activations WHERE id = ${activationId}`;
-      await notifyOwner(tx, config, a.license_id, 'device_released', `device_released:${activationId}`, { activationId, deviceSuffix: d!.device_id.slice(-8), releasedBy: by === 'portal' ? 'a member of your organisation' : 'RePassCloud support' });
+      await notifyOwner(tx, config, a.license_id, 'device_released', `device_released:${activationId}`, { activationId, deviceSuffix: d!.device_id.slice(-8), releasedBy: byWhom(actor, via) });
     }
     return { activationId, status: 'inactive', changed: true, licenseId: a.license_id };
   });
@@ -566,6 +572,7 @@ export function licenceFileName(template: string, ctx: { productSlug: string; ma
  */
 export async function licenseFileForDownload(sql: Sql, config: Config, actor: Actor, licenseId: string, now = new Date()): Promise<{ fileName: string; envelope: Envelope }> {
   return sql.begin(async (tx) => {
+    const via = await licenceAccessFor(tx, actor, licenseId, 'download');
     const ctx = await lockLicense(tx, licenseId);
     if (ctx.status === 'revoked') throw new AppError('forbidden', 'This licence has been revoked.');
     let envelope: Envelope;
@@ -577,7 +584,7 @@ export async function licenseFileForDownload(sql: Sql, config: Config, actor: Ac
       else throw e;
     }
     const [m] = await tx<{ licence_file_name_template: string }[]>`SELECT licence_file_name_template FROM product_majors WHERE id = ${ctx.productMajorId}`;
-    await audit(tx, actor, { action: 'license.downloaded', resourceType: 'license', resourceId: licenseId });
+    await audit(tx, actor, { action: 'license.downloaded', resourceType: 'license', resourceId: licenseId, detail: { ...actingFor(via) } });
     return { fileName: licenceFileName(m!.licence_file_name_template, { productSlug: ctx.productSlug, majorVersion: ctx.majorVersion, edition: ctx.policy.edition.wireId, licenseId }), envelope };
   });
 }

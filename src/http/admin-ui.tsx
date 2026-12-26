@@ -22,7 +22,7 @@ import { getInvoice, invoiceNumber, listInvoices, renderInvoicePdf } from '../se
 import * as customers from '../services/customers.ts';
 import * as email from '../services/email.ts';
 import { getLicenseDetail, grantEntitlements, previewOfferLicences, replaceLicense, searchLicenses } from '../services/entitlements.ts';
-import { assertCodeShape, beginTotpEnrolment, consumeLoginLink, logout, requestLogin, adminTotpEnrolled, verifyAdminTotp } from '../services/human-auth.ts';
+import { assertCodeShape, beginTotpEnrolment, consumeLoginLink, logout, requestLogin, totpEnrolled, verifyTotpCode } from '../services/human-auth.ts';
 import { listJobs, retryDeadJob } from '../services/jobs.ts';
 import * as licensing from '../services/licensing.ts';
 import { getOrder, listOrders, ORDER_STATUSES } from '../services/orders.ts';
@@ -153,7 +153,7 @@ adminUi.get('/mfa', async (c) => {
   const s = await pending(c);
   if (!s) return c.redirect('/admin/login', 303);
   const { sql, config } = c.get('deps');
-  const enrolled = await adminTotpEnrolled(sql, s.subjectId);
+  const enrolled = await totpEnrolled(sql, 'admin', s.subjectId);
   let enrol: { otpauthUri: string; secretBase32: string } | null = null;
   if (!enrolled) enrol = await beginTotpEnrolment(sql, config, s);
   return render(c, {
@@ -183,7 +183,7 @@ adminUi.post('/mfa', async (c) => {
   if (!s) return c.redirect('/admin/login', 303);
   const f = await formData(c);
   try {
-    await verifyAdminTotp(c.get('deps').sql, c.get('deps').config, s, assertCodeShape(f.code), c.get('ipHash'));
+    await verifyTotpCode(c.get('deps').sql, c.get('deps').config, s, assertCodeShape(f.code), c.get('ipHash'));
     return c.redirect(f.next && f.next.startsWith('/admin') ? f.next : '/admin', 303);
   } catch (e) {
     return back(c, '/admin/mfa', toAppError(e).message, 'err');
@@ -226,7 +226,7 @@ adminUi.get('/step-up', (c) => render(c, {
 }));
 adminUi.post('/step-up', action(async (c, f) => {
   const s = await loadSession(c, 'admin');
-  await verifyAdminTotp(c.get('deps').sql, c.get('deps').config, s!, assertCodeShape(f.code), c.get('ipHash'));
+  await verifyTotpCode(c.get('deps').sql, c.get('deps').config, s!, assertCodeShape(f.code), c.get('ipHash'));
   return back(c, f.next?.startsWith('/admin') ? f.next : '/admin', 'Verified. You can retry the action now.');
 }));
 
