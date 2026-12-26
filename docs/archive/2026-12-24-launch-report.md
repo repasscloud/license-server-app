@@ -7,7 +7,7 @@ The platform is built, tested and merged into `dev`, but **it is not selling yet
 1. **Staging.** There is no staging database, so nothing has run on a deployed copy of this release. The webhook endpoint and real email delivery are therefore untested.
 2. **Stripe sign-in.** Run `stripe login`. Stripe began refusing the command line's test-mode requests partway through the night. Before that, real test-mode purchases, trials, a subscription, a declined card, refunds and a dispute all worked. Not repeated since: a test purchase started from the redesigned product page, and Stripe's own Back link.
 3. **Custodia prices.** Set the 10 currencies besides AUD in `docs/catalogue/custodia.csv`. Nothing can go on sale without all 11.
-4. **Custodia's production key.** Its release must trust your production signing key. [The Custodia guide](docs/runbooks/custodia-launch.md) prints the exact line to add. I pushed nothing to that repository.
+4. **Custodia's production key.** Its release must trust your production signing key. [The Custodia guide](../runbooks/custodia-launch.md) prints the exact line to add. I pushed nothing to that repository.
 5. **Tax and legal advice.** Have GST, invoice wording, terms and refunds checked.
 
 ## What changed
@@ -44,7 +44,7 @@ Codex reviewed each merged PR until it had no findings, and CI passed on each. T
 - 400 pages and assets for broken links: none. Simulated slow phone, local server: pages appear in about half a second.
 - **Production, read-only:** home, store, sign-in and health pages all answer. It still runs the October release, with CurseDelete and send2notify on its store. I did not test buying there.
 
-Screenshots: [public site](docs/ui-review/public-site), [portal and admin](docs/ui-review/portal-admin), [themes](docs/ui-review/themes).
+Screenshots: [public site](../ui-review/public-site), [portal and admin](../ui-review/portal-admin), [themes](../ui-review/themes).
 
 ## Try it locally
 
@@ -68,7 +68,7 @@ export CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgres://repas
 npm run dev
 ```
 
-Open <http://localhost:8787/store>, `/admin` and `/portal`. Sign-in links are printed in that terminal, not emailed. In the admin, open a customer and choose **Give this customer a licence without payment** to see the portal without Stripe. To test paying, put a Stripe **test** key in `.dev.vars` and follow [the deployment guide](docs/runbooks/deployment.md#51-test-mode).
+Open <http://localhost:8787/store>, `/admin` and `/portal`. Sign-in links are printed in that terminal, not emailed. In the admin, open a customer and choose **Give this customer a licence without payment** to see the portal without Stripe. To test paying, put a Stripe **test** key in `.dev.vars` and follow [the deployment guide](../runbooks/deployment.md#51-test-mode).
 
 Run the Custodia rehearsal with `scripts/custodia-rehearsal.sh <path to Custodia>` (needs .NET 10 and Docker).
 
@@ -88,7 +88,7 @@ If the key and `STRIPE_MODE` disagree, checkout closes and the admin says why. *
 
 ## Going live
 
-Follow [the go-live checklist](docs/runbooks/go-live.md) in order: staging, backup, deploy, real payments, Custodia, adverts. After the upgrade, rolling back to the old version breaks taxed checkouts (nobody is charged), so fix forward if you can.
+Follow [the go-live checklist](../runbooks/go-live.md) in order: staging, backup, deploy, real payments, Custodia, adverts. After the upgrade, rolling back to the old version breaks taxed checkouts (nobody is charged), so fix forward if you can.
 
 ## Still open
 

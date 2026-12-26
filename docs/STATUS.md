@@ -1,6 +1,6 @@
 # Implementation status (2026-12-24)
 
-This document is **evidence-based**. "Done" means implemented **and** exercised by the tests listed. "Not verified" means implemented, but it cannot be proven without the owner's accounts. This release is on `dev` and has not been deployed. Production runs the October release. To launch, follow [the go-live checklist](runbooks/go-live.md); what was done and checked is in [the December report](../OVERNIGHT-REPORT.md).
+This document is **evidence-based**. "Done" means implemented **and** exercised by the tests listed. "Not verified" means implemented, but it cannot be proven without the owner's accounts. This release is on `dev` and has not been deployed. Production runs the October release. To launch, follow [the go-live checklist](runbooks/go-live.md); what was done and checked is in [the December report](archive/2026-12-24-launch-report.md).
 
 ## Verification run (October release)
 

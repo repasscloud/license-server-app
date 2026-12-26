@@ -6,6 +6,8 @@ Production already runs the October release (database version 0008). This releas
 
 ## 1. Staging
 
+To rehearse on your own Mac first, run `scripts/local-staging.sh run` (needs Docker and `psql`). It covers everything except the deployed site, its webhook address and real email delivery.
+
 - [ ] Create a separate PostgreSQL database for staging, then a Hyperdrive configuration for it ([deployment.md, section 2](deployment.md#2-cloudflare)) named `repass-license-staging`, with `--caching-disabled`.
 - [ ] Put its ID in `wrangler.jsonc` in place of `REPLACE_WITH_STAGING_HYPERDRIVE_ID`.
 - [ ] Set the staging secrets, all different from production, with Stripe **test** keys.
