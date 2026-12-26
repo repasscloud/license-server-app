@@ -227,6 +227,9 @@ export interface CardPayment { checkoutId: string; paymentIntentId: string | nul
   /** Staff received this order's released credit in another way: the reference of that payment. */
   collected?: string }
 
+/** Why a late payment is held although it matches its order. Staff can complete only these. */
+export const LATE_PAYMENT = ['its account credit was already released', 'the partner order is cancelled'];
+
 /** The reseller paid by card. Returns why it cannot be delivered, or null once it is. The caller holds the checkout lock. */
 export async function deliverPaidOrder(tx: Tx, config: Config, actor: Actor, orderId: string, pay: CardPayment, now: Date): Promise<string | null> {
   // The partner first, as everywhere else.
@@ -354,7 +357,7 @@ export async function heldOrders(db: Db, actor: Actor, partnerId: string, livemo
   requirePermission(actor, 'partners:read');
   return [...await db<HeldOrder[]>`
     SELECT o.id, o.organisation_name, o.snapshot->'offer'->>'name' AS product, o.currency, o.total, o.total - o.credit AS card, o.credit AS missing, k.stripe_payment_ref AS payment
-    FROM partner_orders o JOIN checkouts k ON k.id = o.checkout_id WHERE o.partner_id = ${partnerId} AND o.livemode = ${livemode} AND o.status <> 'delivered' AND o.credit_released_at IS NOT NULL AND k.status = 'needs_review' ORDER BY o.created_at`];
+    FROM partner_orders o JOIN checkouts k ON k.id = o.checkout_id WHERE o.partner_id = ${partnerId} AND o.livemode = ${livemode} AND o.status <> 'delivered' AND o.credit_released_at IS NOT NULL AND k.status = 'needs_review' AND k.failure_reason IN ${db(LATE_PAYMENT)} ORDER BY o.created_at`];
 }
 /** Every order that still has money owed on it, however old. */
 export async function staffUnpaidOrders(db: Db, actor: Actor, partnerId: string): Promise<OrderView[]> {

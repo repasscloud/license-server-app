@@ -35,7 +35,7 @@ import { enqueueEmail, escapeHtml } from './email.ts';
 import { buyerFor, invoiceNumber, issueInvoice, issueRefundRecord, refundDocumentName, sellerFor, type InvoiceAddress } from './invoices.ts';
 import { enqueueJob } from './jobs.ts';
 import { computeExpiry, createEntitlement, loadLicenseContext, revokeInTx, signLicense } from './licensing.ts';
-import { addEntry, deliverPaidOrder } from './partner-orders.ts';
+import { addEntry, deliverPaidOrder, LATE_PAYMENT } from './partner-orders.ts';
 import { lockPaidOrder, takeBackCredit } from './partner-returns.ts';
 import { purchaseConflict } from './purchase-rules.ts';
 import { linkStripeCustomer } from './stripe-sync.ts';
@@ -248,7 +248,7 @@ async function fulfilCheckout(sql: Sql, config: Config, actor: Actor, checkoutId
         if (chk.status === 'needs_review' && chk.failure_reason === refused) return `held: ${refused}`; // the same event again
         const [o] = await tx<{ id: string; partner_id: string; credit: number; released: boolean }[]>`SELECT id, partner_id, credit, credit_released_at IS NOT NULL AS released FROM partner_orders WHERE id = ${chk.snapshot.partnerOrder.id}`;
         if (o) await audit(tx, actor, { action: 'partner.held_payment', outcome: 'failure', resourceType: 'partner_order', resourceId: o.id, detail: { partnerId: o.partner_id, checkoutId, reason: refused, amount: session.amount_total, missing: o.released ? o.credit : 0, currency: chk.currency } });
-        const collect = o?.released ? ` Or collect the missing ${money(o.credit, chk.currency)} from the reseller and record it on their page (${o.partner_id}), which delivers the order. Their account credit is not used for this again.` : '';
+        const collect = o?.released && LATE_PAYMENT.includes(refused) ? ` Or collect the missing ${money(o.credit, chk.currency)} from the reseller and record it on their page (${o.partner_id}), which delivers the order. Their account credit is not used for this again.` : '';
         return holdOrder(tx, config, actor, chk, session, livemode, 'order_not_delivered', refused, collect ? `The payment page had closed and the account credit was given back before this payment arrived. Refund payment ${idOf(session.payment_intent)} in Stripe.${collect}` : undefined);
       }
       await tx`UPDATE checkouts SET status = 'completed', completed_at = now(), failure_reason = NULL WHERE id = ${checkoutId}`;
@@ -345,9 +345,9 @@ export async function collectHeldOrder(sql: Sql, config: Config, stripe: StripeC
   if (!w.checkout_id || !w.session || w.livemode !== stripe.livemode) throw conflict('This order is not waiting for a missing amount');
   const session = await stripe.request<StripeSession>('GET', `/v1/checkout/sessions/${w.session}`);
   await sql.begin(async (tx) => {
-    const [k] = await tx<{ status: string; refunded_at: Date | null }[]>`SELECT status, refunded_at FROM checkouts WHERE id = ${w.checkout_id} FOR UPDATE`;
+    const [k] = await tx<{ status: string; refunded_at: Date | null; failure_reason: string | null }[]>`SELECT status, refunded_at, failure_reason FROM checkouts WHERE id = ${w.checkout_id} FOR UPDATE`;
     const [o] = await tx<{ credit: number; currency: string; status: string; released: boolean }[]>`SELECT credit, currency, status, credit_released_at IS NOT NULL AS released FROM partner_orders WHERE id = ${orderId}`;
-    if (k!.status !== 'needs_review' || k!.refunded_at || !o!.released || o!.status === 'delivered') throw conflict('This order is not waiting for a missing amount');
+    if (k!.status !== 'needs_review' || k!.refunded_at || !LATE_PAYMENT.includes(k!.failure_reason ?? '') || !o!.released || o!.status === 'delivered') throw conflict('This order is not waiting for a missing amount');
     if (input.amount !== o!.credit) throw invalid(`Collect exactly ${money(o!.credit, o!.currency)} to complete this order`);
     // Asked under the lock: the card payment must still be ours in full.
     const pi = idOf(session.payment_intent);
