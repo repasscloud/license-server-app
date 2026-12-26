@@ -114,7 +114,7 @@ export async function placeOrder(sql: Sql, config: Config, stripe: StripeClient,
       if (!made) return; // the same form, sent twice at once
       await audit(tx, actor, { action: 'partner.order_placed', resourceType: 'partner_order', resourceId: id, detail: { partnerId, customerId: input.customerId, sku: offer.sku, quantity: input.quantity, rateBps: rate, total, currency: price.currency, payment: input.payment, onAccount, credit } });
       if (byInvoice) {
-        const o = await owing(tx, partnerId, now);
+        const o = await owing(tx, partnerId, stripe.livemode, now);
         if (o.overdue > 0) throw conflict(`You have an overdue invoice of ${money(o.overdue, price.currency)}. Pay it first, or pay for this order by card.`);
         if (onAccount && o.owed > terms.credit_limit!) throw conflict(`This order would bring what you owe to ${money(o.owed, price.currency)}. Your limit is ${money(terms.credit_limit!, price.currency)}. Pay an invoice first, or pay for this order by card.`);
         const sent = onAccount || !due ? await issueLicences(tx, config, actor, made, { source: 'partner_terms' }, now) : null;
@@ -214,9 +214,9 @@ export async function addEntry(tx: Tx, actor: Actor, o: { id: string | null; par
   await tx`INSERT INTO partner_entries (id, partner_id, order_id, kind, currency, amount, reference, corrects, livemode, created_by) VALUES (${id}, ${o.partner_id}, ${o.id}, ${e.kind}, ${o.currency}, ${e.amount}, ${e.reference}, ${e.corrects ?? null}, ${o.livemode}, ${actor.label})`;
   return id;
 }
-/** What a reseller owes on its invoices, and how much of it is late. */
-export async function owing(db: Db, partnerId: string, now = new Date()): Promise<{ owed: number; overdue: number }> {
-  const [r] = await db<{ owed: number; overdue: number }[]>`SELECT coalesce(sum(owed), 0)::bigint AS owed, coalesce(sum(owed) FILTER (WHERE due_at < ${now}), 0)::bigint AS overdue FROM partner_order_balances WHERE partner_id = ${partnerId}`;
+/** What a reseller owes on its invoices, and how much of it is late. Test orders never count against live ones. */
+export async function owing(db: Db, partnerId: string, livemode: boolean, now = new Date()): Promise<{ owed: number; overdue: number }> {
+  const [r] = await db<{ owed: number; overdue: number }[]>`SELECT coalesce(sum(owed), 0)::bigint AS owed, coalesce(sum(owed) FILTER (WHERE due_at < ${now}), 0)::bigint AS overdue FROM partner_order_balances WHERE partner_id = ${partnerId} AND livemode = ${livemode}`;
   return { owed: Number(r!.owed), overdue: Number(r!.overdue) };
 }
 
@@ -316,7 +316,7 @@ const orderRows = (db: Db, partnerId: string, orderId: string | null) => db<Orde
     CASE WHEN p.status = 'refunded' OR k.refunded_at IS NOT NULL THEN 'refunded' WHEN p.status = 'partially_refunded' THEN 'part_refunded' WHEN p.status = 'disputed' THEN 'disputed' WHEN o.status = 'delivered' THEN 'delivered' WHEN o.status = 'cancelled' THEN 'cancelled' WHEN o.payment = 'terms' THEN 'invoiced'
       WHEN k.status = 'open' THEN 'to_pay' WHEN k.status = 'awaiting_payment' THEN 'paying' WHEN k.status = 'needs_review' THEN 'checking' ELSE 'not_paid' END AS state,
     coalesce((SELECT jsonb_agg(l.id ORDER BY l.id) FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id JOIN licenses l ON l.entitlement_id = e.id WHERE pl.purchase_id = o.purchase_id), '[]'::jsonb) AS licence_ids
-  FROM partner_orders o JOIN portal_users u ON u.id = o.placed_by LEFT JOIN checkouts k ON k.id = o.checkout_id LEFT JOIN purchases p ON p.id = o.purchase_id LEFT JOIN customer_invoices i ON i.partner_order_id = o.id LEFT JOIN partner_order_balances b ON b.order_id = o.id
+  FROM partner_orders o JOIN portal_users u ON u.id = o.placed_by LEFT JOIN checkouts k ON k.id = o.checkout_id LEFT JOIN purchases p ON p.id = o.purchase_id LEFT JOIN customer_invoices i ON i.kind <> 'refund' AND (i.partner_order_id = o.id OR i.purchase_id = o.purchase_id) LEFT JOIN partner_order_balances b ON b.order_id = o.id
   WHERE o.partner_id = ${partnerId} AND (${orderId}::text IS NULL OR o.id = ${orderId}) ORDER BY o.created_at DESC LIMIT 200`;
 
 export async function listOrders(db: Db, config: Config, actor: Actor, partnerId: string): Promise<OrderView[]> {

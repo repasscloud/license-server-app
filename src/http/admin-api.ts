@@ -193,7 +193,7 @@ adminApi.post('/customers/:id/members', mutation(201, (c, b) => customers.addMem
 adminApi.delete('/customers/:id/members/:userId', mutation(200, async (c) => (await customers.removeMember(c.get('deps').sql, actor(c), c.req.param('id')!, c.req.param('userId')!), { removed: true })));
 adminApi.post('/portal-users/:userId/reset-mfa', mutation(200, async (c, b) => (confirm(b, c.req.param('userId')!), await resetPortalTotp(c.get('deps').sql, actor(c), c.req.param('userId')!), { reset: true })));
 // --- partners --------------------------------------------------------------------------------
-adminApi.get('/partners', async (c) => c.json({ data: await partners.listPartners(c.get('deps').sql, actor(c)) }));
+adminApi.get('/partners', async (c) => c.json({ data: await partners.listPartners(c.get('deps').sql, actor(c), c.get('deps').stripe.livemode) }));
 adminApi.get('/partner-rates', async (c) => c.json({ data: await listRates(c.get('deps').sql, actor(c), c.req.query('partnerId') ?? null) }));
 adminApi.put('/partner-rates', mutation(200, (c, b) => setPartnerRate(c.get('deps').sql, actor(c), b)));
 adminApi.get('/partners/:id', async (c) => c.json(await partners.getPartner(c.get('deps').sql, actor(c), c.req.param('id'))));

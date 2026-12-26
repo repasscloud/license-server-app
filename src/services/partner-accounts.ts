@@ -99,7 +99,7 @@ export interface AccountSummary { currency: string; termsDays: number; creditLim
 async function summary(db: Db, partnerId: string, livemode: boolean): Promise<AccountSummary> {
   const [p] = await db<{ currency: string; terms_days: number; credit_limit: number | null }[]>`SELECT currency, terms_days, credit_limit FROM partners WHERE customer_id = ${partnerId}`;
   if (!p) throw notFound('Partner');
-  const o = await owing(db, partnerId);
+  const o = await owing(db, partnerId, livemode);
   return { currency: p.currency, termsDays: p.terms_days, creditLimit: p.credit_limit, ...o, available: p.credit_limit === null ? null : Math.max(0, p.credit_limit - o.owed), credit: await creditBalance(db, partnerId, livemode) };
 }
 
@@ -109,7 +109,7 @@ export async function accountSummary(db: Db, config: Config, actor: Actor, partn
   await requireMembership(db, actor, partnerId, BILLING);
   const unpaid = await db<{ id: string; organisation_name: string; product: string; owed: number; due_at: Date; overdue: boolean; invoice_id: string; number: number; livemode: boolean }[]>`
     SELECT o.id, o.organisation_name, o.snapshot->'offer'->>'name' AS product, b.owed, o.due_at, o.due_at < now() AS overdue, i.id AS invoice_id, i.number, i.livemode
-    FROM partner_order_balances b JOIN partner_orders o ON o.id = b.order_id JOIN customer_invoices i ON i.partner_order_id = o.id WHERE b.partner_id = ${partnerId} AND b.owed > 0 ORDER BY o.due_at LIMIT 200`;
+    FROM partner_order_balances b JOIN partner_orders o ON o.id = b.order_id JOIN customer_invoices i ON i.partner_order_id = o.id WHERE b.partner_id = ${partnerId} AND b.livemode = ${livemode} AND b.owed > 0 ORDER BY o.due_at LIMIT 200`;
   return { ...await summary(db, partnerId, livemode), howToPay: config.invoice.howToPay, unpaid: unpaid.map((u) => ({ ...u, invoiceNo: invoiceNumber(config, u.number, u.livemode) })) };
 }
 
@@ -117,6 +117,6 @@ export async function staffAccount(db: Db, actor: Actor, partnerId: string, live
   requirePermission(actor, 'partners:read');
   const entries = await db<{ id: string; order_id: string | null; kind: string; currency: string; amount: number; reference: string; created_by: string; created_at: Date; corrected: boolean; product: string | null }[]>`
     SELECT e.id, e.order_id, e.kind, e.currency, e.amount, e.reference, e.created_by, e.created_at, EXISTS (SELECT 1 FROM partner_entries x WHERE x.corrects = e.id) AS corrected, o.snapshot->'offer'->>'name' AS product
-    FROM partner_entries e LEFT JOIN partner_orders o ON o.id = e.order_id WHERE e.partner_id = ${partnerId} ORDER BY e.created_at DESC, e.id DESC LIMIT 200`;
+    FROM partner_entries e LEFT JOIN partner_orders o ON o.id = e.order_id WHERE e.partner_id = ${partnerId} AND e.livemode = ${livemode} ORDER BY e.created_at DESC, e.id DESC LIMIT 200`;
   return { ...await summary(db, partnerId, livemode), entries: [...entries], returns: await waitingReturns(db, partnerId) };
 }

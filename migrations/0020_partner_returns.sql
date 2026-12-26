@@ -34,7 +34,7 @@ ALTER TABLE partner_entries ALTER COLUMN order_id DROP NOT NULL, DROP CONSTRAINT
 CREATE UNIQUE INDEX partner_entries_one_credit ON partner_entries (order_id) WHERE kind = 'credit_added';
 
 CREATE OR REPLACE VIEW partner_order_balances AS
-  SELECT o.id AS order_id, o.partner_id, o.currency, o.due_at,
+  SELECT o.id AS order_id, o.partner_id, o.livemode, o.currency, o.due_at,
     o.total - o.credit - coalesce((SELECT sum(e.amount) FROM partner_entries e WHERE e.order_id = o.id AND e.kind <> 'credit_added'), 0)::bigint AS owed
   FROM partner_orders o WHERE o.payment = 'terms';
 

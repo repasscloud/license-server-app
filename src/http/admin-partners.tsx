@@ -34,7 +34,7 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
   const db = (c: Ctx) => c.get('deps').sql;
 
   ui.get('/partners', async (c) => {
-    const rows = await partners.listPartners(db(c), c.get('actor'));
+    const rows = await partners.listPartners(db(c), c.get('actor'), c.get('deps').stripe.livemode);
     return render(c, { title: 'Partners', body: <>
       <div class="page-head"><h1>Partners</h1><p><a class="button secondary" href="/admin/partners/rates">Rates</a> <a class="button secondary" href="/admin/partners/agreements">Agreements</a></p></div>
       {c.get('deps').config.partnersEnabled ? null : <p class="card">The partner programme is switched off here. Partners cannot apply or sign in to a workspace until <code>PARTNERS_ENABLED</code> is <code>true</code>.</p>}
