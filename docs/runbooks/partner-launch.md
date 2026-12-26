@@ -33,6 +33,7 @@ Staging has the switch on. With Stripe test cards and your own mailboxes:
 | Order above the limit | Refused |
 | Return one order | The licence ends. The amount comes off what is owed, or goes back to the card |
 | Buy through a referral link, then refund it in Stripe | Commission waits, then disappears |
+| Renew a subscription in Stripe (a test clock), before and after the customer moves it to another partner | Each renewal pays the partner that has it then. Earlier commission stays |
 | Let a payment page that uses credit expire | The credit is back at once. A payment that still arrives waits under **Payments on hold** |
 | End the reseller | Every licence still downloads. The reseller can only see what it owes |
 | Install a supplied Custodia licence without a network | It works |
