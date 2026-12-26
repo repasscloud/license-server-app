@@ -13,8 +13,8 @@ import * as licensing from '../../src/services/licensing.ts';
 import * as orgs from '../../src/services/organisations.ts';
 import { freshDatabase } from '../helpers/db.ts';
 import { makeOffer, seedProduct, seedServerProduct, superActor, testConfig } from '../helpers/fixtures.ts';
-import { Client, httpEnv } from '../helpers/http.ts';
-import { approvedPartner, lastEmail, organisation, person, supply } from '../helpers/partners.ts';
+import { httpEnv } from '../helpers/http.ts';
+import { approvedPartner, lastEmail, organisation, person, signIn as portalSignIn, supply } from '../helpers/partners.ts';
 
 let sql: Sql, drop: () => Promise<void>, config: Config, env: Env;
 let head: Actor, a: Actor, b: Actor, stranger: Actor;
@@ -26,7 +26,7 @@ beforeAll(async () => {
   let url: string;
   ({ sql, drop, url } = await freshDatabase());
   const t = testConfig({ PARTNERS_ENABLED: 'true' });
-  config = t.config; env = httpEnv(url, t.env);
+  config = t.config; env = httpEnv(url, { ...t.env, MAIL_TRANSPORT: 'disabled' });
   const s = superActor();
   const p = await seedServerProduct(sql, config, s), d = await seedProduct(sql, config, s);
   await makeOffer(sql, s, 'srv', [{ editionPolicyId: p.editions.business, termType: 'perpetual', concurrentUsersPerUnit: 5 }]);
@@ -144,14 +144,7 @@ describe('asking for more', () => {
 });
 
 describe('the portal', () => {
-  async function signIn(email: string) {
-    const c = new Client(env);
-    const csrf = await c.csrfFrom('/portal/login');
-    await c.request('/portal/login', { method: 'POST', form: { _csrf: csrf, email } });
-    const link = new URL((await lastEmail(sql, config, 'customer_login'))!.vars.loginUrl!);
-    const res = await c.request('/portal/auth/verify', { method: 'POST', form: { _csrf: await c.csrfFrom(link.pathname + link.search), token: link.searchParams.get('token')! } });
-    return { c, to: res.headers.get('location') };
-  }
+  const signIn = (email: string) => portalSignIn(env, sql, config, email);
 
   it('a disabled customer cannot use an old link to a licence, an invoice or its members', async () => {
     const { c } = await signIn(head.label);

@@ -183,16 +183,19 @@ export async function listCustomers(db: Db, opts: { search?: string; limit?: num
 }
 
 /** Entitlements with licence/activation summary for one customer. Used by portal and admin. */
-export async function listCustomerEntitlements(db: Db, customerId: string) {
+/** `partnerId` narrows the list to what that partner may see, with its level for each licence. */
+export async function listCustomerEntitlements(db: Db, customerId: string, opts: { partnerId?: string } = {}) {
   return db<{
     entitlement_id: string; license_id: string; product_slug: string; product_name: string; major_version: number; edition: string; edition_name: string;
     activation_model: string; term_type: string; expires_at: Date | null; seats: number | null; status: string; review_required: boolean;
     active_activations: number; subscription_id: string | null; current_issued_at: Date | null; key_hint: string | null; key_revealable: boolean; created_at: Date;
     concurrent_users: number | 'unlimited' | null; organisation_name: string | null; install_instructions: string; replaced_by_license_id: string | null;
+    supplied_by: string | null; supplier_name: string | null; supplier_support_email: string | null; unit_id: string | null; unit_name: string | null; access_level: number;
   }[]>`
     SELECT e.id AS entitlement_id, l.id AS license_id, p.slug AS product_slug, p.name AS product_name, m.major_version, ed.wire_id AS edition, ep.display_name AS edition_name,
       ep.activation_model, e.term_type, e.expires_at, e.seats, e.status, e.review_required, e.subscription_id, l.current_issued_at, e.created_at,
       ps.snapshot->'concurrentUsers' AS concurrent_users, e.organisation_name, m.install_instructions,
+      e.supplied_by, coalesce(sc.organisation_name, sc.display_name) AS supplier_name, sp.support_email AS supplier_support_email, e.unit_id, un.name AS unit_name, ${opts.partnerId ? db`pa.level` : db`0`} AS access_level,
       (SELECT nl.id FROM entitlements ne JOIN licenses nl ON nl.entitlement_id = ne.id WHERE ne.replaces_license_id = l.id) AS replaced_by_license_id,
       (SELECT count(*)::int FROM activations a WHERE a.license_id = l.id AND a.status = 'active') AS active_activations,
       (SELECT k.key_hint FROM activation_keys k WHERE k.license_id = l.id AND k.status = 'active') AS key_hint,
@@ -200,5 +203,7 @@ export async function listCustomerEntitlements(db: Db, customerId: string) {
     FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id JOIN entitlement_policy_snapshots ps ON ps.id = e.policy_snapshot_id
     JOIN product_majors m ON m.id = e.product_major_id JOIN products p ON p.id = m.product_id
     JOIN product_edition_policies ep ON ep.id = e.edition_policy_id JOIN edition_definitions ed ON ed.id = ep.edition_id
+    LEFT JOIN partners sp ON sp.customer_id = e.supplied_by LEFT JOIN customers sc ON sc.id = e.supplied_by LEFT JOIN organisation_units un ON un.id = e.unit_id
+    ${opts.partnerId ? db`JOIN partner_licence_access pa ON pa.entitlement_id = e.id AND pa.partner_id = ${opts.partnerId}` : db``}
     WHERE e.customer_id = ${customerId} ORDER BY e.created_at DESC`;
 }

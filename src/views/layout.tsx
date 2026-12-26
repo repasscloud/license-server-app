@@ -12,7 +12,7 @@ const ADMIN_NAV: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string,
   ['System', [['/admin/billing', 'Payments', 'webhooks:read'], ['/admin/email', 'Email', 'email:read'], ['/admin/keys', 'Signing keys', 'signing_keys:read_public'], ['/admin/access', 'Access'], ['/admin/audit', 'Audit', 'audit:read']]],
 ];
 
-export const Layout: FC<{ title: string; controls?: Child; indexable?: boolean; description?: string; canonical?: string; image?: string; realm: 'admin' | 'customer' | 'public'; who?: string | null; csrf?: string; can?: (permission: Permission) => boolean; flash?: { kind: 'ok' | 'err'; text: string } | null; children?: Child }> = (p) => (
+export const Layout: FC<{ title: string; controls?: Child; indexable?: boolean; description?: string; canonical?: string; image?: string; realm: 'admin' | 'customer' | 'public'; who?: string | null; csrf?: string; can?: (permission: Permission) => boolean; workspaces?: { partners: { partnerId: string; name: string }[]; enabled: boolean } | undefined; flash?: { kind: 'ok' | 'err'; text: string } | null; children?: Child }> = (p) => (
   <html lang="en">
     <head>
       <meta charset="utf-8" />
@@ -37,7 +37,7 @@ export const Layout: FC<{ title: string; controls?: Child; indexable?: boolean; 
               return mine.length ? <div class="nav-group"><span>{group}</span>{mine.map(([href, label]) => <a href={href}>{label}</a>)}</div> : null; })}
           </nav>
         ) : null}
-        {p.realm === 'customer' && p.who ? (<nav aria-label="Portal"><a href="/portal">My licences</a><a href="/store">Store</a></nav>) : null}
+        {p.realm === 'customer' && p.who ? (<nav aria-label="Portal"><a href="/portal">My licences</a>{p.workspaces?.enabled ? <a href="/portal/access">Partners and access</a> : null}{p.workspaces?.partners.map((w) => <a href={`/portal/partner/${w.partnerId}`}>{w.name} (partner)</a>)}<a href="/store">Store</a></nav>) : null}
         {p.realm === 'public' ? (<nav aria-label="Site"><a href="/store">Software</a><a href="/portal">Manage my licences</a></nav>) : null}
         {p.controls}
         <div class="account-controls">

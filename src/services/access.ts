@@ -16,6 +16,7 @@ export type LicenceUse = keyof typeof NEEDS;
 const CUSTOMER_ROLES: Record<LicenceUse, readonly Role[]> = { view: ['owner', 'admin', 'billing', 'member'], download: ['owner', 'admin', 'billing', 'member'], release: MANAGERS, keys: MANAGERS };
 /** The most each partner role can use of what its organisation may do. */
 const PARTNER_CAP: Record<Role, number> = { owner: 3, admin: 3, member: 2, billing: 1 };
+export const partnerCap = (role: Role) => PARTNER_CAP[role];
 const FRESH_MFA_MS = 15 * 60_000;
 
 /** Partner features are off in production until they are launched (ADR-0007). */
