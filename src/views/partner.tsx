@@ -7,6 +7,8 @@ import { KIND_TEXT, type PartnerKind } from '../services/access.ts';
 import type { partnerAgreement } from '../services/partners.ts';
 import type { myInvitations } from '../services/organisations.ts';
 import type { AccessOverview, partnerCustomer, partnerCustomers } from '../services/workspaces.ts';
+import { money } from '../lib/money.ts';
+import { percent, type PartnerPrice } from '../services/partner-rates.ts';
 import { AgreementText } from './agreement.tsx';
 import { Csrf } from './layout.tsx';
 import { LicenceCard, type PortalDevice } from './portal.tsx';
@@ -24,7 +26,7 @@ type Lists = Awaited<ReturnType<typeof partnerCustomers>>;
 export const PartnerHome = ({ w, customers, invitations, csrf }: { w: { id: string; name: string; kind: PartnerKind; role: string }; csrf: string } & Lists) => {
   const manage = w.role === 'owner' || w.role === 'admin';
   return <>
-    <div class="page-head"><div><h1>{w.name}</h1><p class="muted">{KIND_TEXT[w.kind]} · <a href={`/portal/partner/${w.id}/agreement`}>Agreement</a></p></div></div>
+    <div class="page-head"><div><h1>{w.name}</h1><p class="muted">{KIND_TEXT[w.kind]} · <a href={`/portal/partner/${w.id}/prices`}>{w.kind === 'reseller' ? 'Your prices' : 'Your commission'}</a> · <a href={`/portal/partner/${w.id}/agreement`}>Agreement</a></p></div></div>
     <section class="card"><h2>Customers</h2>
       {customers.length ? <div class="table-wrap"><table><thead><tr><th>Customer</th><th>Licences you can see</th><th>Since</th></tr></thead><tbody>
         {customers.map((c) => <tr><td><a href={`/portal/partner/${w.id}/customers/${c.customer_id}`}>{c.name}</a>{c.waiting ? <span class="muted"> · request waiting</span> : null}</td><td>{c.licences}</td><td class="nowrap">{longDate(c.since)}</td></tr>)}
@@ -154,3 +156,11 @@ export const AgreementPage = ({ a, partnerId, csrf }: { a: AgreementView; partne
       : <p class="card">An owner or administrator of {a.name} needs to accept this before your team can continue.</p>}
   </>;
 };
+
+export const PricesPage = ({ partnerId, kind, currency, prices }: { partnerId: string; kind: PartnerKind; currency: string; prices: PartnerPrice[] }) => <>
+  <p><a href={`/portal/partner/${partnerId}`}>← Workspace</a></p><h1>{kind === 'reseller' ? 'Your prices' : 'Your commission'}</h1>
+  <p class="muted">{kind === 'reseller' ? 'These prices are confidential. You decide what your customers pay you.' : 'You earn this when a customer buys through you and keeps the licence. Rates are confidential.'} In {currency.toUpperCase()}{prices.some((p) => p.taxRateBps) ? `, before ${prices.find((p) => p.taxRateBps)!.taxLabel}` : ''}.</p>
+  {prices.length ? <div class="table-wrap"><table><thead><tr><th>Licence</th><th>Published price</th><th>{kind === 'reseller' ? 'Discount' : 'Rate'}</th><th>{kind === 'reseller' ? 'You pay' : 'You earn'}</th></tr></thead><tbody>
+    {prices.map((p) => <tr><td>{p.name}</td><td class="nowrap">{money(p.unitAmount, currency)}{p.billing === 'recurring' ? ' (subscription, first payment)' : ''}</td><td>{percent(p.rateBps)}</td><td class="nowrap"><strong>{money(p.partnerAmount, currency)}</strong></td></tr>)}
+  </tbody></table></div> : <p>We have not set your rates yet. We will do this soon.</p>}
+</>;

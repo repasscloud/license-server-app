@@ -5,6 +5,8 @@ import type { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
 import { longDate } from '../lib/dates.ts';
 import { KIND_TEXT, type PartnerKind } from '../services/access.ts';
+import { listProducts } from '../services/catalogue.ts';
+import { listRates, percent, RATE_RANGE, setPartnerRate } from '../services/partner-rates.ts';
 import * as partners from '../services/partners.ts';
 import { AgreementText } from '../views/agreement.tsx';
 import { Fact, Facts, Id } from '../views/console.tsx';
@@ -27,12 +29,31 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
   ui.get('/partners', async (c) => {
     const rows = await partners.listPartners(db(c), c.get('actor'));
     return render(c, { title: 'Partners', body: <>
-      <div class="page-head"><h1>Partners</h1><a class="button secondary" href="/admin/partners/agreements">Agreements</a></div>
+      <div class="page-head"><h1>Partners</h1><p><a class="button secondary" href="/admin/partners/rates">Rates</a> <a class="button secondary" href="/admin/partners/agreements">Agreements</a></p></div>
       {c.get('deps').config.partnersEnabled ? null : <p class="card">The partner programme is switched off here. Partners cannot apply or sign in to a workspace until <code>PARTNERS_ENABLED</code> is <code>true</code>.</p>}
       {rows.length ? <div class="table-wrap"><table><thead><tr><th>Partner</th><th>Kind</th><th>Status</th><th>Agreement</th><th>Customers</th><th>Applied</th></tr></thead><tbody>
         {rows.map((r) => <tr><td><a href={`/admin/partners/${r.customer_id}`}>{r.name}</a></td><td>{KIND_TEXT[r.kind]}</td><td><Badge v={r.status} /></td><td>{r.status !== 'approved' ? '—' : r.accepted ? 'Accepted' : 'Waiting for them'}</td><td>{r.customers}</td><td class="nowrap">{fmt(r.created_at)}</td></tr>)}
       </tbody></table></div> : <p>No applications yet.</p>}</> });
   });
+
+  /** One box for each product and kind. Empty removes the rate. */
+  const rateTable = async (c: Ctx, kinds: [PartnerKind, string][], partnerId: string | null) => {
+    const [products, rates, usual] = [await listProducts(db(c), { status: undefined, search: undefined, limit: 200, offset: 0 }), await listRates(db(c), c.get('actor'), partnerId), partnerId ? await listRates(db(c), c.get('actor')) : []];
+    const edit = can(c, 'partners:manage');
+    return <div class="table-wrap"><table><thead><tr><th>Product</th>{kinds.map(([k, t]) => <th>{t}<br /><small>{percent(RATE_RANGE[k][0])} to {percent(RATE_RANGE[k][1])} {k === 'reseller' ? 'off' : 'commission'}</small></th>)}</tr></thead><tbody>
+      {products.map((p) => <tr><td>{p.name}</td>{kinds.map(([k, t]) => { const r = rates.find((x) => x.product_id === p.id && x.kind === k); const u = usual.find((x) => x.product_id === p.id && x.kind === k);
+        return <td>{edit ? <form class="inline" method="post" action="/admin/partners/rates"><Csrf token={c.get('csrf')} /><input type="hidden" name="kind" value={k} /><input type="hidden" name="productId" value={p.id} />{partnerId ? <input type="hidden" name="partnerId" value={partnerId} /> : null}
+          <input name="percent" type="number" step="0.01" min={RATE_RANGE[k][0] / 100} max={RATE_RANGE[k][1] / 100} value={r ? String(r.rate_bps / 100) : ''} placeholder={u ? `${u.rate_bps / 100} (usual)` : 'None'} aria-label={`${t} rate for ${p.name}, percent`} /><button class="secondary" type="submit">Save</button></form> : r ? percent(r.rate_bps) : u ? `${percent(u.rate_bps)} (usual)` : 'None'}</td>; })}</tr>)}
+    </tbody></table></div>;
+  };
+  ui.get('/partners/rates', async (c) => render(c, { title: 'Partner rates', body: <>
+    <p><a href="/admin/partners">← Partners</a></p><h1>Partner rates</h1>
+    <p>These are the usual rates for each kind of partner. You can give one partner its own rate on its page. A product without a rate is not offered to those partners. Changes apply to new orders only.</p>
+    {await rateTable(c, KINDS, null)}</> }));
+  ui.post('/partners/rates', action(async (c, f) => {
+    await setPartnerRate(db(c), c.get('actor'), { kind: f.kind, productId: f.productId, partnerId: strOrNull(f.partnerId), percent: strOrNull(f.percent) === null ? null : Number(f.percent) });
+    return back(c, strOrNull(f.partnerId) ? `/admin/partners/${f.partnerId}` : '/admin/partners/rates', 'Rate saved');
+  }));
 
   ui.get('/partners/agreements', async (c) => {
     const rows = await partners.listAgreements(db(c), c.get('actor'));
@@ -73,8 +94,9 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
       {can(c, 'partners:manage') && choices.length ? <form class="card" method="post" action={`/admin/partners/${p.customer_id}/decision`}><Csrf token={c.get('csrf')} /><h2>Decide</h2>
         <label for="reason">Reason (kept in the audit log, not sent to them)</label><input id="reason" name="reason" required minlength={3} maxlength={500} />
         {choices.map(([v, t]) => <button type="submit" name="decision" value={v} class={v === 'reject' || v === 'suspend' ? 'secondary' : ''}>{t}</button>)}</form> : null}
-      {can(c, 'partners:manage') ? <details class="card"><summary>Change kind or support email</summary><form method="post" action={`/admin/partners/${p.customer_id}`}><Csrf token={c.get('csrf')} />
-        <div class="row"><div><label for="kind">Kind (they must accept that agreement)</label><select id="kind" name="kind">{KINDS.map(([k, t]) => <option value={k} selected={k === p.kind}>{t}</option>)}</select></div><div><label for="se">Support email</label><input id="se" name="supportEmail" type="email" value={p.support_email ?? ''} /></div></div><button type="submit">Save</button></form></details> : null}
+      {can(c, 'partners:manage') ? <details class="card"><summary>Change kind, currency or support email</summary><form method="post" action={`/admin/partners/${p.customer_id}`}><Csrf token={c.get('csrf')} />
+        <div class="row"><div><label for="kind">Kind (they must accept that agreement)</label><select id="kind" name="kind">{KINDS.map(([k, t]) => <option value={k} selected={k === p.kind}>{t}</option>)}</select></div><div><label for="se">Support email</label><input id="se" name="supportEmail" type="email" value={p.support_email ?? ''} /></div><div><label for="cu">Currency</label><input id="cu" name="currency" value={p.currency.toUpperCase()} pattern="[A-Za-z]{3}" maxlength={3} required /></div></div><button type="submit">Save</button></form></details> : null}
+      {p.status === 'applied' || p.status === 'rejected' ? null : <><h2>Rates for this partner</h2><p class="muted">Leave a box empty to use the usual rate.</p>{await rateTable(c, KINDS.filter(([k]) => k === p.kind), p.customer_id)}</>}
       <h2>Agreements accepted</h2>
       {p.acceptances.length ? <div class="table-wrap"><table><thead><tr><th>Agreement</th><th>Accepted by</th><th>When</th></tr></thead><tbody>{p.acceptances.map((a) => <tr><td>{a.title}, version {a.version}</td><td>{a.accepted_name}<br />{a.accepted_email}</td><td class="nowrap">{fmt(a.accepted_at)}</td></tr>)}</tbody></table></div> : <p>None yet.</p>}
       <h2>Customers</h2>
@@ -82,7 +104,7 @@ export function partnerAdmin(ui: Hono<AppEnv>, { render, action, back, can }: Ad
     </> });
   }));
   ui.post('/partners/:id', action(async (c, f) => {
-    await partners.updatePartner(db(c), c.get('actor'), c.req.param('id')!, { kind: f.kind, ...(strOrNull(f.supportEmail) ? { supportEmail: f.supportEmail } : {}) });
+    await partners.updatePartner(db(c), c.get('actor'), c.req.param('id')!, { kind: f.kind, ...(strOrNull(f.currency) ? { currency: f.currency } : {}), ...(strOrNull(f.supportEmail) ? { supportEmail: f.supportEmail } : {}) });
     return back(c, `/admin/partners/${c.req.param('id')}`, 'Saved');
   }));
   ui.post('/partners/:id/decision', action(async (c, f) => {

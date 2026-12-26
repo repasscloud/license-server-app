@@ -78,16 +78,16 @@ export async function decidePartner(sql: Sql, config: Config, actor: Actor, part
   });
 }
 
-export const PartnerUpdate = z.object({ kind: kind.optional(), supportEmail: email.optional() }).strict();
+export const PartnerUpdate = z.object({ kind: kind.optional(), supportEmail: email.optional(), currency: z.string().regex(/^[A-Za-z]{3}$/).transform((s) => s.toLowerCase()).optional() }).strict();
 /** Staff may correct the support address or move a partner to another kind, which has its own agreement to accept. */
 export async function updatePartner(sql: Sql, actor: Actor, partnerId: string, raw: unknown): Promise<void> {
   requireHighRisk(actor, 'partners:manage');
   const input = PartnerUpdate.parse(raw);
   await sql.begin(async (tx) => {
-    const [p] = await tx<{ kind: string; support_email: string | null }[]>`SELECT kind, support_email FROM partners WHERE customer_id = ${partnerId} FOR UPDATE`;
+    const [p] = await tx<{ kind: string; support_email: string | null; currency: string }[]>`SELECT kind, support_email, currency FROM partners WHERE customer_id = ${partnerId} FOR UPDATE`;
     if (!p) throw notFound('Partner');
-    await tx`UPDATE partners SET kind = ${input.kind ?? p.kind}, support_email = ${input.supportEmail ?? p.support_email} WHERE customer_id = ${partnerId}`;
-    await audit(tx, actor, { action: 'partner.updated', resourceType: 'partner', resourceId: partnerId, detail: { kindFrom: p.kind, kindTo: input.kind ?? p.kind, supportEmailChanged: !!input.supportEmail && input.supportEmail !== p.support_email } });
+    await tx`UPDATE partners SET kind = ${input.kind ?? p.kind}, support_email = ${input.supportEmail ?? p.support_email}, currency = ${input.currency ?? p.currency} WHERE customer_id = ${partnerId}`;
+    await audit(tx, actor, { action: 'partner.updated', resourceType: 'partner', resourceId: partnerId, detail: { kindFrom: p.kind, kindTo: input.kind ?? p.kind, currencyFrom: p.currency, currencyTo: input.currency ?? p.currency, supportEmailChanged: !!input.supportEmail && input.supportEmail !== p.support_email } });
   });
 }
 
@@ -102,8 +102,8 @@ export async function listPartners(db: Db, actor: Actor) {
 
 export async function getPartner(db: Db, actor: Actor, partnerId: string) {
   requirePermission(actor, 'partners:read');
-  const [p] = await db<{ customer_id: string; name: string; kind: PartnerKind; status: Status; support_email: string | null; website: string | null; about: string | null; tax_id: string | null; country: string | null; applied_by: string | null; decision_reason: string | null; created_at: Date }[]>`
-    SELECT p.customer_id, coalesce(c.organisation_name, c.display_name) AS name, p.kind, p.status, p.support_email, p.website, p.about, c.tax_id, c.country, u.email AS applied_by, p.decision_reason, p.created_at
+  const [p] = await db<{ customer_id: string; name: string; kind: PartnerKind; status: Status; support_email: string | null; website: string | null; about: string | null; tax_id: string | null; country: string | null; applied_by: string | null; decision_reason: string | null; created_at: Date; currency: string }[]>`
+    SELECT p.currency, p.customer_id, coalesce(c.organisation_name, c.display_name) AS name, p.kind, p.status, p.support_email, p.website, p.about, c.tax_id, c.country, u.email AS applied_by, p.decision_reason, p.created_at
     FROM partners p JOIN customers c ON c.id = p.customer_id LEFT JOIN portal_users u ON u.id = p.applied_by WHERE p.customer_id = ${partnerId}`;
   if (!p) throw notFound('Partner');
   const acceptances = await db<{ kind: string; version: number; title: string; accepted_email: string; accepted_name: string; accepted_at: Date }[]>`
