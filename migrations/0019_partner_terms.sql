@@ -24,15 +24,14 @@ CREATE TABLE partner_entries (
   currency    currency_code NOT NULL,
   amount      bigint NOT NULL,                          -- in minor units; what it takes off the order, or adds to the credit
   reference   text NOT NULL CHECK (length(reference) BETWEEN 1 AND 200),
+  corrects    text UNIQUE REFERENCES partner_entries(id),   -- the payment this takes back, once
   created_by  text NOT NULL,
   created_at  timestamptz NOT NULL DEFAULT now(),
-  CHECK (CASE WHEN kind = 'correction' THEN amount < 0 ELSE amount > 0 END),
+  CHECK (CASE WHEN kind = 'correction' THEN amount < 0 AND corrects IS NOT NULL ELSE amount > 0 AND corrects IS NULL END),
   CHECK (order_id IS NOT NULL OR kind = 'credit_added')
 );
 CREATE INDEX partner_entries_order ON partner_entries (order_id);
 CREATE INDEX partner_entries_partner ON partner_entries (partner_id, created_at DESC);
--- One bank reference pays one order once, so recording it twice is caught.
-CREATE UNIQUE INDEX partner_entries_reference ON partner_entries (order_id, kind, lower(reference)) WHERE kind IN ('payment', 'correction');
 CREATE TRIGGER partner_entries_append_only BEFORE UPDATE OR DELETE ON partner_entries FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
 
 -- The one definition of what is still owed on an invoiced order.
