@@ -58,15 +58,27 @@ export async function renewedFrom(tx: Tx, customerId: string, productIds: string
   return e?.renewal_by ?? null;
 }
 
-/** What a partner earns when a licence that it manages is renewed: its own rate today. Null, and in the audit history, when it may not earn. */
-export async function renewalReferral(tx: Tx, actor: Actor, partnerId: string, customerId: string, offerId: string): Promise<Referral | null> {
+/** Who managed the renewals of these licences at a moment in the past: the first later move says who had them before it. */
+export async function renewalManagersAt(tx: Tx, entitlementIds: string[], at: Date): Promise<(string | null)[]> {
+  const rows = await tx<{ manager: string | null }[]>`
+    SELECT DISTINCT CASE WHEN h.id IS NULL THEN e.renewal_by ELSE h.from_partner END AS manager FROM entitlements e
+    LEFT JOIN LATERAL (SELECT id, from_partner FROM licence_handovers WHERE entitlement_id = e.id AND duty = 'renewals' AND created_at > ${at} ORDER BY created_at, id LIMIT 1) h ON true
+    WHERE e.id IN (SELECT jsonb_array_elements_text(${tx.json(entitlementIds)}::jsonb))`;
+  return rows.map((r) => r.manager);
+}
+
+/** What a partner earns when a licence that it manages is renewed: its own rate, now or when a payment that we handle late was made.
+ * Null, and in the audit history, when it may not earn. */
+export async function renewalReferral(tx: Tx, actor: Actor, partnerId: string, customerId: string, offerId: string, at: Date | null = null): Promise<Referral | null> {
   const [p] = await tx<{ kind: PartnerKind; status: string; own: boolean }[]>`
-    SELECT p.kind, CASE WHEN c.status = 'active' THEN p.status ELSE c.status END AS status,
+    SELECT coalesce((SELECT a.detail->>'kindFrom' FROM audit_events a WHERE a.resource_type = 'partner' AND a.resource_id = p.customer_id AND a.occurred_at > ${at} AND a.action = 'partner.updated' ORDER BY a.occurred_at, a.id LIMIT 1), p.kind) AS kind,
+      CASE WHEN c.status = 'active' THEN coalesce((SELECT a.detail->>'from' FROM audit_events a WHERE a.resource_type = 'partner' AND a.resource_id = p.customer_id AND a.occurred_at > ${at}
+        AND a.action IN ('partner.approve', 'partner.reject', 'partner.suspend', 'partner.reinstate', 'partner.terminate') ORDER BY a.occurred_at, a.id LIMIT 1), p.status) ELSE c.status END AS status,
       p.customer_id = ${customerId} OR EXISTS (SELECT 1 FROM customer_members m JOIN portal_users u ON u.id = m.portal_user_id JOIN customers x ON x.id = ${customerId} WHERE m.customer_id = p.customer_id AND u.email = x.billing_email) AS own
     FROM partners p JOIN customers c ON c.id = p.customer_id WHERE p.customer_id = ${partnerId}`;
   // A reseller earns its margin on its own orders, not commission on what a customer pays us.
   if (p!.kind === 'reseller') return null;
-  const rateBps = p!.status === 'approved' && !p!.own ? await rateForOffer(tx, { id: partnerId, kind: p!.kind }, offerId) : null;
+  const rateBps = p!.status === 'approved' && !p!.own ? await rateForOffer(tx, { id: partnerId, kind: p!.kind }, offerId, at) : null;
   if (rateBps !== null) return { partnerId, rateBps };
   await audit(tx, actor, { action: 'commission.renewal_not_due', resourceType: 'partner', resourceId: partnerId, detail: { customerId, offerId, reason: p!.own ? 'own purchase' : p!.status !== 'approved' ? `partner ${p!.status}` : 'no rate' } });
   return null;

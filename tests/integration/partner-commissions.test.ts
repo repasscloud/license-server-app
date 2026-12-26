@@ -316,6 +316,46 @@ describe('renewals', () => {
     await sale(undefined, hana.label, 'yearly');
     expect((await theirs()).totals).toMatchObject([{ earned: 25000 }]);
   });
+  it('a code that earns nothing still decides', async () => {
+    await first('yearly'); await move(B); await endedAgo(2);
+    const theirCode = (await theirs()).code!; // B would otherwise earn on this as the renewing partner
+    await sql`UPDATE customers SET billing_email = ${bo.label} WHERE id = ${B}`;
+    await sql`INSERT INTO customer_members (customer_id, portal_user_id, role) VALUES (${B}, ${hana.id}, 'member')`; // its own purchase
+    await sql`UPDATE entitlements SET renewal_by = ${R} WHERE customer_id = ${health}`;
+    await sale(theirCode, hana.label, 'yearly');
+    expect((await mine(later())).totals).toMatchObject([{ earned: CUT }]);
+    expect((await licences()).at(-1)).toMatchObject({ renewal_by: null });
+  });
+  it('a refund or dispute that arrives before its renewal waits for it', async () => {
+    await first('auto');
+    const charged = async () => { const inv = Object.assign(fake.renewSubscription(await subId()), { amount_paid: 110000, amount_due: 110000, total: 110000, total_taxes: [{ amount: 10000 }] }); Object.assign(fake.charges.get(`ch_for_${inv._payment_intent}`)!, { amount: 110000 }); return inv; };
+    const again = async () => { await sql`UPDATE outbox_jobs SET run_after = now() WHERE status NOT IN ('done')`; await drainJobs({ sql, config, stripe, mail: new DisabledTransport(), log: () => {} }, 10); };
+    const a = await charged();
+    await refund(a._payment_intent, 110000);
+    await hook('invoice.paid', a); await again();
+    expect((await mine(later())).totals).toMatchObject([{ earned: 10000 }]);
+    await sql`UPDATE entitlements SET status = 'active' WHERE customer_id = ${health}`;
+    const b = await charged(), d = { id: `dp_${b.id}`, amount: 110000, charge: `ch_for_${b._payment_intent}`, payment_intent: b._payment_intent, status: 'needs_response', reason: 'general', evidence_details: null };
+    fake.disputes.set(d.id, d); await hook('charge.dispute.created', d);
+    await hook('invoice.paid', b); await again();
+    expect((await mine(later())).totals).toMatchObject([{ earned: 10000 }]);
+  });
+  it('a renewal handled late pays whoever managed it when it was paid, at that rate', async () => {
+    await first('auto');
+    const inv = Object.assign(fake.renewSubscription(await subId()), { amount_paid: 110000, amount_due: 110000, total: 110000, total_taxes: [{ amount: 10000 }] });
+    const paid = Math.floor(Date.now() / 1000); inv.status_transitions.paid_at = paid;
+    await new Promise((r) => setTimeout(r, 1100));
+    await move(B); await move('direct', 'renewals'); await move(B, 'renewals');
+    await setPartnerRate(sql, admin, { kind: 'referral', productId: auto, percent: 15 });
+    await decidePartner(sql, config, admin, R, { decision: 'suspend', reason: 'Later' });
+    try { await hook('invoice.paid', inv); } finally {
+      await decidePartner(sql, config, admin, R, { decision: 'reinstate', reason: 'Later' });
+      await setPartnerRate(sql, admin, { kind: 'referral', productId: auto, percent: 10 });
+    }
+    expect((await theirs()).totals).toEqual([]);
+    expect((await mine(later())).totals).toMatchObject([{ earned: 20000 }]);
+    expect((await mine()).sales[0]!.earned_at.getTime()).toBeLessThan((paid + 1) * 1000 + 7 * 86_400_000);
+  });
   it('a suspended partner earns nothing on a renewal, which is on record; a reseller never does', async () => {
     await first('auto'); await move(B);
     await decidePartner(sql, config, admin, B, { decision: 'suspend', reason: 'Checking' });
