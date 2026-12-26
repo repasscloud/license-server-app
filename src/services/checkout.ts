@@ -56,6 +56,8 @@ export interface CheckoutSnapshot {
   partnerOrder?: { id: string };
   /** The referral or sales partner that earns commission on this order, with its rate at this moment (commissions.ts). */
   referral?: Referral;
+  /** A partner code was given, also when it earns nothing. Then no other partner earns on this order. */
+  codeGiven?: true;
   components: Array<{ componentId: string; policy: ReturnType<typeof computeEffectivePolicy> }>;
 }
 
@@ -127,7 +129,8 @@ export async function createCheckout(sql: Sql, config: Config, stripe: StripeCli
     components.push({ componentId: c.componentId, policy });
   }
   // Before any earlier order is closed, so a mistyped code changes nothing.
-  const referral = input.partnerCode && config.partnersEnabled && price.unit_amount > 0 ? await referralFor(sql, config, actor, input.partnerCode, { offerId: offer.id, customerId, email: input.email }) : null;
+  const codeGiven = !!input.partnerCode && config.partnersEnabled && price.unit_amount > 0;
+  const referral = codeGiven ? await referralFor(sql, config, actor, input.partnerCode!, { offerId: offer.id, customerId, email: input.email }) : null;
   await closeEarlierCheckouts(sql, stripe, actor, customerId, components, ctx);
   const snapshot: CheckoutSnapshot = {
     version: 1,
@@ -137,7 +140,7 @@ export async function createCheckout(sql: Sql, config: Config, stripe: StripeCli
     quantity: input.quantity,
     organisationName: needsOrganisation ? input.businessName! : null,
     ...(components.some((c) => c.policy.term.trialDays) && await hadBefore(sql, customerId, stripe.livemode, order, now) ? { trialUsed: true } : {}),
-    ...(referral ? { referral } : {}),
+    ...(codeGiven ? { codeGiven: true as const } : {}), ...(referral ? { referral } : {}),
     components,
   };
   const id = newId('chk');
