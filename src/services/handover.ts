@@ -10,6 +10,7 @@ import { MANAGERS, requireFreshMfa, requireMembership, requirePartnersEnabled } 
 import { requirePermission, type Actor } from './actor.ts';
 import { audit } from './audit.ts';
 import { emailManagers } from './grants.ts';
+import { lockReplacementChains } from './licensing.ts';
 
 type Duty = 'support' | 'renewals';
 const DUTY_TEXT: Record<Duty, string> = { support: 'support', renewals: 'renewals' };
@@ -55,12 +56,8 @@ export async function moveDuty(sql: Sql, config: Config, actor: Actor, customerI
     const ents = await tx<{ id: string; license_id: string }[]>`SELECT e.id, l.id AS license_id FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE e.customer_id = ${customerId} AND l.id IN (SELECT jsonb_array_elements_text(${tx.json(ids)}::jsonb))`;
     if (ents.length !== ids.length) throw notFound('Licence');
     // Licences that these replaced, or that replaced them, follow: restoring an old one must not undo the customer's decision.
-    const chain = await tx<{ id: string }[]>`
-      WITH RECURSIVE links AS (SELECT e.id, l.id AS license_id, e.replaces_license_id FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE e.customer_id = ${customerId}),
-        chain AS (SELECT * FROM links WHERE license_id IN (SELECT jsonb_array_elements_text(${tx.json(ids)}::jsonb))
-          UNION SELECT k.* FROM chain c JOIN links k ON k.replaces_license_id = c.license_id OR k.license_id = c.replaces_license_id)
-      SELECT id FROM chain`;
-    const moved = (await assign(tx, actor, input.duty, chain.map((e) => e.id), to, 'customer', input.reason)).filter((m) => ents.some((e) => e.id === m.id));
+    const chain = await lockReplacementChains(tx, ids);
+    const moved = (await assign(tx, actor, input.duty, chain.map((e) => e.entitlement_id), to, 'customer', input.reason)).filter((m) => ents.some((e) => e.id === m.id));
     if (!moved.length) throw conflict('Nothing to change: they already look after these licences');
     const licences = moved.map((m) => ents.find((e) => e.id === m.id)!.license_id);
     await audit(tx, actor, { action: `licence.${input.duty}_moved`, resourceType: 'customer', resourceId: customerId, detail: { to: to ?? 'direct', from: [...new Set(moved.map((m) => m.from ?? 'direct'))], licenseIds: licences, reason: input.reason } });
@@ -81,8 +78,12 @@ async function close(tx: Tx, config: Config, actor: Actor, r: { id: string; part
   await tx`UPDATE partner_relationships SET status = 'ended', ended_at = now(), ended_reason = ${reason} WHERE id = ${r.id}`;
   await tx`UPDATE access_grants SET status = CASE status WHEN 'active' THEN 'revoked' ELSE 'rejected' END, revoked_at = CASE status WHEN 'active' THEN now() END WHERE partner_id = ${r.partner_id} AND customer_id = ${r.customer_id} AND status IN ('active', 'requested')`;
   for (const duty of ['support', 'renewals'] as const) {
-    const rows = await tx<{ id: string }[]>`SELECT id FROM entitlements WHERE customer_id = ${r.customer_id} AND ${duty === 'support' ? tx`support_by` : tx`renewal_by`} = ${r.partner_id}`;
-    if (rows.length) await assign(tx, actor, duty, rows.map((x) => x.id), null, by, 'They no longer work together', r.partner_id);
+    // Again until none is left: waiting for a licence can reveal the one that just replaced it.
+    for (;;) {
+      const rows = await tx<{ id: string }[]>`SELECT id FROM entitlements WHERE customer_id = ${r.customer_id} AND ${duty === 'support' ? tx`support_by` : tx`renewal_by`} = ${r.partner_id}`;
+      if (!rows.length) break;
+      await assign(tx, actor, duty, rows.map((x) => x.id), null, by, 'They no longer work together', r.partner_id);
+    }
   }
   await audit(tx, actor, { action: 'partner.relationship_ended', resourceType: 'customer', resourceId: r.customer_id, detail: { partnerId: r.partner_id, relationshipId: r.id, by, reason } });
   const vars = { partnerName: await nameOf(tx, r.partner_id), organisationName: await nameOf(tx, r.customer_id) };
@@ -109,8 +110,11 @@ export async function endRelationship(sql: Sql, config: Config, actor: Actor, wh
 
 /** Only resellers can renew. A partner that stops being one hands its renewals to us. The caller holds the partner's row. */
 export async function returnRenewals(tx: Tx, actor: Actor, partnerId: string): Promise<void> {
-  const rows = await tx<{ id: string }[]>`SELECT id FROM entitlements WHERE renewal_by = ${partnerId}`;
-  if (rows.length) await assign(tx, actor, 'renewals', rows.map((r) => r.id), null, 'staff', 'This partner no longer sells licences itself', partnerId);
+  for (;;) {
+    const rows = await tx<{ id: string }[]>`SELECT id FROM entitlements WHERE renewal_by = ${partnerId}`;
+    if (!rows.length) return;
+    await assign(tx, actor, 'renewals', rows.map((r) => r.id), null, 'staff', 'This partner no longer sells licences itself', partnerId);
+  }
 }
 
 /** Staff ended the partner: every customer keeps its licences. The caller holds the partner's row. */

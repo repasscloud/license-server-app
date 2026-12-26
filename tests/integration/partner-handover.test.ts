@@ -236,6 +236,27 @@ describe('replaced licences, other kinds and closed organisations', () => {
     await Promise.all([moving, ending]);
     expect(await lic(one)).toMatchObject({ support_by: B }); expect(await lic(two)).toMatchObject({ support_by: null });
   });
+  /** Replace a licence, but hold back the commit until the other action has started and is waiting. */
+  async function whileReplacing(l: string, other: () => Promise<unknown>): Promise<string> {
+    let made = () => {}, go = () => {}; const created = new Promise<void>((r) => { made = r; }), gate = new Promise<void>((r) => { go = r; });
+    const slow = { begin: (fn: (tx: unknown) => Promise<unknown>) => sql.begin(async (tx) => { const r = await fn(tx); made(); await gate; return r; }) } as unknown as Sql;
+    const replacing = replaceLicense(slow, config, admin, l, { offerSku: 'server', quantity: 1, reason: 'more users' });
+    await created;
+    const acting = other(); await new Promise((r) => setTimeout(r, 200)); go();
+    const next = (await replacing).licenseId; await acting;
+    return next;
+  }
+  it('a return ends a replacement that was made at the same moment', async () => {
+    const next = await whileReplacing(one, () => requestReturn(sql, config, stripe, kim, A, orderId, { reason: 'x', removed: true }));
+    expect(await lic(next)).toMatchObject({ status: 'revoked' });
+  });
+  it('a move, or the end of a partnership, reaches a replacement that was made at the same moment', async () => {
+    const next = await whileReplacing(one, () => move('support', B, [one]));
+    expect(await lic(next)).toMatchObject({ support_by: B });
+    const [rel] = await sql<{ id: string }[]>`SELECT id FROM partner_relationships WHERE partner_id = ${A} AND customer_id = ${health}`;
+    const last = await whileReplacing(two, () => handover.endRelationship(sql, config, hana, { relationshipId: rel!.id, customerId: health }, 'Done'));
+    expect(await lic(last)).toMatchObject({ support_by: null, renewal_by: null });
+  });
   it('two people locking in opposite order both succeed', async () => {
     let round = 0; const latch = () => { let resolve = () => {}; const promise = new Promise<void>((r) => { resolve = r; }); return { promise, resolve }; }, gate = { a: latch(), b: latch() };
     const run = (first: string, second: string, mine: 'a' | 'b') => retryDeadlock(() => sql.begin(async (tx) => {

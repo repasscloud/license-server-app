@@ -364,6 +364,20 @@ async function replacementChain(tx: Tx, licenseId: string) {
     SELECT entitlement_id, license_id, status FROM chain`;
 }
 
+/** Lock licences with everything that replaced them or that they replaced. Waiting for a lock can reveal a newer one, so look until nothing is new. */
+export async function lockReplacementChains(tx: Tx, licenseIds: string[]): Promise<{ entitlement_id: string; license_id: string }[]> {
+  for (let known = -1; ;) {
+    const rows = await tx<{ entitlement_id: string; license_id: string }[]>`
+      WITH RECURSIVE links AS (SELECT l.id AS license_id, e.id AS entitlement_id, e.replaces_license_id FROM licenses l JOIN entitlements e ON e.id = l.entitlement_id),
+        chain AS (SELECT * FROM links WHERE license_id IN (SELECT jsonb_array_elements_text(${tx.json(licenseIds)}::jsonb))
+          UNION SELECT k.* FROM chain c JOIN links k ON k.replaces_license_id = c.license_id OR k.license_id = c.replaces_license_id)
+      SELECT entitlement_id, license_id FROM chain`;
+    if (rows.length === known) return [...rows];
+    known = rows.length;
+    await tx`SELECT id FROM entitlements WHERE id IN (SELECT jsonb_array_elements_text(${tx.json(rows.map((r) => r.entitlement_id))}::jsonb)) ORDER BY id FOR UPDATE`;
+  }
+}
+
 export async function unrevokeEntitlement(sql: Sql, actor: Actor, licenseId: string, reason: string) {
   requireHighRisk(actor, 'entitlements:revoke');
   if (!reason?.trim()) throw invalid('A reason is required');

@@ -15,7 +15,7 @@ import { audit } from './audit.ts';
 import { enqueueEmail } from './email.ts';
 import { issueRefundRecord } from './invoices.ts';
 import { enqueueJob } from './jobs.ts';
-import { revokeInTx } from './licensing.ts';
+import { lockReplacementChains, revokeInTx } from './licensing.ts';
 import { addEntry, billingEmail, lockOrder, nameOf, orderUrl, stillWorksTogether, type LockedOrder } from './partner-orders.ts';
 import { openPartnerWorkspace } from './workspaces.ts';
 
@@ -121,6 +121,9 @@ export async function decideReturn(sql: Sql, config: Config, actor: Actor, retur
 async function assertReturnable(tx: Tx, config: Config, o: LockedOrder): Promise<void> {
   const [p] = await tx<{ status: string }[]>`SELECT status FROM purchases WHERE id = ${o.purchase_id} FOR UPDATE`;
   if (o.status !== 'delivered' || p?.status !== 'completed') throw conflict(`This order cannot be returned. Questions: ${config.supportEmail}`);
+  // Nobody may replace or hand over these licences until the return is settled.
+  const own = await tx<{ id: string }[]>`SELECT l.id FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id JOIN licenses l ON l.entitlement_id = e.id WHERE pl.purchase_id = ${o.purchase_id}`;
+  await lockReplacementChains(tx, own.map((l) => l.id));
 }
 
 /** End the licences and settle the money, all or nothing. Only the card refund itself happens afterwards. */
