@@ -1,6 +1,20 @@
-# Implementation status (2026-12-24)
+# Implementation status (2026-12-26, 1.0.0-rc.2)
 
-This document is **evidence-based**. "Done" means implemented **and** exercised by the tests listed. "Not verified" means implemented, but it cannot be proven without the owner's accounts. This release is on `dev` and has not been deployed. Production runs the October release. To launch, follow [the go-live checklist](runbooks/go-live.md); what was done and checked is in [the December report](archive/2026-12-24-launch-report.md).
+This document is **evidence-based**. "Done" means implemented **and** exercised by the tests listed. "Not verified" means implemented, but it cannot be proven without the owner's accounts. Version 1.0.0-rc.2 has not been deployed. Production runs the October release, 1.0.0-rc.1. To launch, follow [the go-live checklist](runbooks/go-live.md); what was done and checked is in [the December report](archive/2026-12-24-launch-report.md).
+
+## Verification run (1.0.0-rc.2)
+
+| Check | Result |
+| --- | --- |
+| `npm run secrets:scan`, `npm run lint`, `npm run typecheck`, `npm run build` | clean |
+| Unit, contract and integration tests on real PostgreSQL | **240 passed, 13 skipped** |
+| The same unit and integration tests against the local staging database in Docker | **238 passed, 13 skipped** |
+| **workerd** (real bundle, Hyperdrive local binding, least-privilege database role) | **6 passed** |
+| **CurseDelete's real verifier** | passes in CI on every pull request |
+| **Custodia's real verifier** (`custodia@b8471f8`) | passes in CI on every pull request |
+| **Custodia rehearsal** (empty database, every edition bought, downloaded, installed and its user limit enforced) | **passed**, with a stand-in for Stripe |
+
+**Not verified:** a deployed copy, its Stripe webhook address, real email delivery and live payments. Skipped tests need the client verifiers, which run as separate CI jobs.
 
 ## Verification run (October release)
 
