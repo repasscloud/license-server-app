@@ -26,6 +26,15 @@ Start with `README.md`, `docs/architecture.md`, `docs/STATUS.md` and the ADRs in
 `npm run test:workers` (workerd) · `CURSEDELETE_CONFORMANCE_BIN=… npm run test:contract` · `npm run build` · `npm run openapi`
 (commit the regenerated `docs/api/openapi.json`) · `npm run secrets:scan`.
 
+`scripts/local-staging.sh run` starts a staging copy with PostgreSQL in Docker, demo products and demo secrets.
+
+## Pull requests
+
+- Branch from an up-to-date `dev` and open one PR into `dev`. Never push to `main`; releases reach it through a PR the owner merges.
+- Comment `@codex review`, check each finding, fix the real ones, reply, resolve, and ask again. Merge only when Codex and CI both pass
+  on the latest commit.
+- Then delete the branch locally and on GitHub. GitHub's auto-delete stays off, because it could delete `dev` after a release.
+
 ## Database changes
 
 Add a new `migrations/NNNN_name.sql`. Never edit an applied migration (the runner verifies checksums). Re-check `sql/roles.sql` grants for
