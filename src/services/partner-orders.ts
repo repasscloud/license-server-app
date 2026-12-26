@@ -325,8 +325,12 @@ export interface OrderView {
   created_at: Date; delivered_at: Date | null; placed_by: string; state: OrderState; pay_url: string | null; invoice_id: string | null; invoice_no: number | null; payment: 'card' | 'terms'; due_at: Date | null; owed: number; overdue: boolean; credit: number; return: OrderReturn | null; /** The customer must agree to a return. */ moved: boolean; livemode: boolean; licence_ids: string[];
 }
 
-/** Someone else looks after, or renews, a licence of the order `o`. */
-export const movedAway = (db: Db) => db`EXISTS (SELECT 1 FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id WHERE pl.purchase_id = o.purchase_id AND (e.support_by IS DISTINCT FROM o.partner_id OR e.renewal_by IS DISTINCT FROM o.partner_id))`;
+/** Someone else looks after, or renews, a licence of the order `o`. Not when staff took the renewals from the seller itself, because it
+ * stopped reselling: that was no decision of the customer. */
+export const movedAway = (db: Db) => db`EXISTS (SELECT 1 FROM purchase_lines pl JOIN entitlements e ON e.purchase_line_id = pl.id
+  LEFT JOIN LATERAL (SELECT decided_by, from_partner FROM licence_handovers WHERE entitlement_id = e.id AND duty = 'renewals' ORDER BY created_at DESC, id DESC LIMIT 1) h ON true
+  WHERE pl.purchase_id = o.purchase_id AND (e.support_by IS DISTINCT FROM o.partner_id OR (e.renewal_by IS DISTINCT FROM o.partner_id
+    AND NOT (e.renewal_by IS NULL AND h.decided_by IS NOT DISTINCT FROM 'staff' AND h.from_partner IS NOT DISTINCT FROM o.partner_id))))`;
 
 const orderRows = (db: Db, partnerId: string, orderId: string | null, unpaidOnly = false) => db<OrderView[]>`
   SELECT o.id, o.customer_id, o.organisation_name, o.snapshot->'offer'->>'name' AS product, o.snapshot->'offer'->>'sku' AS sku, o.reference, o.quantity, o.currency, o.list_unit_amount, o.rate_bps, o.unit_amount, o.subtotal, o.tax, o.snapshot->'price'->>'taxLabel' AS tax_label, o.total,

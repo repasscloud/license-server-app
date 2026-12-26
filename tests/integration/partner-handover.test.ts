@@ -198,11 +198,19 @@ describe('returning a licence that moved', () => {
     expect(await askReturn()).toMatchObject({ done: false, waitsFor: 'customer' });
     expect(await lic(one)).toMatchObject({ status: 'active' });
   });
+  it('a seller that stopped reselling can still return; a move by the customer before that still counts', async () => {
+    const second = (await sql<{ id: string }[]>`SELECT id FROM partner_orders WHERE partner_id = ${A} AND id <> ${orderId}`)[0]!.id;
+    await move('renewals', B, [one]);
+    for (const p of [A, B]) await sql.begin((tx) => handover.returnRenewals(tx, admin, p)); // what a change of kind does
+    for (const l of [one, two]) expect(await lic(l)).toMatchObject({ support_by: A, renewal_by: null });
+    expect(await askReturn()).toMatchObject({ waitsFor: 'customer' });
+    expect(await requestReturn(sql, config, stripe, kim, A, second, { reason: 'x', removed: true })).toMatchObject({ done: true });
+  });
   it('each partner is told only about the licences it looks after', async () => {
     // Put a second licence on the same order, looked after by someone else.
     const C = await approvedPartner(sql, 'MSP C', await person(sql, `cy${n}@c.example`)); await relate(sql, C, health);
     await sql`ALTER TABLE entitlements DISABLE TRIGGER USER`;
-    await sql`UPDATE entitlements SET purchase_line_id = (SELECT e.purchase_line_id FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE l.id = ${one}) WHERE id = (SELECT entitlement_id FROM licenses WHERE id = ${two})`;
+    await sql`UPDATE entitlements SET component_id = NULL, purchase_line_id = (SELECT e.purchase_line_id FROM entitlements e JOIN licenses l ON l.entitlement_id = e.id WHERE l.id = ${one}) WHERE id = (SELECT entitlement_id FROM licenses WHERE id = ${two})`;
     await sql`ALTER TABLE entitlements ENABLE TRIGGER USER`;
     await move('both', B, [one]); await move('both', C, [two]);
     await sql`DELETE FROM email_outbox WHERE template_key = 'return_of_moved_licence'`;
